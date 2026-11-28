@@ -144,7 +144,7 @@ def make_opener(
             return json_resp(201, posted_comments[-1])
         if method == "GET" and url.endswith("/user"):
             return json_resp(200, {"login": "loadout-merger"})
-        if method == "GET" and url.endswith("/files"):
+        if method == "GET" and url.split("?")[0].endswith("/files"):
             return json_resp(200, [{"filename": f} for f in files])
         if method == "GET" and url.split("?")[0].endswith("/comments"):
             return json_resp(200, paged(url, comments + posted_comments))

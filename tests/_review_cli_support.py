@@ -338,7 +338,7 @@ def github_opener(
             if repo_record is not None:
                 base["repo"] = repo_record
             return _json({"base": base, "head": {"sha": head_sha}, **(pr_fields or {})})
-        if method == "GET" and url.endswith(f"/pulls/{pr_number}/files"):
+        if method == "GET" and url.split("?")[0].endswith(f"/pulls/{pr_number}/files"):
             return _json([])
         if method == "GET" and "/compare/" in url and compare is not None:
             if compare.get("http_status", 200) != 200:

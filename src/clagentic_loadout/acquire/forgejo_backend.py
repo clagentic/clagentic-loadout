@@ -13,8 +13,9 @@ endpoints):
         -> {"base": {"sha": ...}, "head": {"sha": ...}, "merge_base": ..., ...}
            base.sha is the live tip of the base branch; the acquired base is
            merge_base when the host states it, else base.sha.
-  - GET  /api/v1/repos/{owner}/{repo}/pulls/{index}/files
-        -> [{"filename", "status", ...}, ...] — NO per-file `patch` field
+  - GET  /api/v1/repos/{owner}/{repo}/pulls/{index}/files?page=&limit=
+        -> [{"filename", "status", ...}, ...], paged and read in full by
+           transport.changed_file_paging — NO per-file `patch` field
            (unlike GitHub's equivalent endpoint); per-file patch text is not
            available from this endpoint on Gitea/Forgejo.
   - GET  /api/v1/repos/{owner}/{repo}/pulls/{index}.diff
@@ -57,7 +58,7 @@ from clagentic_loadout.acquire.contract import (
     tree_file_paths,
 )
 from clagentic_loadout.acquire.errors import AcquireFetchError
-from clagentic_loadout.transport import comment_paging, git_host_api
+from clagentic_loadout.transport import changed_file_paging, comment_paging, git_host_api
 
 
 def _parse_json(raw: bytes, expect: type, what: str) -> Any:
@@ -104,31 +105,22 @@ def _get_changed_files(
     git_host_base: str, token: str, owner: str, repo: str, pr_number: int, *, opener=None
 ) -> list[ChangedFile]:
     try:
-        status, raw = git_host_api.request(
-            git_host_base,
-            "GET",
-            f"/api/v1/repos/{owner}/{repo}/pulls/{pr_number}/files",
-            token,
-            opener=opener,
+        pages = changed_file_paging.list_forgejo_changed_files(
+            git_host_api.request, git_host_base, owner, repo, pr_number, token, opener=opener
         )
     except git_host_api.GitHostApiError as exc:
         raise AcquireFetchError(
             f"cannot read changed-file list for PR #{pr_number} in "
             f"{owner}/{repo}: {exc}"
         ) from exc
-    if status != 200:
+    except changed_file_paging.ChangedFilePageError as exc:
         raise AcquireFetchError(
             f"cannot read changed-file list for PR #{pr_number} in "
-            f"{owner}/{repo}: HTTP {status}"
-        )
-    body = (
-        _parse_json(raw, list, f"changed-file list for PR #{pr_number} in {owner}/{repo}")
-        if raw
-        else []
-    )
+            f"{owner}/{repo}: {exc}"
+        ) from exc
     return [
         ChangedFile(filename=f.get("filename", "<unknown>"), status=f.get("status", ""))
-        for f in body
+        for f in pages.entries
         if isinstance(f, dict)
     ]
 

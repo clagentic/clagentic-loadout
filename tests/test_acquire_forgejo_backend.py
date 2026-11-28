@@ -85,7 +85,7 @@ def _make_opener(
             return _FakeResponse(pr_info_status, pr_info_body)
         if url.endswith(f"/pulls/{_PR}.diff"):
             return _FakeResponse(diff_status, diff_body)
-        if url.endswith(f"/pulls/{_PR}/files"):
+        if url.split("?")[0].endswith(f"/pulls/{_PR}/files"):
             return _FakeResponse(files_status, _files_body(files))
         if "/contents/" in url:
             for path, (status, content_b64) in contents_by_path.items():
@@ -157,7 +157,7 @@ class TestIncludeFileContents:
                 return _FakeResponse(200, _pr_info_body())
             if url.endswith(f"/pulls/{_PR}.diff"):
                 return _FakeResponse(200, b"")
-            if url.endswith(f"/pulls/{_PR}/files"):
+            if url.split("?")[0].endswith(f"/pulls/{_PR}/files"):
                 return _FakeResponse(200, _files_body([{"filename": "gone.py", "status": "deleted"}]))
             raise AssertionError(f"unexpected: {url}")
 
@@ -200,7 +200,7 @@ class TestFetchFailures:
                 return _FakeResponse(200, _pr_info_body())
             if url.endswith(f"/pulls/{_PR}.diff"):
                 return _FakeResponse(200, b"")
-            if url.endswith(f"/pulls/{_PR}/files"):
+            if url.split("?")[0].endswith(f"/pulls/{_PR}/files"):
                 return _FakeResponse(200, b'{"not": "a list"}')
             raise AssertionError(url)
 

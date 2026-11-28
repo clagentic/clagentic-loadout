@@ -69,7 +69,7 @@ def _router(overrides: dict[str, bytes], *, forgejo: bool):
         if "/compare/" in url:
             payload = {"total_commits": 1} if forgejo else {"status": "ahead"}
             return _Response(json.dumps(payload).encode())
-        if url.endswith("/files"):
+        if url.split("?")[0].endswith("/files"):
             return _Response(_files_json())
         return _Response(_pr_json())
 

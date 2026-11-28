@@ -120,7 +120,7 @@ def _make_opener(*, pr_info=None, merge_calls=None, branch_tip_http=200):
             return _json_resp(201, posted_comments[-1])
         if method == "GET" and url.endswith("/user"):
             return _json_resp(200, {"login": "loadout-merger"})
-        if method == "GET" and url.endswith("/files"):
+        if method == "GET" and url.split("?")[0].endswith("/files"):
             return _json_resp(200, [{"filename": "a.py"}])
         if method == "GET" and url.split("?")[0].endswith("/comments"):
             return _json_resp(200, posted_comments)

@@ -75,7 +75,7 @@ def _make_opener(
             return _FakeResponse(diff_status, diff_text.encode("utf-8"), content_type="text/plain")
         if url.endswith(f"/pulls/{_PR}"):
             return _FakeResponse(pr_info_status, pr_info_body)
-        if url.endswith(f"/pulls/{_PR}/files"):
+        if url.split("?")[0].endswith(f"/pulls/{_PR}/files"):
             return _FakeResponse(files_status, json.dumps(files).encode("utf-8"))
         if "/contents/" in url:
             for path, (status, content_b64) in contents_by_path.items():
@@ -140,7 +140,7 @@ class TestIncludeFileContents:
                 return _FakeResponse(200, b"", content_type="text/plain")
             if url.endswith(f"/pulls/{_PR}"):
                 return _FakeResponse(200, _pr_info_body())
-            if url.endswith(f"/pulls/{_PR}/files"):
+            if url.split("?")[0].endswith(f"/pulls/{_PR}/files"):
                 return _FakeResponse(
                     200, json.dumps([{"filename": "gone.py", "status": "removed"}]).encode("utf-8")
                 )

@@ -65,7 +65,7 @@ from clagentic_loadout.merge.errors import (
 )
 from clagentic_loadout.platform_detect import PLATFORM_FORGEJO, PLATFORM_GITHUB
 from clagentic_loadout.sha import InvalidShaError, validate_sha
-from clagentic_loadout.transport import comment_paging, git_host_api
+from clagentic_loadout.transport import changed_file_paging, comment_paging, git_host_api
 
 
 def assert_platform_is_forgejo(owner: str, repo: str, *, explicit_platform: str) -> None:
@@ -201,30 +201,20 @@ def fetch_changed_files(
     a cap it cannot see the real file list for.
     """
     try:
-        status, raw = git_host_api.request(
-            api_base,
-            "GET",
-            f"/api/v1/repos/{owner}/{repo}/pulls/{pr_number}/files",
-            token,
-            opener=opener,
+        pages = changed_file_paging.list_forgejo_changed_files(
+            git_host_api.request, api_base, owner, repo, pr_number, token, opener=opener
         )
     except git_host_api.GitHostApiError as exc:
         raise GateFactUnavailableError(
             f"cannot read changed-file list for PR #{pr_number} in "
             f"{owner}/{repo}: {exc}"
         ) from exc
-    if status != 200:
+    except changed_file_paging.ChangedFilePageError as exc:
         raise GateFactUnavailableError(
             f"cannot read changed-file list for PR #{pr_number} in "
-            f"{owner}/{repo}: HTTP {status}"
-        )
-    files_body = json.loads(raw.decode("utf-8")) if raw else []
-    if not isinstance(files_body, list):
-        raise GateFactUnavailableError(
-            f"changed-file list endpoint returned a non-list body for PR "
-            f"#{pr_number} in {owner}/{repo}"
-        )
-    return [f.get("filename", "<unknown>") for f in files_body if isinstance(f, dict)]
+            f"{owner}/{repo}: {exc}"
+        ) from exc
+    return [f.get("filename", "<unknown>") for f in pages.entries if isinstance(f, dict)]
 
 
 def fetch_comments(

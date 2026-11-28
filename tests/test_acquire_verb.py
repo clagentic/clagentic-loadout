@@ -77,7 +77,7 @@ def _forgejo_opener(*, pr_number=42, include_contents=False):
             )
         if url.endswith(f"/pulls/{pr_number}.diff"):
             return _FakeResponse(200, b"diff --git a/x b/x\n")
-        if url.endswith(f"/pulls/{pr_number}/files"):
+        if url.split("?")[0].endswith(f"/pulls/{pr_number}/files"):
             return _FakeResponse(
                 200, json.dumps([{"filename": "x.py", "status": "modified"}]).encode()
             )
@@ -105,7 +105,7 @@ def _github_opener(*, pr_number=42):
             return _FakeResponse(
                 200, json.dumps({"base": {"sha": "a" * 40}, "head": {"sha": "b" * 40}}).encode()
             )
-        if url.endswith(f"/pulls/{pr_number}/files"):
+        if url.split("?")[0].endswith(f"/pulls/{pr_number}/files"):
             return _FakeResponse(
                 200, json.dumps([{"filename": "x.py", "status": "modified", "patch": ""}]).encode()
             )

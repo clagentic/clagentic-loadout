@@ -16,8 +16,9 @@ Endpoint shapes (real, documented GitHub REST API):
            JSON — same endpoint, different Accept header, per GitHub's own
            "media types" convention for PRs
            (https://docs.github.com/rest/pulls/pulls#custom-media-types).
-  - GET /repos/{owner}/{repo}/pulls/{pull_number}/files
-        -> [{"filename", "status", "patch", ...}, ...] — `patch` (a
+  - GET /repos/{owner}/{repo}/pulls/{pull_number}/files?per_page=&page=
+        -> [{"filename", "status", "patch", ...}, ...], paged and read in full
+           by transport.changed_file_paging — `patch` (a
            per-file unified-diff hunk) IS present here, unlike Gitea/
            Forgejo's equivalent endpoint.
   - GET /repos/{owner}/{repo}/compare/{base}...{head}
@@ -55,7 +56,7 @@ from clagentic_loadout.acquire.contract import (
     tree_file_paths,
 )
 from clagentic_loadout.acquire.errors import AcquireFetchError
-from clagentic_loadout.transport import comment_paging
+from clagentic_loadout.transport import changed_file_paging, comment_paging
 from clagentic_loadout.transport.github_client import (
     GITHUB_API_BASE,
     request_json,
@@ -118,13 +119,31 @@ def _get_diff_text(owner: str, repo: str, pr_number: int, token: str, *, opener=
 def _get_changed_files(
     owner: str, repo: str, pr_number: int, token: str, *, opener=None
 ) -> list[ChangedFile]:
-    url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/pulls/{pr_number}/files"
-    status, body = _github_get(url, token, opener=opener)
-    if status != 200 or not isinstance(body, list):
+    def fetch_page(url: str):
+        try:
+            return request_json_with_headers(
+                "GET",
+                url,
+                token,
+                parse_mode="content_type",
+                opener=opener,
+                opener_factory=no_redirect_opener,
+            )
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise AcquireFetchError(f"GET {url} returned a body that is not valid JSON") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise AcquireFetchError(f"GET {url} failed: {exc}") from exc
+
+    try:
+        pages = changed_file_paging.list_github_changed_files(
+            owner, repo, pr_number, fetch_page, api_base=GITHUB_API_BASE
+        )
+    except changed_file_paging.ChangedFilePageError as exc:
         raise AcquireFetchError(
             f"cannot read changed-file list for PR #{pr_number} in "
-            f"{owner}/{repo}: HTTP {status}"
-        )
+            f"{owner}/{repo}: {exc}"
+        ) from exc
+    body = pages.entries
     return [
         ChangedFile(
             filename=f.get("filename", "<unknown>"),

@@ -116,8 +116,9 @@ class TestGetPrHeadShaAndTitle:
 
 class TestFetchChangedFiles:
     def test_happy_path(self):
+        # The second response is the empty page that ends a Link-less list.
         opener = _opener_sequence(
-            [_json_response(200, [{"filename": "a.py"}, {"filename": "b.py"}])]
+            [_json_response(200, [{"filename": "a.py"}, {"filename": "b.py"}]), _json_response(200, [])]
         )
         files = github_backend.fetch_changed_files(_OWNER, _REPO, 1, token="tok", opener=opener)
         assert files == ["a.py", "b.py"]
