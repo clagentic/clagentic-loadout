@@ -63,7 +63,8 @@ def path_rules(paths: Sequence[str]) -> list[str]:
     under the directory is measured separately."""
     rules: list[str] = []
     for path in paths:
-        bare = path.rstrip("/") if path.endswith("/") else path
+        # Config validation guarantees one leading '/' and at most one trailing '/'.
+        bare = path[:-1] if path.endswith("/") else path
         forms = [bare, f"{bare}/**"] if path.endswith("/") else [bare]
         for tool in ("Read", "Edit"):
             rules.extend(f"{tool}(/{form})" for form in forms)
