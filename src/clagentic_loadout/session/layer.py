@@ -6,6 +6,7 @@ written twice, from ONE resolved list through ONE function, so the sandbox key
 and the matching rule cannot drift apart:
 
   credential_paths -> sandbox.filesystem.denyRead, Read(//<path>), Edit(//<path>)
+  tool_only_paths  -> Read(//<path>), Edit(//<path>) only (shell commands can read it)
   hosts            -> sandbox.network.allowedDomains, WebFetch(domain:<hostname>)
 
 There is no shell-command allow rule: sandboxed commands are auto-allowed by the
@@ -20,7 +21,9 @@ from typing import Any, Sequence
 
 from clagentic_loadout.session.config import (
     CONFIG_SECTION,
+    KEY_CREDENTIAL_PATHS,
     KEY_SCRATCH_ROOT,
+    KEY_TOOL_ONLY_PATHS,
     RoleLists,
     SessionConfigError,
     SessionProfile,
@@ -52,15 +55,25 @@ def _merged(*lists: Sequence[str]) -> list[str]:
     return out
 
 
+def path_rules(paths: Sequence[str]) -> list[str]:
+    """permissions.deny Read/Edit rules for the native file tools, the one
+    rendering both path lists share. An absolute path takes the runtime's ``//``
+    form inside a rule. An entry ending in '/' is a directory and renders both the
+    bare and the ``/**`` form, because which one the runtime applies to a file
+    under the directory is measured separately."""
+    rules: list[str] = []
+    for path in paths:
+        bare = path.rstrip("/") if path.endswith("/") else path
+        forms = [bare, f"{bare}/**"] if path.endswith("/") else [bare]
+        for tool in ("Read", "Edit"):
+            rules.extend(f"{tool}(/{form})" for form in forms)
+    return rules
+
+
 def credential_rules(paths: Sequence[str]) -> tuple[list[str], list[str]]:
     """(sandbox denyRead entries, permissions.deny rules) from one path list.
-    An absolute path takes the runtime's ``//`` form inside a rule."""
-    deny_read = list(paths)
-    deny_rules: list[str] = []
-    for path in paths:
-        deny_rules.append(f"Read(/{path})")
-        deny_rules.append(f"Edit(/{path})")
-    return deny_read, deny_rules
+    Entries go to denyRead as written."""
+    return list(paths), path_rules(paths)
 
 
 def host_rules(hosts: Sequence[str]) -> tuple[list[str], list[str]]:
@@ -111,7 +124,15 @@ def build_layer(
         )
         warnings.extend(pin_warnings)
         allowed = _merged(allowed, extra)
-    deny_read, deny_rules = credential_rules(paths)
+    tool_only = _merged(profile.shared.tool_only_paths, role_lists.tool_only_paths)
+    deny_read, cred_rules = credential_rules(paths)
+    both = [path for path in tool_only if path in paths]
+    for path in both:
+        warnings.append(
+            f"{path} is in both {KEY_CREDENTIAL_PATHS} and {KEY_TOOL_ONLY_PATHS}; "
+            "it keeps both bounds (sandbox denyRead and the file-tool deny rules)"
+        )
+    deny_rules = _merged(cred_rules, path_rules(tool_only))
     scratch = resolve_scratch_root(profile.scratch_root, role)
 
     layer = {

@@ -140,6 +140,93 @@ def test_credential_path_added_to_config_reaches_all_three_forms(tmp_path, capsy
     assert set(deny_read) == set(reads) == set(edits)
 
 
+TOOL_ONLY = "/etc/example/tool-only.env"
+TOOL_ONLY_ROLE = "/etc/example/role-tool-only.env"
+
+
+def _pair(path):
+    return [f"Read(/{path})", f"Edit(/{path})"]
+
+
+def test_tool_only_shared_and_per_role_deny_the_file_tools_only(tmp_path, capsys):
+    section = copy.deepcopy(BASE)
+    section["tool_only_paths"] = [TOOL_ONLY]
+    section["roles"]["role-a"]["tool_only_paths"] = [TOOL_ONLY_ROLE]
+    layer, err = built(tmp_path, capsys, section)
+    assert layer["sandbox"]["filesystem"]["denyRead"] == ["/etc/example/shared.env", "/etc/example/role-a.env"]
+    assert layer["permissions"]["deny"] == [
+        *_pair("/etc/example/shared.env"),
+        *_pair("/etc/example/role-a.env"),
+        *_pair(TOOL_ONLY),
+        *_pair(TOOL_ONLY_ROLE),
+    ]
+    assert "warning" not in err
+
+
+@pytest.mark.parametrize(
+    "credential,tool_only,deny_read",
+    [
+        (["/etc/example/dir/"], [], ["/etc/example/dir/"]),
+        ([], ["/etc/example/dir/"], []),
+    ],
+    ids=["credential-directory", "tool-only-directory"],
+)
+def test_directory_entry_renders_both_rule_forms(tmp_path, capsys, credential, tool_only, deny_read):
+    section = {"scratch_root": "/srv/scratch/{role}", "credential_paths": credential, "tool_only_paths": tool_only}
+    layer, _ = built(tmp_path, capsys, section)
+    assert layer["sandbox"]["filesystem"]["denyRead"] == deny_read
+    assert layer["permissions"]["deny"] == [
+        "Read(//etc/example/dir)",
+        "Read(//etc/example/dir/**)",
+        "Edit(//etc/example/dir)",
+        "Edit(//etc/example/dir/**)",
+    ]
+
+
+def test_path_in_both_lists_keeps_both_bounds_once_with_a_warning(tmp_path, capsys):
+    section = copy.deepcopy(BASE)
+    section["tool_only_paths"] = ["/etc/example/shared.env"]
+    layer, err = built(tmp_path, capsys, section)
+    assert layer["sandbox"]["filesystem"]["denyRead"].count("/etc/example/shared.env") == 1
+    assert layer["permissions"]["deny"].count("Read(//etc/example/shared.env)") == 1
+    assert layer["permissions"]["deny"].count("Edit(//etc/example/shared.env)") == 1
+    assert "warning" in err and "/etc/example/shared.env" in err and "keeps both bounds" in err
+
+
+def test_mixed_lists_build_the_documented_layer(tmp_path, capsys):
+    section = {
+        "scratch_root": "/srv/scratch/{role}",
+        "credential_paths": ["/etc/example/cred.env", "/etc/example/both.env"],
+        "tool_only_paths": ["/etc/example/tool.env", "/etc/example/tool-dir/", "/etc/example/both.env"],
+    }
+    layer, _ = built(tmp_path, capsys, section)
+    assert layer["sandbox"]["filesystem"]["denyRead"] == ["/etc/example/cred.env", "/etc/example/both.env"]
+    assert layer["permissions"]["deny"] == [
+        "Read(//etc/example/cred.env)",
+        "Edit(//etc/example/cred.env)",
+        "Read(//etc/example/both.env)",
+        "Edit(//etc/example/both.env)",
+        "Read(//etc/example/tool.env)",
+        "Edit(//etc/example/tool.env)",
+        "Read(//etc/example/tool-dir)",
+        "Read(//etc/example/tool-dir/**)",
+        "Edit(//etc/example/tool-dir)",
+        "Edit(//etc/example/tool-dir/**)",
+    ]
+
+
+def test_list_membership_changes_only_deny_read(tmp_path, capsys):
+    # Both lists render their rules through one function: moving a path between
+    # them leaves permissions.deny unchanged and only toggles its denyRead entry.
+    as_credential = {"scratch_root": "/srv/scratch/{role}", "credential_paths": [TOOL_ONLY]}
+    as_tool_only = {"scratch_root": "/srv/scratch/{role}", "tool_only_paths": [TOOL_ONLY]}
+    cred_layer, _ = built(tmp_path, capsys, as_credential)
+    tool_layer, _ = built(tmp_path, capsys, as_tool_only)
+    assert cred_layer["permissions"]["deny"] == tool_layer["permissions"]["deny"] == _pair(TOOL_ONLY)
+    assert cred_layer["sandbox"]["filesystem"]["denyRead"] == [TOOL_ONLY]
+    assert tool_layer["sandbox"]["filesystem"]["denyRead"] == []
+
+
 @pytest.mark.parametrize("extra", ["new.example.test:8443", "plain.example.test"])
 def test_host_added_to_config_reaches_both_forms(tmp_path, capsys, extra):
     section = copy.deepcopy(BASE)
@@ -254,8 +341,24 @@ def test_missing_config_file_names_the_path_it_read(tmp_path, capsys):
         ({"credential_paths": ["relative.env"]}, "relative.env"),
         ({"default_mode": ""}, "session_profile.default_mode"),
         ({"default_mode": 7}, "7"),
+        ({"tool_only_paths": ["relative.env"]}, "session_profile.tool_only_paths"),
+        ({"tool_only_paths": "/etc/example/tool-only.env"}, "tool_only_paths must be a list"),
+        (
+            {"roles": {"role-a": {"tool_only_paths": ["rel/role.env"]}}},
+            "roles.role-a.tool_only_paths entries must be absolute paths, got 'rel/role.env'",
+        ),
     ],
-    ids=["relative-scratch", "bad-bool", "bad-list", "relative-credential", "empty-mode", "non-string-mode"],
+    ids=[
+        "relative-scratch",
+        "bad-bool",
+        "bad-list",
+        "relative-credential",
+        "empty-mode",
+        "non-string-mode",
+        "relative-tool-only",
+        "non-list-tool-only",
+        "relative-role-tool-only",
+    ],
 )
 def test_malformed_value_is_a_config_error_naming_key_and_value(tmp_path, capsys, patch, fragment):
     section = {**copy.deepcopy(BASE), **patch}
