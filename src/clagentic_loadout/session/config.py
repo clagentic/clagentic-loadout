@@ -13,11 +13,13 @@ read, so a cloned repository cannot steer a session's sandbox.
       default_mode: acceptEdits              # default "acceptEdits"
       hosts: [api.example.test:443]          # host or host:port, shared by every role
       credential_paths: [/etc/example/secret.env]
+      tool_only_paths: [/etc/example/tool-only.env]
       mcp_servers: [notes]
       roles:
         builder:
           hosts: [git.example.test:443]
           credential_paths: []
+          tool_only_paths: []
           mcp_servers: []
 
 Roles are opaque keys: they are never checked against a roster. A malformed
@@ -46,11 +48,12 @@ KEY_PIN_SAME_HOST = "pin_same_host"
 KEY_DEFAULT_MODE = "default_mode"
 KEY_HOSTS = "hosts"
 KEY_CREDENTIAL_PATHS = "credential_paths"
+KEY_TOOL_ONLY_PATHS = "tool_only_paths"
 KEY_MCP_SERVERS = "mcp_servers"
 KEY_ROLES = "roles"
 
 REQUIRED_KEYS = (KEY_SCRATCH_ROOT,)
-_LIST_KEYS = (KEY_HOSTS, KEY_CREDENTIAL_PATHS, KEY_MCP_SERVERS)
+_LIST_KEYS = (KEY_HOSTS, KEY_CREDENTIAL_PATHS, KEY_TOOL_ONLY_PATHS, KEY_MCP_SERVERS)
 _KNOWN_KEYS = frozenset(
     {
         KEY_SCRATCH_ROOT,
@@ -79,6 +82,7 @@ class SessionConfigError(ValueError):
 class RoleLists:
     hosts: tuple[str, ...] = ()
     credential_paths: tuple[str, ...] = ()
+    tool_only_paths: tuple[str, ...] = ()
     mcp_servers: tuple[str, ...] = ()
 
 
@@ -112,6 +116,19 @@ def _check_bool(value: object, key: str) -> bool:
     return value
 
 
+def _is_canonical_absolute(item: str) -> bool:
+    """True when the entry renders to one canonical deny rule: it starts with '/',
+    has at least one named part, and every part is a plain name (no empty part, '.',
+    '..' or NUL). One trailing '/' marks a directory and is dropped first."""
+    parts = item.split("/")
+    if parts[0] != "":
+        return False
+    if len(parts) > 1 and parts[-1] == "":
+        parts.pop()
+    names = parts[1:]
+    return bool(names) and all(n not in ("", ".", "..") and "\0" not in n for n in names)
+
+
 def _check_str_list(value: object, key: str, *, absolute: bool = False) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -132,6 +149,11 @@ def _check_str_list(value: object, key: str, *, absolute: bool = False) -> tuple
             raise SessionConfigError(
                 f"{CONFIG_SECTION}.{key} entries must be absolute paths, got {item!r}"
             )
+        if absolute and not _is_canonical_absolute(item):
+            raise SessionConfigError(
+                f"{CONFIG_SECTION}.{key} entries must be canonical absolute paths "
+                f"(named parts only, at most one trailing '/'), got {item!r}"
+            )
         out.append(item)
     return tuple(out)
 
@@ -141,6 +163,9 @@ def _role_lists(raw: dict, where: str) -> RoleLists:
         hosts=_check_str_list(raw.get(KEY_HOSTS), f"{where}{KEY_HOSTS}"),
         credential_paths=_check_str_list(
             raw.get(KEY_CREDENTIAL_PATHS), f"{where}{KEY_CREDENTIAL_PATHS}", absolute=True
+        ),
+        tool_only_paths=_check_str_list(
+            raw.get(KEY_TOOL_ONLY_PATHS), f"{where}{KEY_TOOL_ONLY_PATHS}", absolute=True
         ),
         mcp_servers=_check_str_list(raw.get(KEY_MCP_SERVERS), f"{where}{KEY_MCP_SERVERS}"),
     )

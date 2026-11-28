@@ -35,12 +35,15 @@ session_profile:
     - api.example.test:443
   credential_paths:                     # absolute paths, shared by every role
     - /etc/example/shared.env
+  tool_only_paths:                      # absolute paths denied to the file tools only
+    - /etc/example/tool-only.env
   mcp_servers:                          # server names, shared by every role
     - notes
   roles:                                # per-role additions; the keys are opaque
     role-a:
       hosts: [git.example.test:443]
       credential_paths: [/etc/example/role-a.env]
+      tool_only_paths: [/etc/example/role-a-tool-only.env]
       mcp_servers: [tickets]
 ```
 
@@ -58,7 +61,11 @@ verb does not list the runtime's mode names, so the runtime judges an unknown na
 
 A value that is present but unusable (a relative scratch root, a non-boolean flag, an
 empty `default_mode`, a list that is not a list) is a configuration error: the message names the key and the
-value it resolved to, and the verb exits 114. An unrecognised key is reported on stderr
+value it resolved to, and the verb exits 114. A `credential_paths` or `tool_only_paths`
+entry must be a canonical absolute path: a leading `/`, then one or more plain names
+separated by single `/` (no empty part, `.` or `..`), with at most one trailing `/`
+marking a directory. `/`, `//etc/x`, `/etc//x`, `/etc/./x`, `/etc/../x` and `/etc/x//`
+are errors, because the deny rule rendered from them might never match the real file. An unrecognised key is reported on stderr
 and ignored.
 
 If there is no config file, no `session_profile` section, or a section without
@@ -81,7 +88,7 @@ runtime; the right-hand column is what was observed.
 | `permissions.defaultMode` | from `session_profile.default_mode`, default `acceptEdits` | With the default, the native file tools auto-accept edits inside the working directories and the additional directories. |
 | `permissions.additionalDirectories` | `[<scratch_root with {role} replaced>]` | Clears the runtime's write wall around the role scratch root. `sandbox.filesystem.allowWrite` is not needed for it. |
 | `permissions.allow` | `WebFetch(domain:<hostname>)` per host, `mcp__<server>` per server | The server-level form `mcp__<server>` allows every tool of that server without a prompt. |
-| `permissions.deny` | `Read(//<path>)` and `Edit(//<path>)` per credential path | An absolute path takes the runtime's `//` form, for example `Read(//etc/example/shared.env)`. |
+| `permissions.deny` | `Read(//<path>)` and `Edit(//<path>)` per credential path and per tool-only path | An absolute path takes the runtime's `//` form, for example `Read(//etc/example/shared.env)`. |
 
 The sandbox bounds shell commands only. The native file and web tools are bounded by
 permission rules. Each credential path and each host is therefore written twice from
@@ -89,6 +96,29 @@ one list, by one function each, so the sandbox key and the rule cannot differ:
 
 - a credential path becomes a `denyRead` entry, a `Read(//path)` deny and an `Edit(//path)` deny;
 - a host becomes an `allowedDomains` entry (as written) and a `WebFetch(domain:hostname)` allow (the hostname without its port).
+
+### Tool-only paths
+
+`tool_only_paths` (shared and per role, absolute) is a second credential list. Each
+entry becomes a `Read(//<path>)` and an `Edit(//<path>)` deny rule and is never written
+to `sandbox.filesystem.denyRead`. Use it for a file that a role's own credentialed
+commands read from the sandboxed shell, and that the native file tools must not show.
+
+Scope, stated plainly:
+
+- A tool-only path is readable by any sandboxed shell command. Only the native file
+  tools are denied.
+- Under a permission hook that admits a file-tool call without the runtime's own path
+  check, nothing bounds a tool-only path.
+- A path listed in both `credential_paths` and `tool_only_paths` keeps both bounds, once
+  each, and the verb prints a warning on stderr naming it.
+- An entry ending in `/` is a directory. Its rules render in both forms, for example
+  `Read(//etc/example/dir)` and `Read(//etc/example/dir/**)` (and the same for `Edit`).
+  A `credential_paths` directory goes to `denyRead` as written. Which of the two rule
+  forms the runtime applies to a file under the directory is not yet measured; both
+  are emitted until it is.
+- Both lists render their rules through one function, so moving a path between them
+  changes only whether it appears in `denyRead`.
 
 A built layer for a synthetic role:
 
