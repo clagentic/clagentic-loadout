@@ -170,7 +170,7 @@ def make_merge_opener(*, pr_info=None, files=None, comments=None, merge_status=2
             return json_resp(201, posted_comments[-1])
         if method == "GET" and url.endswith("/user"):
             return json_resp(200, {"login": "loadout-merger"})
-        if method == "GET" and url.endswith("/files"):
+        if method == "GET" and url.split("?")[0].endswith("/files"):
             return json_resp(200, [{"filename": f} for f in files])
         if method == "GET" and url.split("?")[0].endswith("/comments"):
             return json_resp(200, comments + posted_comments)
@@ -237,7 +237,7 @@ def make_merge_github_opener(*, pr_info=None, files=None, comments=None, merged_
                 }
             )
             return json_resp(200, posted_reviews[-1])
-        if method == "GET" and url.endswith("/files"):
+        if method == "GET" and url.split("?")[0].endswith("/files"):
             return json_resp(200, [{"filename": f} for f in files])
         if method == "GET" and "/issues/" in url and url.split("?")[0].endswith("/comments"):
             return json_resp(200, comments)

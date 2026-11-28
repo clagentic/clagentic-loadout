@@ -102,13 +102,12 @@ def test_the_github_backend_reports_the_visibility_of_the_base_repository(monkey
     pr_info = {"base": {"sha": "a" * 40, "repo": {"private": True}}, "head": {"sha": "b" * 40}}
 
     def fake_get(url, token, *, accept="application/vnd.github+json", opener=None):
-        if url.endswith("/files"):
-            return 200, []
         if accept == "application/vnd.github.v3.diff":
             return 200, ""
         return 200, pr_info
 
     monkeypatch.setattr(github_backend, "_github_get", fake_get)
+    monkeypatch.setattr(github_backend, "_get_changed_files", lambda *a, **k: [])
 
     assert github_backend.fetch_pr_content("o", "r", 1, "token").repo_visibility == "private"
 

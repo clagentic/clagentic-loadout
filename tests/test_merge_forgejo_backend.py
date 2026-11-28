@@ -99,7 +99,8 @@ class TestGetPrHeadShaAndTitle:
 class TestFetchChangedFiles:
     def test_happy_path(self):
         body = json.dumps([{"filename": "a.py"}, {"filename": "b.py"}]).encode()
-        opener = _opener_sequence([(200, body)])
+        # The second response is the empty page that ends the list.
+        opener = _opener_sequence([(200, body), (200, b"[]")])
         files = forgejo_backend.fetch_changed_files(_API_BASE, "owner", "repo", 1, token="tok", opener=opener)
         assert files == ["a.py", "b.py"]
 

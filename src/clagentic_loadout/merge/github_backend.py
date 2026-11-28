@@ -75,7 +75,7 @@ from clagentic_loadout.merge.errors import (
 )
 from clagentic_loadout.platform_detect import PLATFORM_FORGEJO, PLATFORM_GITHUB
 from clagentic_loadout.sha import InvalidShaError, validate_sha
-from clagentic_loadout.transport import comment_paging
+from clagentic_loadout.transport import changed_file_paging, comment_paging
 from clagentic_loadout.transport.github_client import (
     GITHUB_API_BASE,
     request_json,
@@ -280,25 +280,24 @@ def fetch_changed_files(
     forgejo_backend.fetch_changed_files exactly (GitHub's endpoint returns
     the same list-of-{"filename": ...} shape).
     """
-    url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/pulls/{pr_number}/files"
+    def fetch_page(url: str) -> tuple[int, Any, dict[str, str]]:
+        return _github_request_with_headers("GET", url, token, opener=opener)
+
     try:
-        status, body = _github_request("GET", url, token, opener=opener)
+        pages = changed_file_paging.list_github_changed_files(
+            owner, repo, pr_number, fetch_page, api_base=GITHUB_API_BASE
+        )
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise GateFactUnavailableError(
             f"cannot read changed-file list for PR #{pr_number} in "
             f"{owner}/{repo}: {exc}"
         ) from exc
-    if status != 200:
+    except changed_file_paging.ChangedFilePageError as exc:
         raise GateFactUnavailableError(
             f"cannot read changed-file list for PR #{pr_number} in "
-            f"{owner}/{repo}: HTTP {status}"
-        )
-    if not isinstance(body, list):
-        raise GateFactUnavailableError(
-            f"changed-file list endpoint returned a non-list body for PR "
-            f"#{pr_number} in {owner}/{repo}"
-        )
-    return [f.get("filename", "<unknown>") for f in body if isinstance(f, dict)]
+            f"{owner}/{repo}: {exc}"
+        ) from exc
+    return [f.get("filename", "<unknown>") for f in pages.entries if isinstance(f, dict)]
 
 
 def fetch_comments(
