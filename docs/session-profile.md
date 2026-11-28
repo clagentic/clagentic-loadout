@@ -61,7 +61,10 @@ verb does not list the runtime's mode names, so the runtime judges an unknown na
 
 A value that is present but unusable (a relative scratch root, a non-boolean flag, an
 empty `default_mode`, a list that is not a list) is a configuration error: the message names the key and the
-value it resolved to, and the verb exits 114. An unrecognised key is reported on stderr
+value it resolved to, and the verb exits 114. A `credential_paths` or `tool_only_paths`
+entry that is not a normalized absolute path (`/etc/../etc/x`, `/etc/./x`, `/etc//x`) is
+also an error, because its deny rule might never match the real file; one trailing `/`
+marking a directory is allowed. An unrecognised key is reported on stderr
 and ignored.
 
 If there is no config file, no `session_profile` section, or a section without

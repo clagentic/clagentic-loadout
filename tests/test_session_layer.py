@@ -347,6 +347,14 @@ def test_missing_config_file_names_the_path_it_read(tmp_path, capsys):
             {"roles": {"role-a": {"tool_only_paths": ["rel/role.env"]}}},
             "roles.role-a.tool_only_paths entries must be absolute paths, got 'rel/role.env'",
         ),
+        ({"credential_paths": ["/etc/../etc/x"]}, "session_profile.credential_paths entries must be normalized absolute paths, got '/etc/../etc/x'"),
+        ({"tool_only_paths": ["/etc/example/./x"]}, "session_profile.tool_only_paths entries must be normalized absolute paths, got '/etc/example/./x'"),
+        ({"tool_only_paths": ["/etc//example/x"]}, "got '/etc//example/x'"),
+        ({"tool_only_paths": ["/etc/example//"]}, "got '/etc/example//'"),
+        (
+            {"roles": {"role-a": {"credential_paths": ["/etc/a/../x"]}}},
+            "roles.role-a.credential_paths entries must be normalized absolute paths, got '/etc/a/../x'",
+        ),
     ],
     ids=[
         "relative-scratch",
@@ -358,6 +366,11 @@ def test_missing_config_file_names_the_path_it_read(tmp_path, capsys):
         "relative-tool-only",
         "non-list-tool-only",
         "relative-role-tool-only",
+        "dotdot-credential",
+        "dot-tool-only",
+        "double-slash-tool-only",
+        "double-trailing-slash",
+        "dotdot-role-credential",
     ],
 )
 def test_malformed_value_is_a_config_error_naming_key_and_value(tmp_path, capsys, patch, fragment):

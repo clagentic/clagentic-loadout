@@ -30,6 +30,7 @@ instead, so the verb can say what is missing and still exit 0.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -136,6 +137,15 @@ def _check_str_list(value: object, key: str, *, absolute: bool = False) -> tuple
             raise SessionConfigError(
                 f"{CONFIG_SECTION}.{key} entries must be absolute paths, got {item!r}"
             )
+        if absolute:
+            # One trailing '/' marks a directory; the rest must already be canonical,
+            # or the deny rule rendered from it may never match the real file.
+            body = item[:-1] if item.endswith("/") and item != "/" else item
+            if os.path.normpath(body) != body:
+                raise SessionConfigError(
+                    f"{CONFIG_SECTION}.{key} entries must be normalized absolute paths, "
+                    f"got {item!r}"
+                )
         out.append(item)
     return tuple(out)
 
