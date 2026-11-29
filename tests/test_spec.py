@@ -446,6 +446,75 @@ class TestSeal:
         assert spec_store.SPECS_DIR_ENV_VAR in err
         assert not inside.exists()
 
+    @staticmethod
+    def _sealed_doc(sealed):
+        return json.loads(sealed["pr_body_copy"])
+
+    @staticmethod
+    def _head(repo):
+        return subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    def test_a_draft_made_without_a_profile_seals_the_profile_sections_of_the_repo_path(
+        self, repo, tmp_path, capsys
+    ):
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        subprocess.run(["git", "-C", str(bare), "init", "-q"], check=True)
+        draft = _fill(_new_draft(bare, capsys), test_plan={**_new_draft(bare, capsys)["test_plan"], "plan": ["p1"]})
+        assert draft["class_rules"]["source"] is None and draft["test_plan"]["declared"] is None
+
+        code, sealed, err = _seal(tmp_path, repo, capsys, draft, head=self._head(repo))
+        assert code == 0, err
+        doc = self._sealed_doc(sealed)
+        fresh = _new_draft(repo, capsys)
+        for section in ("class_rules", "profile_completeness"):
+            assert doc[section] == fresh[section]
+        assert doc["test_plan"] == {**fresh["test_plan"], "plan": ["p1"]}
+        assert err.count("differed from the repo profile") == 3
+        for section in ("class_rules", "test_plan", "profile_completeness"):
+            assert f"the draft's {section} differed" in err
+
+    def test_a_draft_made_for_the_same_repo_and_head_seals_with_no_notice_and_unchanged_bytes(
+        self, repo, tmp_path, capsys
+    ):
+        draft = _fill(_new_draft(repo, capsys))
+        draft["test_plan"]["note"] = "an authored note"
+        head = self._head(repo)
+        code, first, err = _seal(tmp_path, repo, capsys, draft, head=head)
+        assert code == 0, err
+        assert "differed" not in err and "kept as the draft" not in err
+        expected = model.seal(draft, head_sha=head, sealed_at=self._sealed_doc(first)["sealed_at"])
+        assert first["pr_body_copy"].encode("ascii") == expected.data
+
+    def test_an_invalid_profile_at_the_head_keeps_the_drafts_sections_with_one_notice(
+        self, repo, tmp_path, capsys
+    ):
+        draft = _fill(_new_draft(repo, capsys))
+        commit_files(repo, {PROFILE_PATH: "class: [not, valid\n"})
+        code, sealed, err = _seal(tmp_path, repo, capsys, draft, head=self._head(repo))
+        assert code == 0, err
+        doc = self._sealed_doc(sealed)
+        assert doc["class_rules"] == draft["class_rules"] and doc["test_plan"] == draft["test_plan"]
+        assert err.count("kept as the draft has them") == 1 and "invalid" in err
+
+    def test_no_profile_at_the_head_replaces_foreign_sections_with_the_absent_ones(
+        self, repo, tmp_path, capsys
+    ):
+        draft = _fill(_new_draft(repo, capsys))
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        subprocess.run(["git", "-C", str(bare), "init", "-q"], check=True)
+        head = commit_files(bare, {"README.md": "x\n"})
+        code, sealed, err = _seal(tmp_path, bare, capsys, draft, head=head)
+        assert code == 0, err
+        doc = self._sealed_doc(sealed)
+        absent = _new_draft(bare, capsys)
+        assert doc["class_rules"] == absent["class_rules"] and doc["class_rules"]["source"] is None
+        assert doc["test_plan"] == absent["test_plan"]
+        assert doc["profile_completeness"] == absent["profile_completeness"]
+
     def test_sealing_the_same_sealed_bytes_twice_changes_nothing(self, repo, tmp_path):
         root = tmp_path / "specs"
         sealed = model.seal(

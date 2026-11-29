@@ -44,6 +44,7 @@ ROLE_RE = re.compile(r"\A[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 HASH_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 SOURCE_PROFILE = "profile"
+NO_DECLARED_TESTS_NOTE = "the repo profile declares no test commands"
 NO_SOURCE_NOTE = "no source yet"
 
 #: Fields only a seal sets. A draft that already has one is a sealed spec being
@@ -208,7 +209,7 @@ def apply_brief(
     declared = brief["tests"]
     out["test_plan"] = {
         "source": SOURCE_PROFILE if declared else None,
-        "note": None if declared else "the repo profile declares no test commands",
+        "note": None if declared else NO_DECLARED_TESTS_NOTE,
         "declared": declared,
         "plan": plan,
     }
