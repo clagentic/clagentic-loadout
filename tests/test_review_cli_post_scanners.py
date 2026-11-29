@@ -17,7 +17,10 @@ from pathlib import Path
 import pytest
 import yaml
 
+from clagentic_loadout.merge.fence_state import normalize_findings_state, state_from_fence
 from clagentic_loadout.merge.verdict import find_all_verdict_blocks, parse_verdict_block
+from clagentic_loadout.spec import model
+from clagentic_loadout.spec import store as spec_store
 from clagentic_loadout.repo_config import TRACKED_GATE_RELATIVE_PATH
 from clagentic_loadout.review import cli as review_cli
 from clagentic_loadout.transport import provider_config
@@ -313,6 +316,35 @@ class TestAnInRangeHit:
         assert (stated["file"], stated["line"]) == ("a.py", ADDED_LINE)
         assert stated["facts"]["category"] == "other"
         assert "outside_range" not in fence
+
+    def test_under_a_spec_it_stays_untagged_and_the_fence_still_parses(self, world, capsys):
+        draft = model.new_draft("planner-role")
+        draft["goal"] = "Change a module."
+        draft["acceptance_criteria"] = [{"id": "ac-1", "given": "g", "when": "w", "then": "t"}]
+        sealed = model.seal(draft, head_sha="c" * 40, sealed_at="2026-01-01T00:00:00Z")
+        spec_store.write_sealed(spec_store.specs_root(), sealed)
+        coverage = world.write("coverage.json", [{"criterion": "ac-1", "status": "met"}])
+        world.base_policy(_scanner_profile(**{"sast-one": "other"}))
+
+        code, result, err = world.post(
+            [_scanner(hits=[_hit(ADDED_LINE)])],
+            findings=[{**_reviewer_note(), "spec_tag": "in-spec"}],
+            extra=("--spec-hash", sealed.spec_hash, "--spec-coverage", coverage),
+            capsys=capsys,
+        )
+
+        assert code == 0, err
+        assert result["status"] == "blocking" and result["scanner_finding_count"] == 1
+        body = world.host.last_body
+        assert body.count("spec tag:") == 1
+        fence = world.fence()
+        assert [e["rule_id"] for e in fence["findings_open"]] == ["sast-one." + RULE]
+        assert [t["rule_id"] for t in fence["spec_tags"]] == ["R1"]
+        spec_part = {k: fence[k] for k in ("spec_hash", "spec_tags", "spec_coverage")}
+        assert normalize_findings_state(
+            spec_part, head_sha=world.host.head_sha, review_status="blocking"
+        )["spec_tags"] == fence["spec_tags"]
+        assert state_from_fence(fence).spec_hash == sealed.spec_hash
 
     def test_it_cannot_be_posted_clean(self, world, capsys):
         code, _, err = world.post([_scanner(hits=[_hit(ADDED_LINE)])], status="clean", capsys=capsys)

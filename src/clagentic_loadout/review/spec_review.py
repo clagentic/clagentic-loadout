@@ -219,8 +219,10 @@ def load_coverage(path: str, criterion_ids: Sequence[str]) -> list[dict[str, str
 
 
 def tags_for_fence(findings: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """The fence's ``spec_tags`` for *findings*, each of which already carries
-    its tag (review.findings_contract.validate_finding with carry_spec_tag)."""
+    """The fence's ``spec_tags`` for *findings*. A reviewer finding already
+    carries its tag (review.findings_contract.validate_finding with
+    carry_spec_tag); a scanner-made finding is a tool fact, carries none and is
+    left out (lr-e76e44)."""
     return [
         {
             "file": finding["file"],
@@ -230,6 +232,7 @@ def tags_for_fence(findings: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
             KEY_SPEC_TAG: finding[KEY_SPEC_TAG],
         }
         for finding in findings
+        if KEY_SPEC_TAG in finding
     ]
 
 

@@ -1928,7 +1928,10 @@ def _post_command(
     )
 
     def spec_note(item: dict[str, Any]) -> list[str]:
-        return [f"spec tag: {item[KEY_SPEC_TAG]}"] if spec_fields is not None else []
+        # A scanner-made finding carries no spec tag and prints none.
+        if spec_fields is None or KEY_SPEC_TAG not in item:
+            return []
+        return [f"spec tag: {item[KEY_SPEC_TAG]}"]
 
     def pass_note(item: dict[str, Any]) -> list[str]:
         if KEY_PASSES_SEEN not in item:

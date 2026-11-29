@@ -151,6 +151,8 @@ ROWS = {
     "spec": (REPO, True, False),
     "scanner": (REPO, False, True),
     "spec-and-scanner": (REPO, True, True),
+    # A scanner hit on an added line, kept: the post runs with it under the spec.
+    "spec-and-kept-hit": (REPO, True, "hit"),
     "dot-named-repo": (DOT_REPO, False, False),
     "dot-named-repo-spec": (DOT_REPO, True, False),
 }
@@ -177,7 +179,7 @@ def _print(world, tmp_path, row, capsys, *extra):
     if scanner:
         # A spec review's scanner reports no hit: a hit has no spec tag for `post` to
         # carry, and a dropped hit is matched by `post` under another rule id.
-        args += ["--scanner-input", world.scanner_input(hit=not spec)]
+        args += ["--scanner-input", world.scanner_input(hit=scanner == "hit" or not spec)]
     code, payload, err = world.procedure(tmp_path / "review", *args, capsys=capsys, repo=repo)
     assert code == 0, err
     return payload, spec_hash
@@ -254,7 +256,11 @@ def test_every_printed_line_runs_as_written_in_order(world, tmp_path, capsys, ro
                 for record in _records(spec, scanner, reject=reject).splitlines()
             )
         code, result, err = world.execute(line, capsys)
-        assert code == 0, (step, item["line"], err)
+        # A kept in-range hit blocks, so the verdict refuses the clean post.
+        refused = scanner == "hit" and step.startswith("post_clean")
+        assert code == (review_cli.EXIT_FINDINGS_INVALID if refused else 0), (
+            step, item["line"], err
+        )
         results[step] = result
 
     assert Path(files["findings"]).is_file()
@@ -270,7 +276,9 @@ def test_every_printed_line_runs_as_written_in_order(world, tmp_path, capsys, ro
     assert len(results["check"]["drops"]) == len(dropped)
     assert all(d["proven"] for d in results["check"]["drops"])
     if scanner:
-        assert [h["id"] for h in results["hits"]["hits"]] == ([] if spec else ["s1"])
+        assert [h["id"] for h in results["hits"]["hits"]] == (
+            ["s1"] if scanner == "hit" or not spec else []
+        )
         assert json.loads(Path(files["hits_judged"]).read_text(encoding="utf-8"))["findings"]
     assert world.host.posted and world.host.head_sha in world.host.last_body
     assert results["keep"]["comment_id_source"] == "review record"
