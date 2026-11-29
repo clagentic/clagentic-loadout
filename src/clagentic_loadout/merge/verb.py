@@ -1356,9 +1356,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--merge-message",
-        default="",
+        action="append",
+        default=None,
         dest="merge_message",
-        help="Optional merge commit message suffix.",
+        help="Optional merge commit message body (the host's commit message field; the "
+        "subject comes from the pull request title). Repeatable: the values are joined "
+        "with a newline in the order given, so one line per use gives a multi-line body; "
+        "a single use is sent as given.",
     )
     parser.add_argument(
         "--task-id",
@@ -1570,6 +1574,7 @@ def main(
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
+    args.merge_message = "\n".join(args.merge_message or [])
 
     try:
         return _run(

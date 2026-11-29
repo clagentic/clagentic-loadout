@@ -14,7 +14,7 @@ in this package — see transport.redirect_guard's own docstring).
 
 Merge execution (merge_pr) preserves the reference module's HTTP-level
 fidelity (merge_pr / lr-db96):
-  - POST .../pulls/{n}/merge {"Do": <merge_method>[, "merge_message_field": ...]}
+  - POST .../pulls/{n}/merge {"Do": <merge_method>[, "MergeMessageField": ...]}
   - 200/204            -> clean success
   - 405                -> disambiguate: fetch PR info; if head SHA == base
                            SHA, refuse (empty-diff PR); else check whether
@@ -486,7 +486,8 @@ def merge_pr(
     or is confirmed already-landed (idempotent re-run).
 
     `merge_title` (lr-1953a8) is Forgejo's own `MergeTitleField`, DISTINCT
-    from `merge_message`/`merge_message_field` (the body): when omitted,
+    from `merge_message`/`MergeMessageField` (the body, the key Forgejo's
+    merge option binds): when omitted,
     Forgejo defaults the merge commit's SUBJECT to its own "Merge pull
     request '<PR title>' (#N) from <branch> into <base>" shape, which still
     embeds the source branch ref — see merge.github_backend.merge_pr's
@@ -536,7 +537,7 @@ def merge_pr(
         )
     payload: dict[str, Any] = {"Do": merge_method}
     if merge_message:
-        payload["merge_message_field"] = merge_message
+        payload["MergeMessageField"] = merge_message
     if merge_title:
         payload["MergeTitleField"] = merge_title
     body_bytes = json.dumps(payload).encode("utf-8")

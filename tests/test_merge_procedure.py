@@ -278,8 +278,34 @@ def test_the_merge_method_is_the_callers_and_always_printed(world, capsys, row):
     assert payload["merge_method"] == method
     for step in ("merge_check", "merge"):
         assert value(tokens[step], "--merge-method") == method
-        assert (values(tokens[step], "--merge-message") or [None])[0] == message
+        printed = [t for t in tokens[step] if t.startswith("--merge-message=")]
+        assert (printed or [None])[0] == (None if message is None else f"--merge-message={message}")
     assert "--merge-method" not in tokens["post_merge"] + tokens["close"]
+
+
+#: One row per multi-line message: the lines include an empty line, a bullet and a trailing newline.
+MULTILINE_MESSAGES = {
+    "bullet-and-empty-line": "Summary line\n\n- first bullet\n- second bullet",
+    "trailing-newline": "body\n",
+    "shell-metacharacters": "it's a $(test) | `x`\n-m not an option",
+}
+
+
+@pytest.mark.parametrize("row", MULTILINE_MESSAGES)
+def test_a_multi_line_message_prints_as_one_physical_line_and_round_trips(world, capsys, row):
+    message = MULTILINE_MESSAGES[row]
+    code, payload, err = world.procedure(capsys, f"--merge-message={message}")
+    assert code == 0, err
+    parser = merge_verb._build_arg_parser()
+    for item in payload["lines"]:
+        assert "\n" not in item["line"] and "\r" not in item["line"]
+    for step in ("merge_check", "merge"):
+        tokens = tokens_of(payload)[step]
+        parsed = parser.parse_args(tokens[1:])
+        assert "\n".join(parsed.merge_message) == message
+        assert [t for t in tokens if t.startswith("--merge-message=")] == [
+            f"--merge-message={line}" for line in message.split("\n")
+        ]
 
 
 def test_the_authority_set_comes_from_the_trusted_mapping_or_the_default(world, capsys):
@@ -394,7 +420,8 @@ UNUSABLE_ROWS = {
     "base-url-starts-with-dash": ({"--git-host-base-url": "-http://h"}, "starts with"),
     "base-url-control-character": ({"--git-host-base-url": "http://h\x07"}, "--git-host-base-url"),
     "message-with-control-character": ({"--merge-message": "a\tb"}, "--merge-message"),
-    "message-starts-with-dash": ({"--merge-message": "-m"}, "'-m' starts with"),
+    "message-with-carriage-return": ({"--merge-message": "a\r\nb"}, "--merge-message"),
+    "message-line-with-control-character": ({"--merge-message": "a\nb\x07"}, "--merge-message"),
     "repo-path-with-newline": ({"--repo-path": "a\nb"}, "--repo-path"),
 }
 
