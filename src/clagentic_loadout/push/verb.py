@@ -1466,6 +1466,15 @@ def _dirty_skip_message(tree: DirtyTree | None) -> str:
     )
 
 
+def _report_base_refs(remote_name: str, base: str) -> tuple[str, str]:
+    """The refs the push reports compare the branch against, in order: the
+    remote-tracking ref of *base* first, because a local *base* branch that is
+    behind its remote makes every report describe commits the branch does not
+    carry; the bare *base* second, for a checkout with no remote-tracking ref.
+    Every path that runs the reports takes its refs from here."""
+    return (identity.remote_tracking_ref(remote_name, base), base)
+
+
 def _run_verification(
     project_root: Path,
     *,
@@ -2509,7 +2518,12 @@ def _run_update_pr(
                     project_root, body=body, skip=args.skip_verify,
                     tested_sha=tested_head, results_out=verify_results,
                     profile_items_out=verify_profile_items,
-                    base_refs=(args.base,),
+                    base_refs=_report_base_refs(
+                        git_coords.tracking_remote(
+                            git_coords.current_branch(project_root), project_root
+                        ),
+                        args.base,
+                    ),
                 )
             except VerificationFailedError:
                 # The checkout is the PR head, so a failing run is a measurement
@@ -2930,7 +2944,7 @@ def _run_create_pr(
         body = _run_verification(
             project_root, body=body, skip=args.skip_verify, results_out=verify_results,
             profile_items_out=verify_profile_items,
-            base_refs=(identity.remote_tracking_ref(remote_name, args.base), args.base),
+            base_refs=_report_base_refs(remote_name, args.base),
         )
 
     # The push never forces (no --force, no --force-with-lease): a branch that
