@@ -34,7 +34,11 @@ names it. The guidance section is the text the profile brief prints for a build 
 `seal` validates a finished draft, binds it to a branch head (--head, or the head
 of the repository at --repo-path), stores it as a content-addressed artifact under
 the specs root, and prints its hash with the copy to put in the pull request body.
-The copy is the artifact's own bytes. A document that already carries a seal is
+The copy is the artifact's own bytes. The sections the repo profile fills (class rules,
+declared test commands, profile completeness) are taken from the profile of --repo-path
+at the bound head: a draft section that differs is replaced and named on stderr, the
+author's test plan is kept, and an invalid profile leaves the draft's sections with one
+notice (a head that is not a commit of --repo-path leaves them as they are). A document that already carries a seal is
 refused: no verb edits a sealed spec in place. Remedy entries with no decision are
 listed (stderr, and ``remedy_undecided`` in the output) and the seal still succeeds. So
 are call sites with no disposition (stderr, and ``call_sites_undisposed`` in the output) and
@@ -87,6 +91,7 @@ from clagentic_loadout.new_file_out import NewFileError, emit_new_file
 from clagentic_loadout.review.policy_source import PROFILE_INVALID, PROFILE_MISSING, PROFILE_PATH
 from clagentic_loadout.review.profile_brief import (
     ProfileReadError,
+    ProfileSnapshot,
     completeness_of,
     profile_brief,
     read_snapshot,
@@ -325,6 +330,82 @@ def _load(root: Path, spec_hash: str, untrusted: tuple[Path, ...]) -> spec_store
         raise SpecVerbError(str(exc), _store_error_code(exc)) from exc
 
 
+_ABSENT_PROFILE_REASONS = ("no repo profile", "the repo profile was not read")
+_PROFILE_SECTIONS = ("class_rules", "test_plan", "profile_completeness")
+
+
+def _with_profile_sections(
+    draft: dict[str, object],
+    snapshot: ProfileSnapshot,
+    repo_path: str,
+    now: dt.datetime | None,
+) -> dict[str, object]:
+    """*draft* with the sections the repo profile fills (class rules, declared test
+    commands, profile completeness) set from *snapshot*. The one path `new` and
+    `seal` share, so the two cannot disagree about what a profile fills."""
+    if snapshot.profile is not None:
+        draft = model.apply_brief(draft, profile_brief(snapshot.profile), absent_note="")
+    else:
+        reason = _ABSENT_PROFILE_REASONS[0 if snapshot.state == PROFILE_MISSING else 1]
+        draft = model.apply_brief(
+            draft, None, absent_note=f"{reason} at {PROFILE_PATH} in {repo_path!r}"
+        )
+    items = completeness_of(snapshot, now=now)
+    return model.apply_completeness(draft, [item.render() for item in items])
+
+
+def _is_authored_test_note(note: object) -> bool:
+    """Whether a draft's test plan note was written by its author rather than
+    derived from the profile (the absent-profile note or the no-commands note)."""
+    if not isinstance(note, str) or not note or note == model.NO_DECLARED_TESTS_NOTE:
+        return False
+    return not any(note.startswith(f"{reason} at {PROFILE_PATH}") for reason in _ABSENT_PROFILE_REASONS)
+
+
+def _seal_profile_sections(
+    draft: object, repo_path: str, head: str, now: dt.datetime | None
+) -> object:
+    """*draft* with its profile-derived sections taken from the profile of
+    *repo_path* at *head*, so a draft made in another directory cannot seal
+    sections of a repository it was not made for. The authored test plan and
+    an authored note are kept. Each section that differs is replaced and named on
+    stderr; one that matches is left untouched. An invalid profile leaves the draft's
+    sections as they are, with one notice; a head that is not a commit of
+    *repo_path* leaves them silently."""
+    plan_holder = draft.get("test_plan") if isinstance(draft, dict) else None
+    if not isinstance(plan_holder, dict) or "plan" not in plan_holder:
+        return draft  # not a spec draft: sealing refuses it with its own message
+    where = f"the repo profile of {repo_path!r} at {head}"
+    try:
+        snapshot = read_snapshot(repo_path, head)
+    except ProfileReadError:
+        # A head that is not a commit of --repo-path (a caller sealing for a head it
+        # holds elsewhere) has no profile to read; the draft stands, as it always has.
+        return draft
+    if snapshot.state == PROFILE_INVALID:
+        print(
+            f"loadout-spec: the profile sections are kept as the draft has them: {where} is "
+            f"invalid: {snapshot.problem}",
+            file=sys.stderr,
+        )
+        return draft
+    try:
+        fresh = _with_profile_sections(draft, snapshot, repo_path, now)
+    except (KeyError, TypeError):
+        return draft  # a malformed section: sealing refuses it with its own message
+    if _is_authored_test_note(plan_holder.get("note")):
+        fresh["test_plan"]["note"] = plan_holder["note"]
+    sealed_draft = dict(draft)
+    for section in _PROFILE_SECTIONS:
+        if fresh[section] != draft.get(section):
+            sealed_draft[section] = fresh[section]
+            print(
+                f"loadout-spec: the draft's {section} differed from {where}; re-derived from it",
+                file=sys.stderr,
+            )
+    return sealed_draft
+
+
 def _with_group_rules(
     draft: dict[str, object],
     args: argparse.Namespace,
@@ -503,15 +584,7 @@ def _new(
             f"the repo profile {PROFILE_PATH} in {args.repo_path!r} is invalid: {snapshot.problem}",
             EXIT_PROFILE_INVALID,
         )
-    if snapshot.profile is not None:
-        draft = model.apply_brief(draft, profile_brief(snapshot.profile), absent_note="")
-    else:
-        reason = "no repo profile" if snapshot.state == PROFILE_MISSING else "the repo profile was not read"
-        draft = model.apply_brief(
-            draft, None, absent_note=f"{reason} at {PROFILE_PATH} in {args.repo_path!r}"
-        )
-    items = completeness_of(snapshot, now=now)
-    draft = model.apply_completeness(draft, [item.render() for item in items])
+    draft = _with_profile_sections(draft, snapshot, args.repo_path, now)
     draft = _with_group_rules(draft, args, snapshot.profile, config_root)
     draft = _with_consumers(draft, args, config_root)
     draft = _with_impact(draft, args)
@@ -551,7 +624,7 @@ def _read_draft(path: str) -> object:
         raise SpecVerbError(f"the draft {path!r} is not valid JSON: {exc}", EXIT_DRAFT_INVALID) from exc
 
 
-def _seal(args: argparse.Namespace, root: Path) -> int:
+def _seal(args: argparse.Namespace, root: Path, now: dt.datetime | None = None) -> int:
     draft = _read_draft(args.file)
     head = args.head if args.head is not None else _git_output(args.repo_path, "rev-parse", "HEAD")
     if head is None:
@@ -564,6 +637,7 @@ def _seal(args: argparse.Namespace, root: Path) -> int:
             EXIT_USAGE,
         )
     untrusted = _untrusted_roots(args.repo_path)
+    draft = _seal_profile_sections(draft, args.repo_path, head, now)
     try:
         sealed = model.seal(draft, head_sha=head, sealed_at=utc_timestamp())
     except model.AlreadySealedError as exc:
@@ -688,7 +762,7 @@ def main(
         if args.command == "new":
             return _new(args, root, now, config_root)
         if args.command == "seal":
-            return _seal(args, root)
+            return _seal(args, root, now)
         return _show(args, root)
     except SpecVerbError as exc:
         print(f"loadout-spec: {exc}", file=sys.stderr)

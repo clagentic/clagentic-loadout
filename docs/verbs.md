@@ -4695,6 +4695,16 @@ disposition; see [The call sites section](#the-call-sites-section)), `removal_le
 disposition; see [The removal ledger](#the-removal-ledger)) and `pr_body_copy`. The head is `--head` or, by default, `git rev-parse HEAD` in
 `--repo-path`; it must be a full sha (40 or 64 lowercase hex digits).
 
+The sections the repo profile fills (`class_rules`, `test_plan.source` and `test_plan.declared`,
+and `profile_completeness`) are taken from the profile of `--repo-path` at the bound head, through
+the same code `new` uses, so a draft made in another directory cannot seal another repository's
+sections (or none). The author's `test_plan.plan` is kept, and so is `test_plan.note` unless it is a
+note `new` derived. A section that differs from the draft's is replaced and named on standard error,
+one line per section; a draft that matches seals byte for byte as before, with no line. A profile
+that is invalid at the head leaves the draft's sections as they are, with one line on standard
+error, and a head that is not a commit of `--repo-path` leaves them as they are; nothing new refuses and no exit code is added. `group_rules` are not
+re-derived: they also depend on `--repo` and `--groups-file`, which `seal` does not take.
+
 `show HASH` prints the sealed spec stored under `HASH`, byte for byte, after
 recomputing the hash and refusing a file whose bytes do not hash to its name, are not
 a valid spec, are not in canonical form, or are filed under a different head than the
