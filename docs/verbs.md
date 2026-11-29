@@ -414,14 +414,18 @@ malformed content is refused here, not later at `--body-env` read time.
 **The draft form: one literal command, no pipe, redirect or env assignment.**
 `--body-draft` takes no value. It stages the body JSON the caller already wrote
 to a draft file at a path this verb computes, never one the caller supplies:
-`<TMPDIR>/clagentic-loadout/draft.<caller>.json`, in the same staging directory
-as the staged body (the identity-bound directory when an identity provider is
-configured). `--show-draft-path` prints that absolute path and exits 0 without
-touching any file:
+`<TMPDIR>/clagentic-loadout/draft.<caller>.<binding>.json`, in the same staging
+directory as the staged body (the identity-bound directory when an identity
+provider is configured). The binding is the staged body's own key: `pr<N>` for
+`--target-pr N`, `br<digest>` for `--create-branch` (a fixed-length digest, so
+no branch text reaches a filename). One caller can therefore hold drafts for
+several PRs or branches at once without them sharing a file.
+`--show-draft-path` takes the same `--target-pr` or `--create-branch` (at most
+one), prints that absolute path and exits 0 without touching any file:
 
 ```
-loadout-stage-body --caller <role> --show-draft-path
-# /<TMPDIR>/clagentic-loadout/draft.<role>.json   (write {"body":"..."} here)
+loadout-stage-body --caller <role> --show-draft-path --target-pr <pr-number>
+# /<TMPDIR>/clagentic-loadout/draft.<role>.pr<pr-number>.json   (write {"body":"..."} here)
 
 loadout-stage-body --caller <role> --target-pr <pr-number> [--head-sha <sha>] --body-draft
 loadout-stage-body --caller <role> --create-branch <branch-name> --body-draft
@@ -436,6 +440,17 @@ not a regular file, sits behind a redirected staging directory, or could not be
 removed after the stage; nothing is staged for a read failure. Content that
 fails validation exits `2` with the draft left for the caller to fix.
 `--body-draft` with `--body-stdin` exits `1`. Code `3` stays retired.
+
+*Transition.* The draft used to be keyed by caller alone
+(`draft.<caller>.json`). Until callers pass a binding to `--show-draft-path`,
+that shape still works: `--show-draft-path` with no binding prints the
+caller-only path, and `--body-draft` reads the binding-keyed draft, and only
+when it is absent reads the caller-only draft (when both exist the
+binding-keyed one is staged and the caller-only one is left in place). Each of
+those two legacy shapes prints exactly one stderr note naming the
+binding-keyed form. No exit code or refusal changes; the symlink,
+regular-file and directory checks apply to whichever file is read. The
+caller-only fallback is temporary and will be removed in a later release.
 
 **Verdict-intent is derived automatically, never a separate flag to set:**
 this verb inspects the staged JSON body itself for a top-level

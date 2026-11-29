@@ -654,13 +654,15 @@ def _resolve_slot_path(
     create_branch: str | None = None,
     env: dict[str, str] | None = None,
     infix: str = "",
+    stem: str = "body",
 ) -> Path:
     """The one computation of every binding-keyed path under the staging
-    directory: `body.<caller>.<binding>[<infix>]<suffix>`. Body, stamp and
-    claim names all come from here so they can never drift apart."""
+    directory: `<stem>.<caller>.<binding>[<infix>]<suffix>`, with *stem*
+    `body` for the staged pair and `draft` for the draft. Body, stamp, claim
+    and draft names all come from here so they can never drift apart."""
     safe_caller = _validate_caller_or_raise(caller)
     key = _binding_key(target_pr=target_pr, create_branch=create_branch)
-    return _resolve_staging_dir(env=env) / f"body.{safe_caller}.{key}{infix}{suffix}"
+    return _resolve_staging_dir(env=env) / f"{stem}.{safe_caller}.{key}{infix}{suffix}"
 
 
 def resolve_caller_body_path(
@@ -778,30 +780,85 @@ class BodyDraftError(BodyEnvError):
     A `BodyEnvError` subclass so a verb can map it to its own exit code."""
 
 
-def resolve_caller_draft_path(*, caller: str, env: dict[str, str] | None = None) -> Path:
+class _DraftAbsent(BodyDraftError):
+    """The draft file does not exist (as opposed to being unusable). Lets the
+    reader fall back from the binding-keyed draft to the caller-only one only
+    for absence, never for a symlink or a non-regular file."""
+
+
+def _binding_flags(*, target_pr: int | None, create_branch: str | None) -> str:
+    if target_pr is not None:
+        return f"--target-pr {target_pr}"
+    return "--create-branch <branch>"
+
+
+def resolve_caller_draft_path(
+    *,
+    caller: str,
+    target_pr: int | None = None,
+    create_branch: str | None = None,
+    env: dict[str, str] | None = None,
+) -> Path:
     """Resolve the draft path a caller writes a body to before running
     `loadout-stage-body --body-draft`: `<TMPDIR>/clagentic-loadout/
-    draft.<caller>.json`, in the same staging directory (and so the same
-    identity-bound directory, via *env*) as `resolve_caller_body_path`.
+    draft.<caller>.<binding>.json`, keyed by the same caller-plus-binding
+    slot key as the staged body (`pr<N>` or `br<digest>`), in the same
+    staging directory (and so the same identity-bound directory, via *env*)
+    as `resolve_caller_body_path`.
+
+    With no binding it returns the caller-only legacy path
+    `draft.<caller>.json`; that shape exists for a caller that has no binding
+    when it asks for the path, and is read only as a fallback.
 
     Computed here, never typed by the caller, so the draft form takes no
     filesystem path for body content just as `--body-stdin` takes none."""
-    safe_caller = _validate_caller_or_raise(caller)
-    return _resolve_staging_dir(env=env) / f"draft.{safe_caller}.json"
+    if target_pr is None and create_branch is None:
+        safe_caller = _validate_caller_or_raise(caller)
+        return _resolve_staging_dir(env=env) / f"draft.{safe_caller}.json"
+    return _resolve_slot_path(
+        caller=caller,
+        target_pr=target_pr,
+        create_branch=create_branch,
+        env=env,
+        suffix=".json",
+        stem="draft",
+    )
 
 
-def read_caller_draft_bytes(*, caller: str, env: dict[str, str] | None = None) -> tuple[Path, bytes]:
-    """Read the draft at `resolve_caller_draft_path` and return its path and
-    bytes. The draft is not consumed here: the caller removes it with
-    `remove_caller_draft` once the body is staged, so a failed stage leaves
-    it in place to fix.
+def read_caller_draft_bytes(
+    *,
+    caller: str,
+    target_pr: int | None = None,
+    create_branch: str | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[Path, bytes, bool]:
+    """Read the binding-keyed draft and return its path, its bytes and False;
+    only when that draft is absent, read the caller-only legacy draft and
+    return True as the third item so the verb can say so. The draft is not
+    consumed here: the caller removes it with `remove_caller_draft` once the
+    body is staged, so a failed stage leaves it in place to fix.
 
     Validates this verb's own read input, nothing else: the staging
     directory's realpath must equal the computed one (no redirected
     directory), and the draft is opened without following a symlink and must
     be a regular file. Raises `BodyDraftError` naming the resolved path and
     the reason."""
-    draft_path = resolve_caller_draft_path(caller=caller, env=env)
+    keyed = resolve_caller_draft_path(
+        caller=caller, target_pr=target_pr, create_branch=create_branch, env=env
+    )
+    try:
+        return (*_read_draft_file(keyed, caller, target_pr, create_branch), False)
+    except _DraftAbsent as keyed_absent:
+        legacy = resolve_caller_draft_path(caller=caller, env=env)
+        try:
+            return (*_read_draft_file(legacy, caller, target_pr, create_branch), True)
+        except _DraftAbsent:
+            raise keyed_absent from None
+
+
+def _read_draft_file(
+    draft_path: Path, caller: str, target_pr: int | None, create_branch: str | None
+) -> tuple[Path, bytes]:
     expected_dir = Path(os.path.realpath(draft_path.parent.parent)) / _BODY_ENV_SUBDIR
     actual_dir = Path(os.path.realpath(draft_path.parent))
     if actual_dir != expected_dir:
@@ -816,11 +873,14 @@ def read_caller_draft_bytes(*, caller: str, env: dict[str, str] | None = None) -
     try:
         fd = os.open(str(draft_path), flags)
     except OSError as exc:
-        raise BodyDraftError(
+        error_type = _DraftAbsent if isinstance(exc, FileNotFoundError) else BodyDraftError
+        flags_hint = _binding_flags(target_pr=target_pr, create_branch=create_branch)
+        raise error_type(
             f"--body-draft: could not open the draft at {str(draft_path)!r} "
             f"(opened without following symlinks): {exc.strerror or exc}. "
             f"Write the body JSON to that exact path first "
-            f"(`loadout-stage-body --caller {caller} --show-draft-path` prints it)."
+            f"(`loadout-stage-body --caller {caller} --show-draft-path "
+            f"{flags_hint}` prints it)."
         ) from exc
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -835,11 +895,24 @@ def read_caller_draft_bytes(*, caller: str, env: dict[str, str] | None = None) -
             os.close(fd)
 
 
-def remove_caller_draft(*, caller: str, env: dict[str, str] | None = None) -> None:
-    """Remove the caller's draft after a verified stage so it is read once.
-    An already-absent draft is fine (the staging sweep may have reaped an
-    old one); any other failure raises `BodyDraftError`."""
-    draft_path = resolve_caller_draft_path(caller=caller, env=env)
+def remove_caller_draft(
+    *,
+    caller: str,
+    target_pr: int | None = None,
+    create_branch: str | None = None,
+    legacy: bool = False,
+    env: dict[str, str] | None = None,
+) -> None:
+    """Remove the draft that was read after a verified stage so it is read
+    once: the binding-keyed one, or with *legacy* the caller-only one. An
+    already-absent draft is fine (the staging sweep may have reaped an old
+    one); any other failure raises `BodyDraftError`."""
+    if legacy:
+        draft_path = resolve_caller_draft_path(caller=caller, env=env)
+    else:
+        draft_path = resolve_caller_draft_path(
+            caller=caller, target_pr=target_pr, create_branch=create_branch, env=env
+        )
     try:
         draft_path.unlink()
     except FileNotFoundError:

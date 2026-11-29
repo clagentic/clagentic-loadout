@@ -133,7 +133,7 @@ class TestPreRemoteRefusalKeepsStagedBody:
     ):
         repo, _remote = repo_with_remote
         branch = verb.git_coords.current_branch(repo)
-        draft = body_env.resolve_caller_draft_path(caller=_CALLER)
+        draft = body_env.resolve_caller_draft_path(caller=_CALLER, create_branch=branch)
         draft.parent.mkdir(parents=True, exist_ok=True)
         draft.write_bytes(json.dumps({"body": _BODY}).encode("utf-8"))
         assert stage_body_verb.main(

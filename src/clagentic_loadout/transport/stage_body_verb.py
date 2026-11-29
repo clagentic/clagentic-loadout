@@ -118,8 +118,12 @@ module (`resolve_caller_body_path`) — never caller-chosen.
 COMPUTED-DRAFT SOURCE (lr-4cf664): stdin is no longer the only content
 source. `--body-draft` (a bare switch, no value) reads a draft file at a path
 this module computes (`resolve_caller_draft_path`:
-`<staging dir>/draft.<caller>.json`, the staging directory the staged body
-uses), so a caller can stage with one literal command, no pipe and no
+`<staging dir>/draft.<caller>.<binding>.json`, keyed like the staged body by
+`pr<N>` or `br<digest>` so concurrent same-caller stages never share a draft
+(lr-5c3ff9); the staging directory is the one the staged body uses). A
+no-binding `--show-draft-path` and a `--body-draft` that finds no
+binding-keyed draft still use the older caller-only `draft.<caller>.json`
+during a transition, each with one stderr note; so a caller can stage with one literal command, no pipe and no
 redirect. This keeps the directive's rule: the caller supplies content, never
 a path. The draft is opened without following symlinks, must be a regular
 file in the computed directory, and is removed after a verified stage so it
@@ -272,7 +276,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "  loadout-push --caller builder --title 'feat: add x' --body-env\n"
             "\n"
             "Example (draft form, no pipe or redirect):\n"
-            "  loadout-stage-body --caller builder --show-draft-path\n"
+            "  loadout-stage-body --caller builder --show-draft-path "
+            "--create-branch feat/my-branch\n"
             "  (write {\"body\":\"...\"} to the path it prints, then)\n"
             "  loadout-stage-body --caller builder --create-branch feat/my-branch "
             "--body-draft\n"
@@ -337,20 +342,25 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="body_draft",
         help="Stage the body from the draft file this verb computes: "
-        "<TMPDIR>/clagentic-loadout/draft.<caller>.json, in the same staging "
-        "directory as the staged body (the identity-bound directory when an "
-        "identity provider is configured). Takes no value and reads no "
-        "stdin; write the body JSON to that path first. The draft is removed "
-        "after a verified stage and left in place on any failure. "
+        "<TMPDIR>/clagentic-loadout/draft.<caller>.<binding>.json (binding "
+        "pr<N> or br<digest>, the same key as the staged body), in the same "
+        "staging directory as the staged body (the identity-bound directory "
+        "when an identity provider is configured). Takes no value and reads "
+        "no stdin; write the body JSON to that path first. When no "
+        "binding-keyed draft exists, the older caller-only "
+        "draft.<caller>.json is read instead, with a note. The draft is "
+        "removed after a verified stage and left in place on any failure. "
         "Cannot be combined with --body-stdin.",
     )
     parser.add_argument(
         "--show-draft-path",
         action="store_true",
         dest="show_draft_path",
-        help="Print the absolute draft path --body-draft reads for --caller, "
-        "then exit 0. Touches no file. Cannot be combined with --body-stdin "
-        "or --body-draft.",
+        help="Print the absolute draft path --body-draft reads for --caller "
+        "and the binding given by --target-pr or --create-branch (at most "
+        "one), then exit 0. Without a binding it prints the older "
+        "caller-only path, with a note. Touches no file. Cannot be combined "
+        "with --body-stdin or --body-draft.",
     )
     return parser
 
@@ -380,24 +390,19 @@ def _bind(args: argparse.Namespace) -> tuple[dict, dict]:
     return path_kwargs, stage_kwargs
 
 
-def _show_draft_path(args: argparse.Namespace) -> int:
-    _validate_caller(args)
-    path_kwargs, _ = _bind(args)
-    print(resolve_caller_draft_path(caller=args.caller, **path_kwargs))
-    return EXIT_OK
+def _note_legacy_draft(message: str) -> None:
+    print(f"loadout-stage-body: note: {message}", file=sys.stderr)
 
 
-def _run(args: argparse.Namespace, *, body_bytes: bytes | None) -> int:
-    """*body_bytes* is the stdin content, or None for the --body-draft form
-    (the draft is read below, after the identity-bound directory is known)."""
-    _validate_caller(args)
-
-    # lr-e1e2fb: --target-pr and --create-branch are mutually exclusive --
-    # exactly one binds the staged body's identity stamp. Checked BEFORE
-    # any I/O, mirroring every other precondition in this module.
-    if bool(args.target_pr is not None) == bool(args.create_branch is not None):
+def _check_binding_shape(args: argparse.Namespace, *, required: bool) -> None:
+    """--target-pr and --create-branch are mutually exclusive; staging
+    requires exactly one, --show-draft-path accepts at most one. Checked
+    BEFORE any I/O, mirroring every other precondition in this module."""
+    given = (args.target_pr is not None) + (args.create_branch is not None)
+    if given > 1 or (required and given == 0):
         _fail(
-            f"exactly one of --target-pr / --create-branch is required "
+            f"{'exactly' if required else 'at most'} one of --target-pr / "
+            f"--create-branch is {'required' if required else 'accepted'} "
             f"(got --target-pr={args.target_pr!r}, "
             f"--create-branch={args.create_branch!r}).",
             code=EXIT_USAGE,
@@ -408,13 +413,57 @@ def _run(args: argparse.Namespace, *, body_bytes: bytes | None) -> int:
             code=EXIT_USAGE,
         )
 
+
+def _show_draft_path(args: argparse.Namespace) -> int:
+    _validate_caller(args)
+    _check_binding_shape(args, required=False)
+    path_kwargs, _ = _bind(args)
+    slot_binding = {"target_pr": args.target_pr, "create_branch": args.create_branch}
+    try:
+        path = resolve_caller_draft_path(caller=args.caller, **slot_binding, **path_kwargs)
+    except BodyEnvError as exc:
+        _fail(str(exc), code=EXIT_USAGE)
+    print(path)
+    if args.target_pr is None and args.create_branch is None:
+        _note_legacy_draft(
+            "no binding given, so this is the caller-only draft path; pass "
+            "--target-pr <n> or --create-branch <branch> to get the "
+            "binding-keyed draft path (draft.<caller>.pr<n>.json or "
+            "draft.<caller>.br<digest>.json), which two concurrent stages "
+            "for different bindings do not share."
+        )
+    return EXIT_OK
+
+
+def _run(args: argparse.Namespace, *, body_bytes: bytes | None) -> int:
+    """*body_bytes* is the stdin content, or None for the --body-draft form
+    (the draft is read below, after the identity-bound directory is known)."""
+    _validate_caller(args)
+    _check_binding_shape(args, required=True)
+
+    slot_binding = {"target_pr": args.target_pr, "create_branch": args.create_branch}
     bound_kwargs: tuple[dict, dict] | None = None
+    legacy_draft = False
     if body_bytes is None:
         bound_kwargs = _bind(args)
         try:
-            _, body_bytes = read_caller_draft_bytes(caller=args.caller, **bound_kwargs[0])
+            _, body_bytes, legacy_draft = read_caller_draft_bytes(
+                caller=args.caller, **slot_binding, **bound_kwargs[0]
+            )
         except BodyDraftError as exc:
             _fail(str(exc), code=EXIT_BODY_DRAFT_UNREADABLE)
+        except BodyEnvError as exc:
+            # An unusable binding (for example an empty branch) is the same
+            # failure the stage below reports for it.
+            _fail(str(exc), code=EXIT_STAGE_VERIFY_FAILED)
+        if legacy_draft:
+            _note_legacy_draft(
+                "staged the caller-only draft because no binding-keyed draft "
+                "exists; write the draft at the path "
+                "`loadout-stage-body --caller <role> --show-draft-path "
+                "--target-pr <n>` (or --create-branch <branch>) prints, "
+                "draft.<caller>.pr<n>.json or draft.<caller>.br<digest>.json."
+            )
 
     try:
         validate_body_stdin_content(body_bytes)
@@ -462,7 +511,6 @@ def _run(args: argparse.Namespace, *, body_bytes: bytes | None) -> int:
     # transport layer; a zero-byte BODY is content this verb's own
     # validate_body_stdin_content call above has already accepted, not a
     # write-durability concern for this readback to re-litigate).
-    slot_binding = {"target_pr": args.target_pr, "create_branch": args.create_branch}
     body_path = resolve_caller_body_path(caller=args.caller, **slot_binding, **path_kwargs)
     stamp_path = _resolve_caller_stamp_path(caller=args.caller, **slot_binding, **path_kwargs)
     for staged_path, label in ((body_path, "body"), (stamp_path, "identity stamp")):
@@ -485,7 +533,9 @@ def _run(args: argparse.Namespace, *, body_bytes: bytes | None) -> int:
         # Only after the verified stage above: a failed stage leaves the
         # draft in place for the caller to fix.
         try:
-            remove_caller_draft(caller=args.caller, **path_kwargs)
+            remove_caller_draft(
+                caller=args.caller, legacy=legacy_draft, **slot_binding, **path_kwargs
+            )
         except BodyDraftError as exc:
             _fail(str(exc), code=EXIT_BODY_DRAFT_UNREADABLE)
 
