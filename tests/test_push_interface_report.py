@@ -8,6 +8,7 @@ import io
 import pytest
 
 from clagentic_loadout.interface.consumers import CONSUMERS_FILE_ENV_VAR
+from clagentic_loadout.interface.model import INTERFACE_PATH
 from clagentic_loadout.push import interface_report
 from clagentic_loadout.push import verb as push_verb
 from clagentic_loadout.transport import provider_config
@@ -19,6 +20,8 @@ from tests._support.interface_fixtures import (
     interface_repo,
     write_consumers,
 )
+from tests._support.push_verb import repo_with_remote  # noqa: F401  (fixture reused)
+from tests._support.stale_base import make_local_base_stale, run_update_pr
 
 
 @pytest.fixture(autouse=True)
@@ -117,6 +120,19 @@ def test_the_push_verification_step_prints_the_notice_and_its_outcome_is_unchang
 
     assert "push: BREAKING INTERFACE CHANGE" in capsys.readouterr().err
     assert (body, outcome, tested) == ("body", push_verb.VERIFICATION_NONE, None)
+
+
+def test_update_pr_compares_against_the_remote_tracking_base_not_a_stale_local_one(
+    repo_with_remote, monkeypatch, capsys
+):
+    repo, _remote = repo_with_remote
+    monkeypatch.setenv(CONSUMERS_FILE_ENV_VAR, str(write_consumers(repo.parent)))
+    make_local_base_stale(
+        repo, {INTERFACE_PATH: BASE_INTERFACE}, {INTERFACE_PATH: RENAMED_INTERFACE}
+    )
+    assert interface_report.notice_lines(repo, ["main"])  # the stale base would report it
+
+    assert "BREAKING INTERFACE CHANGE" not in run_update_pr(repo, monkeypatch, capsys)
 
 
 def test_the_push_verification_step_without_base_refs_prints_no_notice(tmp_path, monkeypatch, capsys):

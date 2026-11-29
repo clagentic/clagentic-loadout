@@ -12,6 +12,8 @@ from clagentic_loadout.push import verb as push_verb
 from clagentic_loadout.review.policy_reader import GitPolicyReader, PolicyReadError
 from tests._gate_repo import git
 from tests._review_evaluate_support import commit_files, make_repo
+from tests._support.push_verb import repo_with_remote  # noqa: F401  (fixture reused)
+from tests._support.stale_base import make_local_base_stale, run_update_pr
 from tests.test_spec_removals import commit_changes
 
 BASE = {
@@ -90,6 +92,16 @@ def test_print_notice_writes_each_line_to_the_stream(repo):
     removed_report.print_notice(path, [base], stream)
 
     assert stream.getvalue().count("\n") == 2
+
+
+def test_update_pr_compares_against_the_remote_tracking_base_not_a_stale_local_one(
+    repo_with_remote, monkeypatch, capsys
+):
+    path, _remote = repo_with_remote
+    make_local_base_stale(path, BASE, ROWS["a-removed-test-case"][0])
+    assert removed_report.notice_lines(path, ["main"])  # the stale base would report it
+
+    assert "push: removed at" not in run_update_pr(path, monkeypatch, capsys)
 
 
 def test_the_push_verification_step_prints_the_report_and_its_outcome_is_unchanged(repo, capsys):
