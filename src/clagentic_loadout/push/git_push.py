@@ -200,12 +200,14 @@ from clagentic_loadout.push.git_hermeticity import (
 )
 from clagentic_loadout.push.push_failure_labels import (
     NON_FAST_FORWARD_HINT,
+    PERMISSION_DENIED_HINT,
     SUB_CAUSE_AUTH_FAILED,
     SUB_CAUSE_BAD_REFSPEC,
     SUB_CAUSE_LOCAL_HOOK_REJECTED,
     SUB_CAUSE_MALFORMED_TOKEN,
     SUB_CAUSE_NON_FAST_FORWARD,
     SUB_CAUSE_OTHER_REJECT_REASON,
+    SUB_CAUSE_PERMISSION_DENIED,
     SUB_CAUSE_PRE_RECEIVE_REJECTED,
     SUB_CAUSE_TRANSPORT,
     SUB_CAUSE_UNKNOWN,
@@ -214,7 +216,7 @@ from clagentic_loadout.push.push_redaction import redact_push_secrets, redact_re
 
 #: git-transport auth failure substrings that plausibly indicate a
 #: platform/credential mismatch rather than a dead credential.
-_AUTH_MISMATCH_MARKERS = ("invalid username or token", "authentication failed", "403")
+_AUTH_MISMATCH_MARKERS = ("invalid username or token", "authentication failed")
 
 #: Env var name for the opt-in GIT_TRACE passthrough. When set to a truthy
 #: value, git's own trace output (packet negotiation, hook invocation,
@@ -307,6 +309,19 @@ def _is_auth_failure(stderr: str) -> bool:
     platform-specific vendor wording (e.g. Forgejo's "Credentials are
     incorrect or have expired" body text), so this holds across hosts."""
     return _AUTH_FAILED_MARKER in stderr.lower()
+
+
+#: git's own client-side line for an HTTP 403 from the smart-HTTP endpoint:
+#:   fatal: unable to access '<url>': The requested URL returned error: 403
+#: Host-independent, like _AUTH_FAILED_MARKER; vendor body text is not used.
+_PERMISSION_DENIED_MARKER = "the requested url returned error: 403"
+
+
+def _is_permission_denied(stderr: str) -> bool:
+    """True when *stderr* carries git's own HTTP 403 line (see
+    _PERMISSION_DENIED_MARKER): the credential authenticated but may not
+    write."""
+    return _PERMISSION_DENIED_MARKER in stderr.lower()
 
 
 #: Generic (non-vendor-specific) malformed-credential-SHAPE vocabulary
@@ -537,6 +552,11 @@ def _classify_push_failure(stderr: str, stdout: str = "") -> str:
          is never absorbed into the auth-failed bucket, and falls back to
          auth-failed (never to pre-receive-rejected) when the body text
          does not use recognizable malformed-credential vocabulary.
+      2b. git's own host-independent HTTP 403 line ("The requested URL
+         returned error: 403", see _is_permission_denied) -> permission-denied.
+         The host authenticated the credential and refused the write; its
+         "remote: " body is not a hook's output, so this is checked before
+         the remote-lines branch.
       3. Remote lines present (and not an auth failure of either kind) ->
          pre-receive-rejected (a "cannot lock ref" server race also arrives
          this way when it carries a "remote: " line — lr-f57f13 bug 2's
@@ -577,6 +597,8 @@ def _classify_push_failure(stderr: str, stdout: str = "") -> str:
         return SUB_CAUSE_MALFORMED_TOKEN
     if _is_auth_failure(stderr):
         return SUB_CAUSE_AUTH_FAILED
+    if _is_permission_denied(stderr):
+        return SUB_CAUSE_PERMISSION_DENIED
     if _extract_remote_lines(stderr):
         return SUB_CAUSE_PRE_RECEIVE_REJECTED
     if _extract_local_hook_lines(stderr, stdout):
@@ -1056,10 +1078,23 @@ def git_push_with_token(
             print(f"push: --dry-run transcript -- {dry_run_transcript}", file=sys.stderr)
 
         if result.returncode != 0:
+            # Classification runs against the RAW stderr (and, for local-hook
+            # detection, RAW stdout -- lr-91bac6 comment #2, case (d): a
+            # local pre-push hook's diagnostic can land on either stream,
+            # and git does not fold hook stdout into its own stderr): a
+            # redacted-token substring could otherwise mask a substring a
+            # classifier or extractor keys on. GitPushError.__init__ (not
+            # this function) is what redacts every field before it is ever
+            # stored on the raised object -- see that class's own docstring.
+            sub_cause = _classify_push_failure(result.stderr, result.stdout)
+
+            # A 403 means the host accepted the credential's authentication,
+            # so a wrong-platform credential is excluded: no mismatch hint.
             mismatch_hint = ""
             if (
                 platform
                 and other_platform_label
+                and sub_cause != SUB_CAUSE_PERMISSION_DENIED
                 and any(marker in result.stderr.lower() for marker in _AUTH_MISMATCH_MARKERS)
             ):
                 mismatch_hint = (
@@ -1072,15 +1107,6 @@ def git_push_with_token(
                     f"platform if the host doesn't match."
                 )
 
-            # Classification runs against the RAW stderr (and, for local-hook
-            # detection, RAW stdout -- lr-91bac6 comment #2, case (d): a
-            # local pre-push hook's diagnostic can land on either stream,
-            # and git does not fold hook stdout into its own stderr): a
-            # redacted-token substring could otherwise mask a substring a
-            # classifier or extractor keys on. GitPushError.__init__ (not
-            # this function) is what redacts every field before it is ever
-            # stored on the raised object -- see that class's own docstring.
-            sub_cause = _classify_push_failure(result.stderr, result.stdout)
             reject_reason = _parse_reject_reason(result.stderr)
             remote_lines = tuple(_extract_remote_lines(result.stderr))
             local_hook_lines = tuple(_extract_local_hook_lines(result.stderr, result.stdout))
@@ -1119,9 +1145,11 @@ def git_push_with_token(
                 f" reached_transport={reached_transport}"
                 f" refspec={refspec!r}{reason_note}]"
             )
-            remedy_note = (
-                f" {NON_FAST_FORWARD_HINT}" if sub_cause == SUB_CAUSE_NON_FAST_FORWARD else ""
-            )
+            remedy_note = ""
+            if sub_cause == SUB_CAUSE_NON_FAST_FORWARD:
+                remedy_note = f" {NON_FAST_FORWARD_HINT}"
+            elif sub_cause == SUB_CAUSE_PERMISSION_DENIED:
+                remedy_note = f" {PERMISSION_DENIED_HINT}"
 
             # git's own push diagnostics ("To <url>", "fatal: unable to access
             # '<url>'", "failed to push some refs to '<url>'") quote the remote URL,

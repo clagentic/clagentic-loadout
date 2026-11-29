@@ -62,6 +62,7 @@ from clagentic_loadout.push.git_push import (
     git_push_with_token,
 )
 from clagentic_loadout.push.push_failure_labels import (
+    PERMISSION_DENIED_HINT,
     SUB_CAUSE_AUTH_FAILED,
     SUB_CAUSE_BAD_REFSPEC,
     SUB_CAUSE_LABELS,
@@ -69,6 +70,7 @@ from clagentic_loadout.push.push_failure_labels import (
     SUB_CAUSE_MALFORMED_TOKEN,
     SUB_CAUSE_NON_FAST_FORWARD,
     SUB_CAUSE_OTHER_REJECT_REASON,
+    SUB_CAUSE_PERMISSION_DENIED,
     SUB_CAUSE_PRE_RECEIVE_REJECTED,
     SUB_CAUSE_TRANSPORT,
     SUB_CAUSE_UNKNOWN,
@@ -430,6 +432,43 @@ class TestGitPushWithToken:
             )
         assert "PLATFORM MISMATCH" in str(exc_info.value)
         assert "forgejo" in str(exc_info.value)
+
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_403_reports_permission_denied_without_mismatch_hint(self, tmp_path, monkeypatch, dry_run):
+        """git's HTTP 403 shape through git_push_with_token: own sub_cause,
+        remedy present, no platform-mismatch hint, no remote line or URL."""
+        fake_bin = tmp_path / "fakebin"
+        fake_bin.mkdir()
+        real_git = subprocess.run(["which", "git"], capture_output=True, text=True, check=True).stdout.strip()
+        (tmp_path / "git-err").write_text(_GITHUB_403_LINES)
+        wrapper = fake_bin / "git"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'for arg in "$@"; do\n'
+            '  if [ "$arg" = "push" ]; then\n'
+            f'    cat "{tmp_path / "git-err"}" 1>&2\n'
+            "    exit 128\n"
+            "  fi\n"
+            "done\n"
+            f'exec "{real_git}" "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{fake_bin}:{os.environ.get('PATH', '')}")
+
+        repo, _remote = _make_repo_with_bare_remote(tmp_path)
+        with pytest.raises(GitPushError) as exc_info:
+            git_push_with_token(
+                "origin", "feature", "tok", repo,
+                platform="github", other_platform_label="forgejo", dry_run=dry_run,
+            )
+        message = str(exc_info.value)
+        assert exc_info.value.sub_cause == SUB_CAUSE_PERMISSION_DENIED
+        assert exc_info.value.reached_transport is False
+        assert "PLATFORM MISMATCH" not in message
+        assert PERMISSION_DENIED_HINT in message
+        assert "Permission to" not in message
+        assert "some-agent" not in message
+        assert "github.example.invalid" not in message
 
     def test_pre_receive_rejection_surfaces_remote_message(self, tmp_path):
         """A real server-side pre-receive hook rejection: git prefixes every
@@ -1204,6 +1243,21 @@ def _fixture_forgejo_malformed_token(_tmp_path: Path) -> str:
     )
 
 
+_GITHUB_403_LINES = (
+    "remote: Permission to synthetic-owner/synthetic-repo.git denied to some-agent.\n"
+    "fatal: unable to access "
+    "'https://github.example.invalid/synthetic-owner/synthetic-repo.git/': "
+    "The requested URL returned error: 403\n"
+)
+
+
+def _fixture_github_permission_denied(_tmp_path: Path) -> str:
+    """GitHub's 403 shape: the credential authenticated but may not write.
+    Carries a "remote: " line yet no hook ran, so it must not classify as
+    pre-receive-rejected. Not reproducible against a filesystem remote."""
+    return _GITHUB_403_LINES
+
+
 #: The full classification-correctness corpus: sub_cause label -> a fixture
 #: function that REPRODUCES that shape via a real git invocation (task
 #: requirement 6). Used both to assert per-case correctness and, via
@@ -1217,6 +1271,7 @@ _CLASSIFIER_CORPUS: dict[str, Callable[[Path], str]] = {
     SUB_CAUSE_OTHER_REJECT_REASON: _fixture_other_reject_reason,
     SUB_CAUSE_AUTH_FAILED: _fixture_forgejo_auth_failure,
     SUB_CAUSE_MALFORMED_TOKEN: _fixture_forgejo_malformed_token,
+    SUB_CAUSE_PERMISSION_DENIED: _fixture_github_permission_denied,
 }
 
 

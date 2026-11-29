@@ -70,6 +70,22 @@ SUB_CAUSE_AUTH_FAILED = "auth-failed"
 #: protection label, which is the harm this task exists to eliminate.
 SUB_CAUSE_MALFORMED_TOKEN = "malformed-token"
 
+#: The host accepted the credential's authentication but refused the write
+#: (HTTP 403 from the smart-HTTP endpoint). git prints its own host-independent
+#: "The requested URL returned error: 403" line for this shape; the host's body
+#: text is "remote: "-prefixed like a hook's output but is not one. Distinct
+#: from SUB_CAUSE_AUTH_FAILED (401: the credential itself is not accepted) and
+#: from SUB_CAUSE_PRE_RECEIVE_REJECTED (a server-side hook ran and declined).
+#: Checked BEFORE the remote-lines branch in _classify_push_failure.
+SUB_CAUSE_PERMISSION_DENIED = "permission-denied"
+
+#: Remedy appended to a permission-denied failure message. States the category
+#: only: no identity, URL or vendor name.
+PERMISSION_DENIED_HINT = (
+    "The credential authenticated but is not permitted to push to this "
+    "repository: check the pushing identity's write access to it."
+)
+
 #: Remote sent lines back (server-side hook/policy output, "remote: "
 #: prefixed) — includes a pre-receive hook decline AND a "cannot lock ref"
 #: race, both of which the remote reports via sideband.
@@ -132,6 +148,7 @@ SUB_CAUSE_LABELS: frozenset[str] = frozenset(
     {
         SUB_CAUSE_AUTH_FAILED,
         SUB_CAUSE_MALFORMED_TOKEN,
+        SUB_CAUSE_PERMISSION_DENIED,
         SUB_CAUSE_PRE_RECEIVE_REJECTED,
         SUB_CAUSE_LOCAL_HOOK_REJECTED,
         SUB_CAUSE_NON_FAST_FORWARD,
@@ -144,6 +161,7 @@ SUB_CAUSE_LABELS: frozenset[str] = frozenset(
 
 __all__ = [
     "NON_FAST_FORWARD_HINT",
+    "PERMISSION_DENIED_HINT",
     "SUB_CAUSE_AUTH_FAILED",
     "SUB_CAUSE_BAD_REFSPEC",
     "SUB_CAUSE_LABELS",
@@ -151,6 +169,7 @@ __all__ = [
     "SUB_CAUSE_MALFORMED_TOKEN",
     "SUB_CAUSE_NON_FAST_FORWARD",
     "SUB_CAUSE_OTHER_REJECT_REASON",
+    "SUB_CAUSE_PERMISSION_DENIED",
     "SUB_CAUSE_PRE_RECEIVE_REJECTED",
     "SUB_CAUSE_TRANSPORT",
     "SUB_CAUSE_UNKNOWN",

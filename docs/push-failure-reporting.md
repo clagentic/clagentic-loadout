@@ -32,6 +32,9 @@ in this package's own suite fails if a new label is added without a covering fix
 
 | Label | Meaning |
 |---|---|
+| `auth-failed` | git's own `fatal: Authentication failed for '<url>'` line (HTTP 401): the credential was not accepted — dead, expired, revoked or wrong password. Checked before the remote-lines branch because hosts prefix their 401 body with `remote: ` too. |
+| `malformed-token` | The same 401 shape as `auth-failed`, with generic malformed-credential vocabulary (`malformed`, `invalid number of segments`, `invalid token`) in the response body: the credential-minting path is producing a structurally broken token. |
+| `permission-denied` | git's own `The requested URL returned error: 403` line (HTTP 403): the host authenticated the credential and refused the write. The message adds the remedy: check the pushing identity's write access to the repository. No platform-mismatch hint is added (a 403 excludes a wrong-platform credential), and the message echoes no remote line or URL. |
 | `pre-receive-rejected` | The remote sent lines back (`remote: `-prefixed sideband) — a server-side hook/policy rejection, or a server-side ref-lock race that surfaced over sideband. |
 | `local-hook-rejected` | A **local** `.git/hooks/pre-push` script aborted the push before any network negotiation. |
 | `non-fast-forward` | A client-side conflict against remote state the local repo does not yet have — covers git's `non-fast-forward`, `fetch first`, **and** `stale info` literals; all three are the same coarse shape from an operator's perspective. `loadout-push` never forces, so the message adds the remedy: open a superseding branch from the current base and push that instead. |
