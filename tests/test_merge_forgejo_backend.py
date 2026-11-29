@@ -249,7 +249,8 @@ class TestMergePr:
             _API_BASE, "owner", "repo", 1, token="tok", merge_message="custom note", opener=opener
         )
         payload = json.loads(captured["data"].decode())
-        assert payload["merge_message_field"] == "custom note"
+        assert payload["MergeMessageField"] == "custom note"
+        assert "merge_message_field" not in payload
 
     def test_merge_title_included_when_supplied(self):
         # lr-1953a8: MergeTitleField composes the merge commit SUBJECT from

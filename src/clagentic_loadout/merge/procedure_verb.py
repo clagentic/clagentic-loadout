@@ -203,7 +203,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--merge-message",
         default="",
-        help="Optional merge commit message suffix, printed on the merge and merge-check lines.",
+        help="Optional merge commit message body, printed on the merge and merge-check "
+        "lines. It may span several lines: each line is printed as its own "
+        "--merge-message=<line> argument, which loadout-merge joins back with newlines.",
     )
     parser.add_argument(
         "--delete-branch",
@@ -275,7 +277,13 @@ def build_lines(plan: Plan) -> list[dict[str, str]]:
     ]
     authorized = [part for role in plan.authorized_roles for part in ("--authorized-role", role)]
     required = [part for role in plan.required_roles for part in ("--required-reviewer", role)]
-    message = ["--merge-message", plan.merge_message] if plan.merge_message else []
+    # The `=` form keeps a line that starts with '-' (a bullet) from being read as an
+    # option; one argument per line keeps the printed line one physical line.
+    message = (
+        [f"--merge-message={part}" for part in plan.merge_message.split("\n")]
+        if plan.merge_message
+        else []
+    )
     merge = [
         "loadout-merge", *common, "--expected-head-sha", plan.head_sha, *required, *authorized,
         "--merge-method", plan.merge_method, *message, "--repo-path", plan.repo_path, *base,
@@ -466,10 +474,15 @@ def _run(
         "--role": role,
         "--repo": repo_arg,
         "--repo-path": args.repo_path,
-        **({"--merge-message": args.merge_message} if args.merge_message else {}),
         **({"--git-host-base-url": base_url} if base_url else {}),
     }
     _check_values({**named, **_ruling_values(rulings)})
+    # Newline is admitted here only: it is printed as one argument per line, and the
+    # `=` form means no line is read as an option, so no leading-dash check applies.
+    try:
+        check_printable({"--merge-message": args.merge_message.replace("\n", "")})
+    except ProcedureInputError as exc:
+        raise ProcedureVerbError(str(exc), EXIT_USAGE) from exc
     if args.out and Path(args.out).exists():
         raise ProcedureVerbError(
             f"--out {args.out!r} already exists; this verb never replaces a file", EXIT_REFUSED

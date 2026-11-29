@@ -792,6 +792,44 @@ class TestMergeTitleFromPrTitle:
         # field is MergeTitleField (see merge.forgejo_backend.merge_pr).
         assert payload["MergeTitleField"] == "fix(merge): improve the subject"
 
+    #: One row per way of giving --merge-message: (flags, expected body or None for absent).
+    MESSAGE_ROWS = {
+        "once": (["--merge-message=a body"], "a body"),
+        "absent": ([], None),
+        "repeated-joined-with-newline": (
+            ["--merge-message=first", "--merge-message=", "--merge-message=- bullet"],
+            "first\n\n- bullet",
+        ),
+        "trailing-empty-line-kept": (["--merge-message=a", "--merge-message="], "a\n"),
+    }
+
+    @pytest.mark.parametrize("row", MESSAGE_ROWS)
+    def test_merge_message_reaches_the_forgejo_request_under_the_key_the_host_binds(self, row):
+        flags, expected = self.MESSAGE_ROWS[row]
+        captured = {}
+        base_opener = _make_opener(
+            pr_info={"head": {"sha": _FULL_SHA}, "title": "fix(merge): improve the subject"},
+        )
+
+        def _capturing_opener(req, timeout=15):
+            if req.get_method() == "POST" and req.full_url.endswith("/merge"):
+                captured["data"] = req.data
+            return base_opener(req, timeout)
+
+        code = verb.main(
+            [*_base_args(), *flags],
+            token_provider=_RecordingTokenProvider(),
+            authority_provider=_AllowingAuthorityProvider(),
+            opener=_capturing_opener,
+        )
+        assert code == verb.EXIT_OK
+        payload = json.loads(captured["data"].decode("utf-8"))
+        expected_keys = {"Do", "MergeTitleField"} | ({"MergeMessageField"} if expected else set())
+        assert set(payload) == expected_keys
+        assert payload["Do"] == "merge"
+        assert payload["MergeTitleField"] == "fix(merge): improve the subject"
+        assert payload.get("MergeMessageField") == expected
+
 
 class TestBranchCommitSubjectGate:
     """lr-835c57: end-to-end CLI wiring for the branch commit-subject
