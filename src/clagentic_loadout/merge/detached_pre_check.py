@@ -340,7 +340,7 @@ def _retire(record: RunRecord) -> Path:
     provenance = _read_json(record.path / PROVENANCE_FILE) or {}
     clone = provenance.get("clone")
     if isinstance(clone, str) and Path(clone).exists():
-        remove_merge_result_clone(clone)
+        remove_merge_result_clone(clone, root=record.path)
     target = record.path.parent / f"{_RETIRED_PREFIX}{record.run_id}"
     try:
         os.rename(record.path, target)
@@ -435,7 +435,7 @@ def _start(spec: RunSpec, pull_request_dir: Path, live_dir: Path) -> tuple[RunRe
             )
         write_json_atomic(live_dir / PROCESS_FILE, liveness.capture_identity(process.pid))
     except OSError as exc:
-        remove_merge_result_clone(clone)
+        remove_merge_result_clone(clone, root=live_dir)
         shutil.rmtree(live_dir, ignore_errors=True)
         raise DetachedPreCheckError(
             f"cannot start the recorded pre_check run {run_id} in {str(live_dir)!r}: {exc}"
@@ -505,11 +505,15 @@ def evaluate(
         return Outcome(OUTCOME_PENDING, tuple(lines), record)
     detail = f" ({record.problem})" if record.problem else ""
     where = f"record {str(record.path)!r}"
+    log_path = record.log_path
     if not report_only:
-        where += f", retired to {str(_retire(record))!r}"
+        retired = _retire(record)
+        where += f", retired to {str(retired)!r}"
+        # The record directory has moved, so the log is where it was moved to.
+        log_path = retired / LOG_FILE
     lines.append(
         f"pre_check {record.state}{detail}: run {record.run_id} key [{record.key.describe()}] "
-        f"{where}, log {str(record.log_path)!r}"
+        f"{where}, log {str(log_path)!r}"
     )
     return Outcome(OUTCOME_FAILED, tuple(lines), record)
 
@@ -532,7 +536,10 @@ def main(argv: list[str] | None = None) -> int:
     job_path.unlink(missing_ok=True)
     started_at = utc_timestamp()
     write_json_atomic(run_dir / PROCESS_FILE, liveness.capture_identity(os.getpid()))
-    state, problem = STATE_COMPLETE, ""
+    # Non-passing until the steps return: any exception not named below (a TypeError,
+    # a KeyError on the job, KeyboardInterrupt) leaves this state, so the record can
+    # never read as a pass the steps did not earn.
+    state, problem = STATE_FAILED, "the supervisor ended before the steps returned"
     try:
         try:
             with raise_on_termination():
@@ -543,6 +550,7 @@ def main(argv: list[str] | None = None) -> int:
                     argv_prefix=tuple(job["sandbox"]),
                     temp_parent=job["temp_parent"],
                 )
+            state, problem = STATE_COMPLETE, ""
         except PostMergeStepTimeoutError as exc:
             state, problem = STATE_TIMED_OUT, str(exc)
         except (PostMergeStepFailedError, PostMergeLivenessError, PostMergeConfigError) as exc:
@@ -554,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
             raise
     finally:
         # The clone goes before the result is written, so a result means it is gone.
-        remove_merge_result_clone(clone)
+        remove_merge_result_clone(clone, root=run_dir)
         write_json_atomic(
             run_dir / RESULT_FILE,
             {

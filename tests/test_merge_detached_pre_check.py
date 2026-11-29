@@ -10,14 +10,16 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
 
-from clagentic_loadout.merge import verb
+from clagentic_loadout.merge import detached_pre_check, verb
 from clagentic_loadout.merge.detached_pre_check import ROOT_ENV_VAR
 from clagentic_loadout.merge.post_merge import PostMergeConfigError, validate_post_merge_steps
 from tests._gate_repo import GateRepo, commit_files, init_gate_repo
@@ -188,6 +190,45 @@ class TestAC4AFailedRecordRefusesOnceAndIsRetired:
             _kill_supervisor(fresh)
 
 
+class TestAC4AnUnexpectedSupervisorErrorIsNeverAPass:
+    def test_a_type_error_records_a_non_passing_state_and_the_next_merge_refuses(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        # The supervisor runs in this process so the error can be injected; it dies
+        # with the error exactly as the real one would, after its finally block ran.
+        def boom(*args, **kwargs):
+            raise TypeError("unexpected shape")
+
+        class _Supervisor:
+            def __init__(self, argv, **kwargs):
+                self.pid = os.getpid()
+                with pytest.raises(TypeError):
+                    detached_pre_check.main(argv[3:])
+
+        monkeypatch.setattr(detached_pre_check, "run_post_merge_steps", boom)
+        monkeypatch.setattr(
+            detached_pre_check,
+            "subprocess",
+            types.SimpleNamespace(
+                **{
+                    **{name: getattr(subprocess, name) for name in dir(subprocess)},
+                    "Popen": _Supervisor,
+                }
+            ),
+        )
+        repo = _repo(tmp_path, [_counting(tmp_path / "ran")])
+        capsys.readouterr()
+        # The in-process supervisor has ended by the time the starting call reads
+        # the record, so that same call refuses; a pass would merge.
+        calls: list[str] = []
+        assert _merge(repo, calls) == verb.EXIT_PRE_CHECKS_FAILED
+        assert calls == []
+        (retired,) = _retired_dirs()
+        result = json.loads((retired / "result.json").read_text(encoding="utf-8"))
+        assert result["state"] != "complete"
+        assert str(retired) in capsys.readouterr().err
+
+
 class TestAC5ARunningRecordStartsNoSecondRun:
     def test_pending_without_the_wait_and_resolved_with_it(self, tmp_path):
         marker = tmp_path / "ran"
@@ -210,6 +251,18 @@ class TestAC6AnUndeclaredPreCheckIsUnchanged:
         assert _merge(repo, calls) == verb.EXIT_OK
         assert marker.read_text(encoding="utf-8") == "x" and len(calls) == 1
         assert not Path(os.environ[ROOT_ENV_VAR]).exists()
+
+
+class TestInCallChecksRunBeforeARecordedOneIsStarted:
+    def test_a_failing_in_call_check_declared_after_a_recorded_one_starts_no_run(self, tmp_path):
+        recorded_marker = tmp_path / "recorded-ran"
+        in_call = {"cmd": [_PY, "-c", "raise SystemExit(1)"], "on_failure": "fail"}
+        repo = _repo(tmp_path, [_counting(recorded_marker), in_call])
+        calls: list[str] = []
+        assert _merge(repo, calls) == verb.EXIT_PRE_CHECKS_FAILED
+        assert calls == []
+        assert not Path(os.environ[ROOT_ENV_VAR]).exists()
+        assert not recorded_marker.exists()
 
 
 class TestAC7ReportOnlyStartsNoRun:
