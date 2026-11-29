@@ -368,7 +368,6 @@ def _start(spec: RunSpec, pull_request_dir: Path, live_dir: Path) -> tuple[RunRe
     """Claim the key and start its run. Returns the record and whether this call
     started it; (the winner's record, False) when another call claimed it first."""
     try:
-        refuse_untrusted(spec.root, spec.untrusted_roots, _STORE_KIND)
         pull_request_dir.mkdir(parents=True, exist_ok=True)
     except (ArtifactStoreError, OSError) as exc:
         raise DetachedPreCheckError(f"cannot use the detached pre_check root {str(spec.root)!r}: {exc}") from exc
@@ -465,6 +464,12 @@ def evaluate(
         DetachedPreCheckError: the run could not be claimed, started or retired.
         MergeResultCloneError, MergeFetchDeniedError: as `merge_result_clone`.
     """
+    # Before any record is read or retired: a root inside an untrusted path could
+    # hold a planted result that would count as a pass.
+    try:
+        refuse_untrusted(spec.root, spec.untrusted_roots, _STORE_KIND)
+    except ArtifactStoreError as exc:
+        raise DetachedPreCheckError(f"cannot use the detached pre_check root {str(spec.root)!r}: {exc}") from exc
     pull_request_dir = _pull_request_dir(spec)
     live_dir = pull_request_dir / spec.key.digest()
     lines: list[str] = []

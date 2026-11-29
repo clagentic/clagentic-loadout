@@ -230,6 +230,28 @@ class TestAC4AnUnexpectedSupervisorErrorIsNeverAPass:
         assert str(retired) in capsys.readouterr().err
 
 
+class TestARecordsRootInsideAnUntrustedPathRefusesOnTheReadPath:
+    def test_a_record_already_present_there_is_never_read_as_a_pass(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        marker = tmp_path / "ran"
+        repo = _repo(tmp_path, [_counting(marker)])
+        assert _merge(repo) == _PENDING
+        (directory,) = _key_dirs()
+        _wait_for_result(directory)
+        # Move the clean record under the repository path, where it would count as a pass.
+        planted_root = repo.path / "planted-records"
+        planted_root.mkdir()
+        directory.parent.rename(planted_root / directory.parent.name)
+        monkeypatch.setenv(ROOT_ENV_VAR, str(planted_root))
+        capsys.readouterr()
+        calls: list[str] = []
+        assert _merge(repo, calls) == verb.EXIT_PRE_CHECKS_FAILED
+        assert calls == []
+        assert "cannot use the detached pre_check root" in capsys.readouterr().err
+        assert marker.read_text(encoding="utf-8") == "x", "no second run"
+
+
 class TestAC5ARunningRecordStartsNoSecondRun:
     def test_pending_without_the_wait_and_resolved_with_it(self, tmp_path):
         marker = tmp_path / "ran"
