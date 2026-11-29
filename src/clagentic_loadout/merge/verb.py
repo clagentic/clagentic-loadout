@@ -498,6 +498,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 import urllib.error
@@ -564,6 +565,7 @@ from clagentic_loadout.merge.merge_shape import (
 )
 from clagentic_loadout.merge.post_merge import (
     EXIT_POST_MERGE_FAILED as _EXIT_POST_MERGE_FAILED,
+    STEP_KEY_DETACHED_RECORDED,
     PostMergeConfigError,
     PostMergeLivenessError,
     PostMergeStepFailedError,
@@ -589,9 +591,22 @@ from clagentic_loadout.merge.post_merge_config import (
     resolve_require_model_attestation,
     resolve_sync_tree_after_merge,
 )
+from clagentic_loadout.merge.detached_pre_check import (
+    OUTCOME_FAILED as _DETACHED_FAILED,
+    OUTCOME_PENDING as _DETACHED_PENDING,
+    DetachedPreCheckError,
+    PreCheckKey,
+    RunSpec,
+    detached_steps,
+    evaluate as evaluate_detached_pre_checks,
+    gate_blob_id,
+    inline_steps,
+    records_root as detached_pre_checks_root,
+)
 from clagentic_loadout.merge.merge_result_clone import (
     MergeResultCloneError,
     merge_result_clone,
+    merge_result_tree,
 )
 from clagentic_loadout.merge.pre_check_env import pre_check_env
 from clagentic_loadout.merge.premerge_steps import (
@@ -631,6 +646,7 @@ from clagentic_loadout.merge.record_gate import (
     GateRun,
     check_gate_records,
     emit_merge_records,
+    pre_check_labels,
     required_gates,
     unmeasured_reviewer_message,
 )
@@ -781,6 +797,11 @@ EXIT_PRE_CHECKS_FAILED = 37
 #: declaration could not be read. Distinct from EXIT_PRE_CHECKS_FAILED so a
 #: caller can tell a repo-declared check from an operator-configured canary.
 EXIT_PRE_MERGE_CANARY_FAILED = 38
+#: A repo-declared pre_check with `detached_recorded: true` (merge.
+#: detached_pre_check) has a run that has not ended, or one was just started.
+#: Nothing was merged, and nothing is wrong: it is an outcome, not a refusal.
+#: Run loadout-merge again, or pass --wait-pre-check, to read the record.
+EXIT_PRE_CHECK_PENDING = 39
 
 #: Reviewers required to post a clean verdict before a merge is authorized.
 #: A caller wanting a different reviewer roster passes --required-reviewer
@@ -1409,6 +1430,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "passed.",
     )
     parser.add_argument(
+        "--wait-pre-check",
+        type=_non_negative_seconds,
+        default=0.0,
+        metavar="SECONDS",
+        dest="wait_pre_check",
+        help="When a pre_check declared detached_recorded: true has a run that has "
+        "not ended, wait up to SECONDS for its record to complete before reading "
+        f"it (default: 0, read it as it is). Still running after that, the verb "
+        f"exits {EXIT_PRE_CHECK_PENDING} (pending) and merges nothing. Ignored "
+        "under --report-only.",
+    )
+    parser.add_argument(
         "--report-only",
         action="store_true",
         default=False,
@@ -1424,6 +1457,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "The merger credential is still minted, for the read calls only.",
     )
     return parser
+
+
+def _non_negative_seconds(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of seconds") from None
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"{text!r} must be a finite number of seconds >= 0")
+    return value
 
 
 def _describe_ci_disposition(ci_result: ci_status.CiStatusResult) -> str:
@@ -2250,6 +2293,10 @@ def _run(
     # (--no-post-merge-tree/--skip-post-merge) declares no checks, the same
     # pre-existing boundary every other repo-tier key has.
     pre_checks_run: GateRun | None = None
+    # Checks that ran as a recorded run: label -> (the run's start and finish, the
+    # evidence naming its run id and key); the same text goes to the attestation.
+    detached_record_runs: dict[str, tuple[GateRun, str]] = {}
+    detached_attestation_lines: list[str] = []
     if args.skip_pre_checks:
         print(
             f"merge: pre_checks gate BYPASSED via --skip-pre-checks for "
@@ -2265,6 +2312,8 @@ def _run(
         )
     elif repo_gate.pre_checks:
         pre_checks = list(repo_gate.pre_checks)
+        inline_checks = inline_steps(pre_checks)
+        recorded_checks = detached_steps(pre_checks)
         pre_checks_started = utc_timestamp()
         try:
             gate_git_tree = resolve_gate_git_tree(args.repo_path)
@@ -2305,39 +2354,111 @@ def _run(
             # clone's git commands run with hooks and fsmonitor off and the
             # same scrubbed environment as the checks.
             check_env = pre_check_env(passthrough=passthrough.names)
-            with merge_result_clone(
-                gate_git_tree,
-                live_base_sha,
-                current_head_sha,
-                base_branch=resolve_base_branch(pr_info),
-                env=check_env,
-                fetch_auth=fetch_auth,
-                temp_parent=temp_parent,
-            ) as check_tree:
-                print(
-                    f"merge: pre_checks gate -- running {len(pre_checks)} declared "
-                    f"check(s) in the merge-result clone {str(check_tree)!r} (head "
-                    f"{current_head_sha!r} merged onto base {live_base_sha!r}, "
-                    f"where the checks are declared) before authorizing PR "
-                    f"#{args.pr_number} in {owner}/{repo}; the checkout at "
-                    f"{args.repo_path!r} is not used for execution; identity, attestation "
-                    f"and credential-shaped environment variables are withheld from the "
-                    f"checks",
-                    file=sys.stderr,
-                )
-                if sandbox:
+            if inline_checks:
+                with merge_result_clone(
+                    gate_git_tree,
+                    live_base_sha,
+                    current_head_sha,
+                    base_branch=resolve_base_branch(pr_info),
+                    env=check_env,
+                    fetch_auth=fetch_auth,
+                    temp_parent=temp_parent,
+                ) as check_tree:
                     print(
-                        f"merge: pre_checks gate -- every check runs under the configured "
-                        f"sandbox {sandbox[0]!r}",
+                        f"merge: pre_checks gate -- running {len(inline_checks)} declared "
+                        f"check(s) in the merge-result clone {str(check_tree)!r} (head "
+                        f"{current_head_sha!r} merged onto base {live_base_sha!r}, "
+                        f"where the checks are declared) before authorizing PR "
+                        f"#{args.pr_number} in {owner}/{repo}; the checkout at "
+                        f"{args.repo_path!r} is not used for execution; identity, attestation "
+                        f"and credential-shaped environment variables are withheld from the "
+                        f"checks",
                         file=sys.stderr,
                     )
-                run_post_merge_steps(
-                    pre_checks, check_tree, base_env=check_env, argv_prefix=sandbox,
-                    temp_parent=temp_parent,
+                    if sandbox:
+                        print(
+                            f"merge: pre_checks gate -- every check runs under the configured "
+                            f"sandbox {sandbox[0]!r}",
+                            file=sys.stderr,
+                        )
+                    run_post_merge_steps(
+                        inline_checks, check_tree, base_env=check_env, argv_prefix=sandbox,
+                        temp_parent=temp_parent,
+                    )
+            if recorded_checks:
+                # Checks declared detached_recorded run as one recorded run that
+                # outlives this call (merge.detached_pre_check). The key names what
+                # the record is valid for, so it is computed before anything starts.
+                base_branch = resolve_base_branch(pr_info)
+                key = PreCheckKey(
+                    base_sha=live_base_sha,
+                    head_sha=current_head_sha,
+                    gate_blob=gate_blob_id(gate_git_tree, live_base_sha, repo_gate),
+                    tree_sha=merge_result_tree(
+                        gate_git_tree,
+                        live_base_sha,
+                        current_head_sha,
+                        base_branch=base_branch,
+                        env=check_env,
+                        fetch_auth=fetch_auth,
+                        temp_parent=temp_parent,
+                    ),
                 )
+                detached_outcome = evaluate_detached_pre_checks(
+                    RunSpec(
+                        root=detached_pre_checks_root(),
+                        pull_request=f"{owner}/{repo}#{args.pr_number}",
+                        key=key,
+                        steps=recorded_checks,
+                        git_tree=Path(gate_git_tree),
+                        base_branch=base_branch,
+                        env=check_env,
+                        fetch_auth=fetch_auth,
+                        sandbox=sandbox,
+                        temp_parent=temp_parent,
+                        untrusted_roots=(Path(args.repo_path),),
+                    ),
+                    report_only=args.report_only,
+                    wait_seconds=args.wait_pre_check,
+                )
+                for line in detached_outcome.lines:
+                    print(f"merge: {line}", file=sys.stderr)
+                if detached_outcome.kind == _DETACHED_PENDING:
+                    _fail(
+                        f"pre_checks gate PENDING -- PR #{args.pr_number} in {owner}/{repo} "
+                        f"is not merged; a recorded pre_check has not ended",
+                        code=EXIT_PRE_CHECK_PENDING,
+                    )
+                if detached_outcome.kind == _DETACHED_FAILED:
+                    _fail(
+                        f"pre_checks gate FAILED -- the recorded pre_check "
+                        f"{detached_outcome.record.state} -- refusing to merge "
+                        f"PR #{args.pr_number} in {owner}/{repo}.",
+                        code=EXIT_PRE_CHECKS_FAILED,
+                    )
+                recorded_run = detached_outcome.record
+                recorded_evidence = (
+                    f"detached run {recorded_run.run_id} at base {key.base_sha}, head "
+                    f"{key.head_sha}, gate blob {key.gate_blob}, merge tree {key.tree_sha}"
+                )
+                recorded_gate_run = GateRun(
+                    started=recorded_run.started_at,
+                    finished=recorded_run.finished_at or utc_timestamp(),
+                )
+                labels = pre_check_labels(pre_checks)
+                for label, step in zip(labels, pre_checks):
+                    if step.get(STEP_KEY_DETACHED_RECORDED) is True:
+                        detached_record_runs[label] = (recorded_gate_run, recorded_evidence)
+                detached_attestation_lines.append(recorded_evidence)
         except MergeResultCloneError as exc:
             _fail(
                 f"pre_checks gate could not build the merge result -- {exc} -- "
+                f"refusing to merge PR #{args.pr_number} in {owner}/{repo}.",
+                code=EXIT_PRE_CHECKS_FAILED,
+            )
+        except DetachedPreCheckError as exc:
+            _fail(
+                f"pre_checks gate could not run or read the recorded pre_check -- {exc} -- "
                 f"refusing to merge PR #{args.pr_number} in {owner}/{repo}.",
                 code=EXIT_PRE_CHECKS_FAILED,
             )
@@ -2420,6 +2541,7 @@ def _run(
             ci=ci_run,
             pre_check_steps=pre_check_steps,
             pre_checks=pre_checks_run,
+            detached_runs=detached_record_runs,
             untrusted_roots=record_untrusted_roots,
         )
         record_refusal = check_gate_records(
@@ -2586,6 +2708,7 @@ def _run(
         unproven_drops=unproven_drops,
         identity_provider=provider_fields(attested_identity)["provider"],
         self_declared=provider_fields(attested_identity)["self_declared"],
+        detached_pre_checks=detached_attestation_lines,
     )
     verified_comment_id: "str | int | None" = None
     try:

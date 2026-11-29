@@ -28,9 +28,12 @@ def counting_opener(repo: GateRepo, merge_calls: list | None):
     return opener
 
 
-def run_gate_merge(repo: GateRepo, merge_calls: list | None = None) -> int:
-    """Run the merge verb for *repo*'s PR with post-merge steps skipped."""
-    argv = base_args(**{"--repo-path": str(repo.path)}) + ["--skip-post-merge"]
+def run_gate_merge(
+    repo: GateRepo, merge_calls: list | None = None, extra_args: tuple[str, ...] = ()
+) -> int:
+    """Run the merge verb for *repo*'s PR with post-merge steps skipped, with
+    *extra_args* appended to the argument list."""
+    argv = base_args(**{"--repo-path": str(repo.path)}) + ["--skip-post-merge", *extra_args]
     return verb.main(
         argv,
         token_provider=RecordingTokenProvider(),

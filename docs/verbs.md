@@ -3192,6 +3192,37 @@ carrying no base SHA) refuses the merge
 and `--ignore-repo-gate` does not lift `pre_checks` (see
 [docs/merge-authority.md](merge-authority.md#where-the-gate-is-read-from)).
 
+**Recorded pre_checks (`detached_recorded: true`):** a `pre_checks` step that can
+outlast one caller call (a full test run) is declared with `detached_recorded: true`
+next to `cmd` and `on_failure`. The key is accepted in `merge: pre_checks:` only (in
+`post_merge_steps` it is an unknown key and is left alone), is a bool, and is not
+combined with `detaches: true`; unlike `detaches`, its exit is observed, so it
+combines with `on_failure: fail`. Steps without the key run in the call exactly as
+above. For the steps with it, `loadout-merge` builds the same merge-result clone and
+runs the same `cmd`, scrubbed environment, sandbox and `timeout_seconds`, but as one
+run owned by a supervisor process that outlives the call and owns the clone until it
+ends. The record lives under `CLAGENTIC_LOADOUT_DETACHED_PRE_CHECKS_DIR` (else the
+user-level `merge.detached_pre_checks_dir`, else `<config root>/state/detached-pre-checks`),
+never in the repository checkout.
+
+A record counts only at its key: the PR's base commit, its head commit, the blob of
+the gate file the declaration was read from at that base commit, and the tree of the
+merge result. Each `loadout-merge` for the PR reads it:
+
+| Record | Result |
+| --- | --- |
+| none at the live key | starts one run, merges nothing, prints the run id and the four key values, exits `EXIT_PRE_CHECK_PENDING` (39) |
+| at another key | printed as stale with the recorded and the live key, not counted; a new run starts and the call exits 39 |
+| running | starts nothing, exits 39 naming the run id; `--wait-pre-check SECONDS` first waits up to that long for it to end, then proceeds as for the ended record |
+| complete | the pre_check passes with no second run; the remaining gates run; the pre_check verdict record's `evidence_ref` and the merge attestation's `Detached pre_checks` row name the run id and key |
+| failed, timed out, or interrupted (supervisor gone, no result) | refuses with `EXIT_PRE_CHECKS_FAILED` naming the record path and run id, and retires the record (moved to `retired-<run id>` beside it), so the next call at the same key starts a fresh run |
+
+Exit 39 is an outcome, not a refusal: nothing is wrong and nothing was merged; run
+`loadout-merge` again. Two calls racing for one key start exactly one run. Under
+`--report-only` no run is started and no record is changed: no record, a stale one or
+a running one reports pending (exit 39), a complete one reports passed, and a failed
+one is reported with exit 37 and left for the next real call to retire.
+
 **Pre-merge canary (`merge.pre_merge_canary`):** an optional command the
 operator names in the user-level config file (`<config root>/config.yaml`,
 `merge:` section; never a repo file, so a pull request cannot add or edit it):

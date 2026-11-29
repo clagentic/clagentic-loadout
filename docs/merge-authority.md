@@ -256,6 +256,12 @@ keep a broken config from blocking the merge that would fix it:
   read, so it fails closed: `pre_checks` **refuse** (the base SHA is the only
   source of the declaration, and an unverifiable declaration is never read as
   "no checks"), and the reviewer pair falls back with a warning.
+- A `pre_checks` step declared `detached_recorded: true` runs the same way, in the
+  same clone, but as a recorded run that outlives the merge call; a later merge
+  passes it only from a complete record at the live key (base commit, head commit,
+  gate file blob, merge-result tree). The call that starts or finds it still
+  running exits `EXIT_PRE_CHECK_PENDING` (39), not a refusal; see
+  [docs/verbs.md](verbs.md), "Recorded pre_checks".
 - `pre_checks` execute in a private git clone of the merge result (the PR head
   merged onto its base commit) under `TMPDIR`, removed afterwards however the
   run ends; the shared `--repo-path` checkout is neither read for execution nor

@@ -118,13 +118,18 @@ def emit_merge_records(
     ci: GateRun,
     pre_check_steps: Sequence[Mapping],
     pre_checks: GateRun | None,
+    detached_runs: Mapping[str, tuple[GateRun, str]] | None = None,
     untrusted_roots: Sequence[Path] = (),
     root: Path | None = None,
 ) -> list[VerdictRecord]:
     """Write the records for the gates this verb ran and that all passed: the CI
     read and each configured pre-merge check. The exit is the gate's outcome (a
-    refusal never reaches here), not a single command's code. Raises
-    StoreError or RecordFormatError."""
+    refusal never reaches here), not a single command's code.
+
+    *detached_runs* maps the label of a check that ran as a recorded run (see
+    merge.detached_pre_check) to that run's own start and finish and to the
+    evidence reference naming its run id and key; such a check's record carries
+    them in place of this call's. Raises StoreError or RecordFormatError."""
     store = root if root is not None else records_root()
     written = [
         emit_record(
@@ -141,14 +146,16 @@ def emit_merge_records(
     ]
     if pre_checks is not None:
         for label in pre_check_labels(pre_check_steps):
+            run, evidence = (detached_runs or {}).get(label, (pre_checks, None))
             written.append(
                 emit_record(
                     gate=gate_name(KIND_PRE_CHECK, label),
                     head_sha=head_sha,
                     tool=TOOL_MERGE,
                     exit=0,
-                    started=pre_checks.started,
-                    finished=pre_checks.finished,
+                    started=run.started,
+                    finished=run.finished,
+                    evidence_ref=evidence,
                     repo=repo,
                     root=store,
                     untrusted_roots=untrusted_roots,
