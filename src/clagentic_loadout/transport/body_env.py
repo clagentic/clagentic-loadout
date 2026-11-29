@@ -290,6 +290,22 @@ invocation (or, symmetrically, staged-as-plain content reaching a
 verdict-route invocation, which would otherwise construct a fence around
 content the caller never marked as a verdict).
 
+BINDING-KEYED SLOT (lr-fd80b3): the caller-only path above was still one
+fixed slot per caller, so two runs of one caller for two different PRs
+(or branches) overwrote each other's pair, and a post for one PR then hit
+the stale-read guard on the other's stamp. Same defect shape as lr-3a7ae8,
+one key short: the slot is now keyed by caller AND binding --
+`body.<caller>.pr<N>.json` / `body.<caller>.pr<N>.stamp.json` for an
+existing PR, `body.<caller>.br<digest>.json` for a create-mode branch
+(a fixed-length sha256 prefix, so no '/' or branch text reaches a
+filename). Every path (body, stamp, claim-<token>) is computed by
+`_resolve_slot_path`, so stage, read, peek, claim and both verb-side
+checks derive the same name. The stamp check stays as defence in depth. A
+read with nothing in its own slot, while the same caller has a pair staged
+for another binding, names that binding in the existing `BodyEnvError`.
+A pair left at the old caller-only name by an earlier install is never
+read; the abandoned-pair reaper below removes it after its TTL.
+
 ABANDONED-PAIR REAPER (lr-4c1646, the durable-debris half the task's
 review-corrected scope narrowed this to).
 
@@ -365,6 +381,7 @@ HONEST COVERAGE STATEMENT (required by the task; do not overclaim):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -529,6 +546,10 @@ _BODY_ENV_FILENAME = "body.json"
 #: checks BEFORE trusting the body bytes belong to the current invocation.
 _BODY_ENV_STAMP_SUFFIX = ".stamp.json"
 
+#: Hex characters of the branch digest in a create-mode slot name
+#: (lr-fd80b3): fixed length, so a slot name never carries branch text.
+_BRANCH_DIGEST_LEN = 32
+
 #: Age threshold (lr-4c1646) past which a file directly inside the
 #: `clagentic-loadout` staging subdirectory is treated as an abandoned
 #: sibling and reaped -- see `sweep_abandoned_pairs`. One hour comfortably
@@ -597,44 +618,144 @@ def resolve_body_path(*, env: dict[str, str] | None = None) -> Path:
     return Path(tmp_root) / _BODY_ENV_SUBDIR / _BODY_ENV_FILENAME
 
 
-def resolve_caller_body_path(*, caller: str, env: dict[str, str] | None = None) -> Path:
-    """Resolve the PER-CALLER fixed path a *caller*-namespaced `--body-env`
-    read uses: `<TMPDIR>/clagentic-loadout/body.<caller>.json`.
+def _binding_key(*, target_pr: int | None, create_branch: str | None) -> str:
+    """Filename component for the binding a staged body is for (lr-fd80b3):
+    `pr<N>` for an existing PR, `br<hex>` for a create-mode branch.
 
-    This is the lr-3a7ae8 collision fix's structural half: two DIFFERENT
-    *caller* values resolve to two DIFFERENT physical paths on the same
-    TMPDIR, so two concurrent same-TMPDIR callers can never stage into (or
-    read from) the same file -- there is no shared path for a race to land
-    on. Still governed by the same "no caller-supplied path" contract as
-    `resolve_body_path`: *caller* is a validated bare role/name TOKEN
-    (`_validate_caller_or_raise`, the same shape `--caller` is already
-    validated against at each verb's own precondition), never an arbitrary
-    path or filename -- a caller cannot direct this function outside the
-    fixed `clagentic-loadout` subdirectory by any value of *caller*.
+    The slot is keyed by caller AND binding so one caller can stage for
+    several PRs/branches at once. A branch is encoded as a fixed-length
+    sha256 prefix so a '/' or any other branch character never reaches a
+    filename. Raises BodyEnvError unless exactly one binding is given and it
+    is usable."""
+    if (target_pr is None) == (create_branch is None):
+        raise BodyEnvError(
+            "--body-env: a staged-body slot is bound to EXACTLY ONE of "
+            f"target_pr / create_branch (got target_pr={target_pr!r}, "
+            f"create_branch={create_branch!r})."
+        )
+    if target_pr is not None:
+        if isinstance(target_pr, bool) or not isinstance(target_pr, int) or target_pr <= 0:
+            raise BodyEnvError(
+                f"--body-env: target_pr must be a positive integer, got {target_pr!r}."
+            )
+        return f"pr{target_pr}"
+    if not isinstance(create_branch, str) or not create_branch:
+        raise BodyEnvError(
+            f"--body-env: create_branch must be a non-empty string, got {create_branch!r}."
+        )
+    return f"br{hashlib.sha256(create_branch.encode('utf-8')).hexdigest()[:_BRANCH_DIGEST_LEN]}"
 
-    Raises BodyEnvError if *caller* is not a valid bare role/name token.
+
+def _resolve_slot_path(
+    *,
+    caller: str,
+    suffix: str,
+    target_pr: int | None = None,
+    create_branch: str | None = None,
+    env: dict[str, str] | None = None,
+    infix: str = "",
+) -> Path:
+    """The one computation of every binding-keyed path under the staging
+    directory: `body.<caller>.<binding>[<infix>]<suffix>`. Body, stamp and
+    claim names all come from here so they can never drift apart."""
+    safe_caller = _validate_caller_or_raise(caller)
+    key = _binding_key(target_pr=target_pr, create_branch=create_branch)
+    return _resolve_staging_dir(env=env) / f"body.{safe_caller}.{key}{infix}{suffix}"
+
+
+def resolve_caller_body_path(
+    *,
+    caller: str,
+    target_pr: int | None = None,
+    create_branch: str | None = None,
+    env: dict[str, str] | None = None,
+) -> Path:
+    """Resolve the PER-CALLER, PER-BINDING fixed path a `--body-env` read
+    uses: `<TMPDIR>/clagentic-loadout/body.<caller>.<binding>.json`, where
+    the binding is `pr<N>` (*target_pr*) or `br<digest>` (*create_branch*);
+    exactly one is required.
+
+    Two different *caller* values (lr-3a7ae8) or two different bindings of
+    one caller (lr-fd80b3) resolve to different physical paths, so
+    concurrent stages and posts can never share a file. Still governed by
+    the "no caller-supplied path" contract: *caller* is a validated bare
+    token and the binding becomes a PR number or a hex digest, never an
+    arbitrary path or filename.
+
+    Raises BodyEnvError if *caller* is not a valid bare role/name token or
+    the binding is not exactly one usable value.
     """
-    safe_caller = _validate_caller_or_raise(caller)
-    import tempfile
-
-    active_env = env if env is not None else os.environ
-    tmp_root = active_env.get(_TMPDIR_ENV_VAR) or tempfile.gettempdir()
-    filename = f"body.{safe_caller}.json"
-    return Path(tmp_root) / _BODY_ENV_SUBDIR / filename
+    return _resolve_slot_path(
+        caller=caller, target_pr=target_pr, create_branch=create_branch, env=env, suffix=".json"
+    )
 
 
-def _resolve_caller_stamp_path(*, caller: str, env: dict[str, str] | None = None) -> Path:
-    """Resolve the identity-stamp sidecar path for *caller*'s staged body
-    (lr-becdef): `<TMPDIR>/clagentic-loadout/body.<caller>.stamp.json`,
-    sitting alongside `resolve_caller_body_path`'s own body file. Shares
-    the same validated-caller contract -- never an arbitrary path."""
-    safe_caller = _validate_caller_or_raise(caller)
-    import tempfile
+def _resolve_caller_stamp_path(
+    *,
+    caller: str,
+    target_pr: int | None = None,
+    create_branch: str | None = None,
+    env: dict[str, str] | None = None,
+) -> Path:
+    """Resolve the identity-stamp sidecar path for a staged body (lr-becdef):
+    `<TMPDIR>/clagentic-loadout/body.<caller>.<binding>.stamp.json`,
+    alongside `resolve_caller_body_path`'s own body file."""
+    return _resolve_slot_path(
+        caller=caller,
+        target_pr=target_pr,
+        create_branch=create_branch,
+        env=env,
+        suffix=_BODY_ENV_STAMP_SUFFIX,
+    )
 
-    active_env = env if env is not None else os.environ
-    tmp_root = active_env.get(_TMPDIR_ENV_VAR) or tempfile.gettempdir()
-    filename = f"body.{safe_caller}{_BODY_ENV_STAMP_SUFFIX}"
-    return Path(tmp_root) / _BODY_ENV_SUBDIR / filename
+
+def _describe_binding(*, target_pr: int | None, create_branch: str | None) -> str:
+    if target_pr is not None:
+        return f"PR {target_pr}"
+    return f"branch {create_branch!r}"
+
+
+def _other_binding_note(
+    *,
+    caller: str,
+    own_stamp_path: Path,
+    target_pr: int | None,
+    create_branch: str | None,
+) -> str:
+    """Sentence naming a binding *caller* has staged in the same staging
+    directory other than the one this read asked for, or "" when there is
+    none. Never raises: it only enriches a refusal that is already being
+    raised."""
+    pattern = re.compile(
+        rf"\Abody\.{re.escape(caller)}\.(?:pr[0-9]+|br[0-9a-f]{{{_BRANCH_DIGEST_LEN}}})"
+        rf"{re.escape(_BODY_ENV_STAMP_SUFFIX)}\Z"
+    )
+    try:
+        candidates = sorted(
+            entry for entry in own_stamp_path.parent.iterdir()
+            if entry != own_stamp_path and pattern.match(entry.name)
+        )
+    except OSError:
+        return ""
+    for candidate in candidates:
+        try:
+            parsed = json.loads(candidate.read_text(encoding="utf-8"))
+            staged = _describe_binding(
+                target_pr=parsed.get("target_pr"), create_branch=parsed.get("create_branch")
+            ) if isinstance(parsed, dict) else None
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        if staged is None:
+            continue
+        wanted = _describe_binding(target_pr=target_pr, create_branch=create_branch)
+        kind = "PR" if target_pr is not None else "branch"
+        return (
+            f" Caller {caller!r} has a body staged for {staged}, but this "
+            f"invocation is for {wanted} -- refusing to read a body staged for "
+            f"a different {kind} (stale-read guard). That pair is left in "
+            f"place for a post for {staged}."
+        )
+    return ""
 
 
 def _resolve_staging_dir(*, env: dict[str, str] | None = None) -> Path:
@@ -1023,8 +1144,9 @@ def stage_caller_body(
             f"and never neither."
         )
 
-    body_path = resolve_caller_body_path(caller=caller, env=env)
-    stamp_path = _resolve_caller_stamp_path(caller=caller, env=env)
+    binding = {"target_pr": target_pr, "create_branch": create_branch}
+    body_path = resolve_caller_body_path(caller=caller, env=env, **binding)
+    stamp_path = _resolve_caller_stamp_path(caller=caller, env=env, **binding)
     body_path.parent.mkdir(parents=True, exist_ok=True)
 
     stamp = {
@@ -1381,8 +1503,9 @@ def read_caller_body_bytes(
             f"expect_create_branch={expect_create_branch!r})."
         )
 
-    path = resolve_caller_body_path(caller=caller, env=env)
-    stamp_path = _resolve_caller_stamp_path(caller=caller, env=env)
+    binding = {"target_pr": expect_target_pr, "create_branch": expect_create_branch}
+    path = resolve_caller_body_path(caller=caller, env=env, **binding)
+    stamp_path = _resolve_caller_stamp_path(caller=caller, env=env, **binding)
 
     body_bytes, _stamp_bytes = _validated_staged_pair(
         caller=caller,
@@ -1440,6 +1563,12 @@ def _validated_staged_pair(
             f"was consumed, expired past the {_ABANDONED_PAIR_TTL_SECONDS}s "
             f"sweep window, or staged under a different staging root). Stage "
             f"via: {recovery}"
+            + _other_binding_note(
+                caller=caller,
+                own_stamp_path=stamp_path,
+                target_pr=expect_target_pr,
+                create_branch=expect_create_branch,
+            )
         )
 
     # Stamp is checked BEFORE the body is even opened: a mismatch must
@@ -1585,6 +1714,10 @@ class StagedPair:
     stamp_data: bytes
     staging_root: Path
     expires_at: float
+    #: The binding whose slot was read; `claim_caller_body` claims that same
+    #: slot, so peek and claim can never resolve different paths.
+    target_pr: int | None = None
+    create_branch: str | None = None
 
 
 def peek_caller_body(
@@ -1610,8 +1743,9 @@ def peek_caller_body(
             f"expect_create_branch={expect_create_branch!r})."
         )
 
-    body_path = resolve_caller_body_path(caller=caller, env=env)
-    stamp_path = _resolve_caller_stamp_path(caller=caller, env=env)
+    binding = {"target_pr": expect_target_pr, "create_branch": expect_create_branch}
+    body_path = resolve_caller_body_path(caller=caller, env=env, **binding)
+    stamp_path = _resolve_caller_stamp_path(caller=caller, env=env, **binding)
     data, stamp_data = _validated_staged_pair(
         caller=caller,
         path=body_path,
@@ -1634,6 +1768,8 @@ def peek_caller_body(
         stamp_data=stamp_data,
         staging_root=body_path.parent,
         expires_at=oldest_mtime + _ABANDONED_PAIR_TTL_SECONDS,
+        target_pr=expect_target_pr,
+        create_branch=expect_create_branch,
     )
 
 
@@ -1671,12 +1807,16 @@ def claim_caller_body(
     writes body then stamp as two atomic replaces, so a claim landing between
     them sees a mismatch and refuses.
     """
-    public_body = resolve_caller_body_path(caller=caller, env=env)
-    public_stamp = _resolve_caller_stamp_path(caller=caller, env=env)
+    binding = {"target_pr": expected.target_pr, "create_branch": expected.create_branch}
+    public_body = resolve_caller_body_path(caller=caller, env=env, **binding)
+    public_stamp = _resolve_caller_stamp_path(caller=caller, env=env, **binding)
     root = public_body.parent
     token = uuid.uuid4().hex
-    claimed_body = public_body.with_name(f"body.{caller}.claim-{token}.json")
-    claimed_stamp = public_body.with_name(f"body.{caller}.claim-{token}{_BODY_ENV_STAMP_SUFFIX}")
+    claim_infix = f".claim-{token}"
+    claimed_body = _resolve_slot_path(caller=caller, env=env, suffix=".json", infix=claim_infix, **binding)
+    claimed_stamp = _resolve_slot_path(
+        caller=caller, env=env, suffix=_BODY_ENV_STAMP_SUFFIX, infix=claim_infix, **binding
+    )
 
     changed = BodyEnvError(
         f"--body-env: the staged pair under {str(root)!r} changed since this "
@@ -1691,6 +1831,7 @@ def claim_caller_body(
                 f"--body-env: no staged pair under {str(root)!r} for caller "
                 f"{caller!r}: it was consumed, expired or never staged. "
                 f"Re-stage via loadout-stage-body."
+                + _other_binding_note(caller=caller, own_stamp_path=public_stamp, **binding)
             ) from None
         raise changed from None
     claim = ClaimedBody(b"", claimed_body, claimed_stamp)

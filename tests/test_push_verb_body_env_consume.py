@@ -195,7 +195,7 @@ class TestPreRemoteRefusalKeepsStagedBody:
         assert _still_staged(create_branch=branch)
         err = capsys.readouterr().err
         assert "no remote write happened" in err
-        assert str(body_env.resolve_caller_body_path(caller=_CALLER).parent) in err
+        assert str(body_env._resolve_staging_dir()) in err
         assert "until" in err
 
         sent: list = []
@@ -214,7 +214,9 @@ class TestPreRemoteRefusalKeepsStagedBody:
     ):
         repo, _remote = repo_with_remote
         _stage_create(repo)
-        body_path = body_env.resolve_caller_body_path(caller=_CALLER)
+        body_path = body_env.resolve_caller_body_path(
+            caller=_CALLER, create_branch=verb.git_coords.current_branch(repo)
+        )
         before = sorted(
             (p.name, p.read_bytes(), p.stat().st_mtime_ns) for p in body_path.parent.iterdir()
         )
@@ -242,7 +244,7 @@ class TestPreRemoteRefusalKeepsStagedBody:
         assert code == verb.EXIT_PR_TITLE_INVALID
         capsys.readouterr()
 
-        staged_dir = body_env.resolve_caller_body_path(caller=_CALLER).parent
+        staged_dir = body_env._resolve_staging_dir()
         aged = staged_dir.stat().st_mtime - (body_env._ABANDONED_PAIR_TTL_SECONDS + 60)
         for path in staged_dir.iterdir():
             os.utime(path, (aged, aged))
@@ -414,7 +416,9 @@ class TestConsumedOnceARemoteWriteIsAttempted:
         )
         assert body == _BODY
         staged.consume()
-        assert not body_env.resolve_caller_body_path(caller=_CALLER, env=env).exists()
+        assert not body_env.resolve_caller_body_path(
+            caller=_CALLER, create_branch=branch, env=env
+        ).exists()
         assert not staged.pending
 
     def test_second_invocation_cannot_claim_a_pair_already_claimed(
@@ -461,6 +465,46 @@ class TestConsumedOnceARemoteWriteIsAttempted:
         assert listing.strip() == ""
 
 
+class TestOneCallerStagingSeveralBranches:
+    def test_push_claims_only_its_own_branch_pair_and_names_carry_no_branch_text(
+        self, repo_with_remote, monkeypatch
+    ):
+        repo, _remote = repo_with_remote
+        _git(["branch", "-m", "feat/with/slash"], repo)
+        branch = verb.git_coords.current_branch(repo)
+        assert branch == "feat/with/slash"
+        other = "feature-staged-for-another-push"
+        for name, text in ((other, "body for the other branch"), (branch, _BODY)):
+            body_env.stage_caller_body(
+                caller=_CALLER,
+                body_bytes=json.dumps({"body": text}).encode("utf-8"),
+                create_branch=name,
+            )
+        staged_names = [p.name for p in body_env._resolve_staging_dir().iterdir()]
+        assert staged_names
+        assert not any("/" in n or "slash" in n or "feature" in n for n in staged_names)
+
+        sent: list = []
+        code = _run_main(
+            ["--repo-path", str(repo), "--platform", "forgejo", "--title", "feat: t", "--body-env"],
+            token_provider=_RecordingTokenProvider(),
+            opener=_capturing_opener(sent),
+            monkeypatch=monkeypatch,
+        )
+        assert code == verb.EXIT_OK
+        assert sent[0]["body"] == _BODY
+        assert not _still_staged(create_branch=branch)
+        assert _still_staged(create_branch=other)
+
+    def test_create_mode_read_for_a_branch_with_nothing_staged_refuses_and_names_the_staged_one(
+        self,
+    ):
+        body_env.stage_caller_body(caller=_CALLER, body_bytes=b"x", create_branch="feat/a")
+        with pytest.raises(body_env.BodyEnvError, match="feat/a"):
+            body_env.peek_caller_body(caller=_CALLER, expect_create_branch="feat/b")
+        assert _still_staged(create_branch="feat/a")
+
+
 class TestRefusalNoteNamesRootAndExpiry:
     def test_pre_remote_refusal_names_the_resolved_root_and_the_expiry_time(
         self, repo_with_remote, monkeypatch, capsys
@@ -469,8 +513,9 @@ class TestRefusalNoteNamesRootAndExpiry:
 
         repo, _remote = repo_with_remote
         _stage_create(repo)
-        body_path = body_env.resolve_caller_body_path(caller=_CALLER)
-        stamp_path = body_env._resolve_caller_stamp_path(caller=_CALLER)
+        branch = verb.git_coords.current_branch(repo)
+        body_path = body_env.resolve_caller_body_path(caller=_CALLER, create_branch=branch)
+        stamp_path = body_env._resolve_caller_stamp_path(caller=_CALLER, create_branch=branch)
         oldest = min(body_path.stat().st_mtime, stamp_path.stat().st_mtime)
         expected_expiry = datetime.fromtimestamp(
             oldest + body_env._ABANDONED_PAIR_TTL_SECONDS, tz=timezone.utc
@@ -536,7 +581,7 @@ class TestRestageDuringAnInvocation:
 class TestPeekAndClaimCallerBody:
     def test_peek_renames_and_deletes_nothing(self):
         body_env.stage_caller_body(caller="builder", body_bytes=b"x", target_pr=1)
-        staging_dir = body_env.resolve_caller_body_path(caller="builder").parent
+        staging_dir = body_env._resolve_staging_dir()
         before = sorted(p.name for p in staging_dir.iterdir())
         pair = body_env.peek_caller_body(caller="builder", expect_target_pr=1)
         assert pair.data == b"x"
@@ -554,7 +599,7 @@ class TestPeekAndClaimCallerBody:
         pair = body_env.peek_caller_body(caller="builder", expect_target_pr=1)
         claim = body_env.claim_caller_body(caller="builder", expected=pair)
         assert claim.data == b"x"
-        assert not body_env.resolve_caller_body_path(caller="builder").exists()
+        assert not body_env.resolve_caller_body_path(caller="builder", target_pr=1).exists()
         claim.consume()
 
     def test_restage_after_the_peek_is_refused_and_the_claimed_pair_deleted(self):
@@ -563,7 +608,7 @@ class TestPeekAndClaimCallerBody:
         body_env.stage_caller_body(caller="builder", body_bytes=b"new", target_pr=1)
         with pytest.raises(body_env.BodyEnvError, match="changed since this push started"):
             body_env.claim_caller_body(caller="builder", expected=pair)
-        staging_dir = body_env.resolve_caller_body_path(caller="builder").parent
+        staging_dir = body_env._resolve_staging_dir()
         assert not [p.name for p in staging_dir.iterdir() if ".claim-" in p.name]
 
     def test_restage_between_the_stamp_validation_and_the_snapshot_is_refused(self, monkeypatch):
@@ -582,7 +627,7 @@ class TestPeekAndClaimCallerBody:
             pair = body_env.peek_caller_body(caller="builder", expect_target_pr=1)
         with pytest.raises(body_env.BodyEnvError, match="changed since this push started"):
             body_env.claim_caller_body(caller="builder", expected=pair)
-        staging_dir = body_env.resolve_caller_body_path(caller="builder").parent
+        staging_dir = body_env._resolve_staging_dir()
         assert not [p.name for p in staging_dir.iterdir() if ".claim-" in p.name]
 
     def test_restage_between_the_stamp_read_and_its_validation_is_refused(self, monkeypatch):
@@ -600,7 +645,7 @@ class TestPeekAndClaimCallerBody:
             pair = body_env.peek_caller_body(caller="builder", expect_target_pr=1)
         with pytest.raises(body_env.BodyEnvError, match="changed since this push started"):
             body_env.claim_caller_body(caller="builder", expected=pair)
-        public = body_env.resolve_caller_body_path(caller="builder")
+        public = body_env.resolve_caller_body_path(caller="builder", target_pr=1)
         assert not public.exists()
         assert not [p.name for p in public.parent.iterdir() if ".claim-" in p.name]
 
@@ -615,7 +660,7 @@ class TestPeekAndClaimCallerBody:
     def test_peek_with_nothing_staged_says_no_staged_pair_and_names_the_root(self):
         with pytest.raises(body_env.BodyEnvError, match="no staged pair") as exc_info:
             body_env.peek_caller_body(caller="builder", expect_target_pr=1)
-        assert str(body_env.resolve_caller_body_path(caller="builder").parent) in str(exc_info.value)
+        assert str(body_env._resolve_staging_dir()) in str(exc_info.value)
 
     def test_concurrent_claims_have_exactly_one_winner(self):
         import threading

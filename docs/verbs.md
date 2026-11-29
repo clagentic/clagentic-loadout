@@ -195,8 +195,15 @@ problem whenever the source file name itself varies per call.
 it never changes the invoking argv by even one character across calls. When
 set, the verb reads the body from a FIXED, CALLER-NAMESPACED path
 (`transport.body_env.resolve_caller_body_path`:
-`$TMPDIR/clagentic-loadout/body.<caller>.json`, keyed off the verb's own
-`--caller` value, TMPDIR-scoped per CLAUDE.md rule 7) instead of stdin.
+`$TMPDIR/clagentic-loadout/body.<caller>.<binding>.json`, keyed off the
+verb's own `--caller` value and the binding it was staged for, TMPDIR-scoped
+per CLAUDE.md rule 7) instead of stdin. The binding is `pr<N>` for an
+existing PR (`--target-pr`) or `br<digest>` for a create-mode branch
+(`--create-branch`; a fixed-length hex digest, so a `/` or any other branch
+character never reaches a filename). One caller may therefore stage bodies
+for several PRs at once; each post reads only the pair staged for its own
+PR, and a post for a PR with nothing staged fails closed, naming the binding
+the caller does have staged.
 Validation of the read bytes is byte-identical to the `--body-stdin` path —
 same `validate_body_stdin_content` / `validate_review_body_stdin_content`
 functions, same downstream composition with `--expect-verdict-block`,
@@ -250,8 +257,8 @@ atomically, through the SAME `transport.body_env.stage_caller_body` API —
 so an agent's own Bash permission allowlist only ever needs an entry for
 `loadout-stage-body` itself, never a `*.stamp.json` write pattern. This is
 the fix for the exact defect that motivated this verb: an agent's allowlist
-commonly admits `body.<caller>.json` for raw staging but categorically
-denies `body.<caller>.stamp.json` (a stamp is a platform-computed
+commonly admits `body.<caller>.<binding>.json` for raw staging but
+categorically denies `body.<caller>.<binding>.stamp.json` (a stamp is a platform-computed
 provenance value, not something an agent should be able to hand-author
 with an arbitrary `target_pr`/`head_sha`), which left `--body-env` reads
 failing closed with "no identity stamp staged" for any caller whose
@@ -284,7 +291,7 @@ stamp shape.
 
 **Retired: hand-writing the staged pair.** A prior revision of this
 document also described a "hand-write both files directly" alternative —
-composing `body.<caller>.json` and its `.stamp.json` sidecar via a raw
+composing `body.<caller>.<binding>.json` and its `.stamp.json` sidecar via a raw
 shell redirect, for a harness whose allowlist could not yet admit
 `loadout-stage-body` for its own calling role. That alternative is
 retired: once a deployment's own guard/allowlist layer admits

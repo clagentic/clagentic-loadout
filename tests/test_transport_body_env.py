@@ -139,8 +139,8 @@ class TestResolveCallerBodyPath:
 
     def test_tmpdir_and_caller_relative_fixed_path(self, tmp_path):
         env = {"TMPDIR": str(tmp_path)}
-        path = body_env.resolve_caller_body_path(caller="reviewer-a", env=env)
-        assert path == tmp_path / "clagentic-loadout" / "body.reviewer-a.json"
+        path = body_env.resolve_caller_body_path(caller="reviewer-a", target_pr=7, env=env)
+        assert path == tmp_path / "clagentic-loadout" / "body.reviewer-a.pr7.json"
 
     def test_two_different_callers_resolve_to_two_different_paths(self, tmp_path):
         # The load-bearing structural property this whole fix exists for:
@@ -148,23 +148,58 @@ class TestResolveCallerBodyPath:
         # physical path, so there is no file for a write/write or
         # write/read race to land on.
         env = {"TMPDIR": str(tmp_path)}
-        a_path = body_env.resolve_caller_body_path(caller="reviewer-a", env=env)
-        b_path = body_env.resolve_caller_body_path(caller="reviewer-b", env=env)
+        a_path = body_env.resolve_caller_body_path(caller="reviewer-a", target_pr=7, env=env)
+        b_path = body_env.resolve_caller_body_path(caller="reviewer-b", target_pr=7, env=env)
         assert a_path != b_path
         assert a_path.parent == b_path.parent  # same staging dir
 
     def test_same_caller_two_resolutions_are_byte_identical(self, tmp_path):
         env = {"TMPDIR": str(tmp_path)}
-        first = body_env.resolve_caller_body_path(caller="reviewer-a", env=env)
-        second = body_env.resolve_caller_body_path(caller="reviewer-a", env=env)
+        first = body_env.resolve_caller_body_path(caller="reviewer-a", target_pr=7, env=env)
+        second = body_env.resolve_caller_body_path(caller="reviewer-a", target_pr=7, env=env)
         assert first == second
 
     def test_missing_tmpdir_falls_back_to_platform_tempdir(self):
         import tempfile
 
-        path = body_env.resolve_caller_body_path(caller="reviewer-a", env={})
+        path = body_env.resolve_caller_body_path(caller="reviewer-a", target_pr=7, env={})
         assert str(path).startswith(tempfile.gettempdir())
-        assert path.name == "body.reviewer-a.json"
+        assert path.name == "body.reviewer-a.pr7.json"
+
+    def test_one_caller_two_bindings_resolve_to_distinct_paths_in_one_dir(self, tmp_path):
+        env = {"TMPDIR": str(tmp_path)}
+        pr_a = body_env.resolve_caller_body_path(caller="reviewer", target_pr=1, env=env)
+        pr_b = body_env.resolve_caller_body_path(caller="reviewer", target_pr=2, env=env)
+        branch = body_env.resolve_caller_body_path(caller="reviewer", create_branch="feat/x", env=env)
+        assert len({pr_a, pr_b, branch}) == 3
+        assert pr_a.parent == pr_b.parent == branch.parent
+
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            {"target_pr": 0},
+            {"target_pr": -3},
+            {"target_pr": True},
+            {"create_branch": ""},
+            {},
+            {"target_pr": 1, "create_branch": "feat/x"},
+        ],
+    )
+    def test_unusable_binding_raises_body_env_error(self, tmp_path, binding):
+        with pytest.raises(body_env.BodyEnvError):
+            body_env.resolve_caller_body_path(caller="reviewer", env={"TMPDIR": str(tmp_path)}, **binding)
+        with pytest.raises(body_env.BodyEnvError):
+            body_env._resolve_caller_stamp_path(caller="reviewer", env={"TMPDIR": str(tmp_path)}, **binding)
+
+    @pytest.mark.parametrize("branch", ["feat/a", "a/b/c", "weird name;rm", "ünï", "x" * 400])
+    def test_branch_encodes_to_fixed_length_name_without_branch_text(self, tmp_path, branch):
+        env = {"TMPDIR": str(tmp_path)}
+        path = body_env.resolve_caller_body_path(caller="builder", create_branch=branch, env=env)
+        stamp = body_env._resolve_caller_stamp_path(caller="builder", create_branch=branch, env=env)
+        assert path.parent == tmp_path / "clagentic-loadout"
+        assert len(path.name) == len("body.builder.br.json") + 32
+        assert "/" not in path.name and "/" not in stamp.name
+        assert branch not in path.name and branch not in stamp.name
 
     @pytest.mark.parametrize(
         "bad_caller",
@@ -190,7 +225,9 @@ class TestResolveCallerBodyPath:
         # contract resolve_body_path itself carries, extended to the new
         # namespacing input rather than weakened by it.
         with pytest.raises(body_env.BodyEnvError) as exc_info:
-            body_env.resolve_caller_body_path(caller=bad_caller, env={"TMPDIR": str(tmp_path)})
+            body_env.resolve_caller_body_path(
+                caller=bad_caller, target_pr=1, env={"TMPDIR": str(tmp_path)}
+            )
         assert "not a valid bare role/name token" in str(exc_info.value)
 
 
@@ -376,8 +413,8 @@ class TestReadAndConsumeRegression:
         body_env.stage_caller_body(
             caller="reviewer", body_bytes=b'{"body": "x"}', target_pr=1, env=env
         )
-        body_path = body_env.resolve_caller_body_path(caller="reviewer", env=env)
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", env=env)
+        body_path = body_env.resolve_caller_body_path(caller="reviewer", target_pr=1, env=env)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=1, env=env)
         assert body_path.exists()
         assert stamp_path.exists()
 
@@ -423,7 +460,7 @@ class TestStagedForDifferentPrFailsClosed:
         # Fails closed WITHOUT consuming -- the mismatched pair is left in
         # place (it may belong to a different, still-pending invocation),
         # never silently destroyed by the failed read attempt.
-        body_path = body_env.resolve_caller_body_path(caller="reviewer", env=env)
+        body_path = body_env.resolve_caller_body_path(caller="reviewer", target_pr=111, env=env)
         assert body_path.exists()
 
     def test_pr_mismatch_error_names_the_recovery_command(self, tmp_path):
@@ -566,7 +603,7 @@ class TestStagedForDifferentPrFailsClosed:
         assert "--head-sha sha-a" in message
 
         # Not consumed -- the mismatched pair is left in place.
-        body_path = body_env.resolve_caller_body_path(caller="reviewer", env=env)
+        body_path = body_env.resolve_caller_body_path(caller="reviewer", target_pr=1, env=env)
         assert body_path.exists()
 
     def test_unstamped_sha_still_succeeds_when_reader_expects_no_sha(self, tmp_path):
@@ -631,8 +668,8 @@ class TestStageCallerBody:
         body_env.stage_caller_body(
             caller="reviewer", body_bytes=b'{"body": "x"}', target_pr=7, env=env
         )
-        body_path = body_env.resolve_caller_body_path(caller="reviewer", env=env)
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", env=env)
+        body_path = body_env.resolve_caller_body_path(caller="reviewer", target_pr=7, env=env)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=7, env=env)
         assert body_path.read_bytes() == b'{"body": "x"}'
 
         import json as _json
@@ -651,7 +688,7 @@ class TestStageCallerBody:
             head_sha="deadbeef",
             env=env,
         )
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", env=env)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=7, env=env)
 
         import json as _json
 
@@ -705,7 +742,9 @@ class TestCreateModeStaging:
             create_branch="feat/example",
             env=env,
         )
-        stamp_path = body_env._resolve_caller_stamp_path(caller="builder", env=env)
+        stamp_path = body_env._resolve_caller_stamp_path(
+            caller="builder", create_branch="feat/example", env=env
+        )
 
         import json as _json
 
@@ -723,7 +762,9 @@ class TestCreateModeStaging:
                 caller="builder", expect_create_branch="feat/b", env=env
             )
         # Fails closed WITHOUT consuming.
-        body_path = body_env.resolve_caller_body_path(caller="builder", env=env)
+        body_path = body_env.resolve_caller_body_path(
+            caller="builder", create_branch="feat/a", env=env
+        )
         assert body_path.exists()
 
     def test_read_with_target_pr_against_a_create_branch_stamp_fails_closed(self, tmp_path):
@@ -932,7 +973,36 @@ class TestSweepAbandonedPairs:
         body_env.stage_caller_body(caller="builder", body_bytes=b"x", target_pr=1, env=env)
 
         assert not orphan.exists()
-        assert body_env.resolve_caller_body_path(caller="builder", env=env).exists()
+        assert body_env.resolve_caller_body_path(caller="builder", target_pr=1, env=env).exists()
+
+    def test_sweeps_aged_binding_keyed_pairs_and_claim_files_but_not_a_fresh_other_binding(
+        self, tmp_path
+    ):
+        env = {"TMPDIR": str(tmp_path)}
+        for pr in (1, 2):
+            body_env.stage_caller_body(caller="builder", body_bytes=b"x", target_pr=pr, env=env)
+        body_env.stage_caller_body(caller="builder", body_bytes=b"x", create_branch="feat/a", env=env)
+        stale_paths = []
+        for binding in ({"target_pr": 1}, {"create_branch": "feat/a"}):
+            stale_paths.append(body_env.resolve_caller_body_path(caller="builder", env=env, **binding))
+            stale_paths.append(body_env._resolve_caller_stamp_path(caller="builder", env=env, **binding))
+            for suffix in (".json", ".stamp.json"):
+                claim = body_env._resolve_slot_path(
+                    caller="builder", env=env, suffix=suffix, infix=".claim-abc", **binding
+                )
+                claim.write_bytes(b"{}")
+                stale_paths.append(claim)
+        fresh = [
+            body_env.resolve_caller_body_path(caller="builder", target_pr=2, env=env),
+            body_env._resolve_caller_stamp_path(caller="builder", target_pr=2, env=env),
+        ]
+        old_time = fresh[0].stat().st_mtime - (body_env._ABANDONED_PAIR_TTL_SECONDS + 60)
+        for path in stale_paths:
+            os.utime(path, (old_time, old_time))
+
+        assert body_env.sweep_abandoned_pairs(env=env) == len(stale_paths)
+        assert not any(path.exists() for path in stale_paths)
+        assert all(path.exists() for path in fresh)
 
     def test_read_caller_body_bytes_sweeps_a_stale_sibling_even_on_its_own_failure(
         self, tmp_path
@@ -1020,7 +1090,7 @@ class TestStageCallerBodyRecordsVerdictIntent:
             target_pr=42,
             env=env,
         )
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", env=env)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=42, env=env)
         import json
 
         stamp = json.loads(stamp_path.read_text())
@@ -1031,7 +1101,7 @@ class TestStageCallerBodyRecordsVerdictIntent:
         body_env.stage_caller_body(
             caller="reviewer", body_bytes=b'{"body": "LGTM"}', target_pr=42, env=env
         )
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", env=env)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=42, env=env)
         import json
 
         stamp = json.loads(stamp_path.read_text())
@@ -1060,8 +1130,8 @@ class TestVerdictIntentMismatchFailsClosedWithoutConsuming:
             target_pr=42,
             env=env,
         )
-        body_path = body_env.resolve_caller_body_path(caller="reviewer", env=env)
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", env=env)
+        body_path = body_env.resolve_caller_body_path(caller="reviewer", target_pr=42, env=env)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=42, env=env)
         assert body_path.exists() and stamp_path.exists()
 
         with pytest.raises(body_env.VerdictIntentMismatchError) as exc_info:
@@ -1089,8 +1159,8 @@ class TestVerdictIntentMismatchFailsClosedWithoutConsuming:
         body_env.stage_caller_body(
             caller="reviewer", body_bytes=b'{"body": "LGTM"}', target_pr=42, env=env
         )
-        body_path = body_env.resolve_caller_body_path(caller="reviewer", env=env)
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", env=env)
+        body_path = body_env.resolve_caller_body_path(caller="reviewer", target_pr=42, env=env)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=42, env=env)
 
         with pytest.raises(body_env.VerdictIntentMismatchError) as exc_info:
             body_env.read_caller_body_bytes(
@@ -1126,7 +1196,9 @@ class TestVerdictIntentMatchOrOptOutIsUnaffected:
         assert result == raw
         # Read-and-consume (lr-becdef) still applies on a MATCHING read --
         # this check only changes the MISMATCH behavior.
-        assert not body_env.resolve_caller_body_path(caller="reviewer", env=env).exists()
+        assert not body_env.resolve_caller_body_path(
+            caller="reviewer", target_pr=42, env=env
+        ).exists()
 
     def test_matching_verdict_intent_reads_and_consumes_normally(self, tmp_path):
         env = {"TMPDIR": str(tmp_path)}
@@ -1177,9 +1249,9 @@ class TestVerdictIntentMatchOrOptOutIsUnaffected:
         env = {"TMPDIR": str(tmp_path)}
         staging_dir = tmp_path / "clagentic-loadout"
         staging_dir.mkdir()
-        (staging_dir / "body.reviewer.json").write_bytes(b'{"body": "LGTM"}')
+        (staging_dir / "body.reviewer.pr42.json").write_bytes(b'{"body": "LGTM"}')
         legacy_stamp = {"target_pr": 42, "create_branch": None, "head_sha": None, "staged_at": "x"}
-        (staging_dir / "body.reviewer.stamp.json").write_text(json.dumps(legacy_stamp))
+        (staging_dir / "body.reviewer.pr42.stamp.json").write_text(json.dumps(legacy_stamp))
 
         result = body_env.read_caller_body_bytes(
             caller="reviewer", expect_target_pr=42, expect_verdict_route=False, env=env

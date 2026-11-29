@@ -1599,7 +1599,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="BODY-OFF-ARGV-AND-PIPE route: read the request "
         "body from a FIXED, statically-analyzable, CALLER-NAMESPACED path "
-        "($TMPDIR/clagentic-loadout/body.<caller>.json, transport.body_env."
+        "($TMPDIR/clagentic-loadout/body.<caller>.pr<N>.json, transport.body_env."
         "resolve_caller_body_path) that the caller's own harness "
         "(e.g. its Write tool) stages BEFORE invoking this verb -- see "
         "docs/integration.md. Takes NO value, so the invoking command line "

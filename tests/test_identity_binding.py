@@ -210,7 +210,11 @@ def test_stage_body_and_release_dispatch_bind_a_name_and_keep_the_flag_value(
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     rc = stage_body_verb.main(["--caller", "builder-one", "--target-pr", "1"])
     assert rc == 0, capsys.readouterr().err
-    assert list(tmp_path.glob("clagentic-loadout/body.builder-one.*"))
+    from clagentic_loadout.transport import body_env
+
+    slot_env = {"TMPDIR": str(tmp_path)}
+    assert body_env.resolve_caller_body_path(caller="builder-one", target_pr=1, env=slot_env).is_file()
+    assert body_env._resolve_caller_stamp_path(caller="builder-one", target_pr=1, env=slot_env).is_file()
 
     asked: list[str] = []
 
@@ -452,10 +456,13 @@ def _stage_and_read(monkeypatch, tmp_path, issuer, cfg_identity, stager: str, re
         monkeypatch.setenv(key, value)
     monkeypatch.setattr("sys.stdin.buffer.read", lambda: b'{"body": "hello"}')
     assert stage_body_verb.main(["--caller", "builder", "--target-pr", "7"]) == 0
-    staged = list((tmp_path / stager / "tmp" / "clagentic-loadout").glob("body.builder.*"))
-    assert len(staged) == 2
+    slot_env = {"TMPDIR": str(tmp_path / stager / "tmp")}
+    body_file = body_env.resolve_caller_body_path(caller="builder", target_pr=7, env=slot_env)
+    stamp_file = body_env._resolve_caller_stamp_path(caller="builder", target_pr=7, env=slot_env)
+    assert body_file.is_file() and stamp_file.is_file()
+    assert len(list(body_file.parent.glob("body.*"))) == 2
     assert not (tmp_path / "ambient-tmp" / "clagentic-loadout").exists()
-    stamp = json.loads((tmp_path / stager / "tmp" / "clagentic-loadout" / "body.builder.stamp.json").read_text())
+    stamp = json.loads(stamp_file.read_text())
     assert stamp["identity"] == {"actor": f"agent:{stager}", "jti": f"jti-{stager}"}
 
     read_env = (
@@ -768,7 +775,12 @@ def test_staging_root_template_roots_the_draft_and_the_stage(
     path = _draft_path(capsys)
     assert path == scratch / rel / "clagentic-loadout" / "draft.builder.json"
     assert _stage_draft(path) == 0
-    assert (scratch / rel / "clagentic-loadout" / "body.builder.json").is_file()
+    from clagentic_loadout.transport import body_env
+
+    staged = body_env.resolve_caller_body_path(
+        caller="builder", target_pr=7, env={"TMPDIR": str(scratch / rel)}
+    )
+    assert staged.is_file()
     assert not (tmp_path / "delivery" / "tmp").exists()
 
 

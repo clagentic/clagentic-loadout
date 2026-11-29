@@ -462,8 +462,9 @@ def _run(args: argparse.Namespace, *, body_bytes: bytes | None) -> int:
     # transport layer; a zero-byte BODY is content this verb's own
     # validate_body_stdin_content call above has already accepted, not a
     # write-durability concern for this readback to re-litigate).
-    body_path = resolve_caller_body_path(caller=args.caller, **path_kwargs)
-    stamp_path = _resolve_caller_stamp_path(caller=args.caller, **path_kwargs)
+    slot_binding = {"target_pr": args.target_pr, "create_branch": args.create_branch}
+    body_path = resolve_caller_body_path(caller=args.caller, **slot_binding, **path_kwargs)
+    stamp_path = _resolve_caller_stamp_path(caller=args.caller, **slot_binding, **path_kwargs)
     for staged_path, label in ((body_path, "body"), (stamp_path, "identity stamp")):
         try:
             size = staged_path.stat().st_size
@@ -495,7 +496,7 @@ def _run(args: argparse.Namespace, *, body_bytes: bytes | None) -> int:
     print(
         f"loadout-stage-body: staged body+stamp for caller={args.caller!r} "
         f"{binding_label} at {body_path.parent} "
-        f"(body.{args.caller}.json, body.{args.caller}.stamp.json).",
+        f"({body_path.name}, {stamp_path.name}).",
         file=sys.stderr,
     )
     return EXIT_OK

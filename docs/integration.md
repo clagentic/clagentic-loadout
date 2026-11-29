@@ -1207,8 +1207,11 @@ read the staged bytes verbatim instead of unwrapping them — the ONLY
 outlier among this package's `--body-env` readers — which rendered the
 literal JSON wrapper, escaped newlines included, as the PR body; fixed to
 match every other reader's contract.)
-The read also requires a matching identity stamp (`body.<caller>.stamp.json`
-— see `loadout-stage-body`'s own dedicated section in
+The staged pair is keyed by caller AND binding (`body.<caller>.pr<N>.json`
+for an existing PR, `body.<caller>.br<digest>.json` for a create-mode
+branch), so one caller may stage for several PRs or branches at once and each
+read takes only its own binding's pair. The read also requires a matching
+identity stamp (`body.<caller>.<binding>.stamp.json` — see `loadout-stage-body`'s own dedicated section in
 [docs/verbs.md](verbs.md)) binding the staged body to the SAME `--target-pr`
 (or `--create-branch`) the reading verb resolves independently — a missing
 stage or a binding mismatch fails closed rather than reading stale or
@@ -1259,8 +1262,8 @@ error-message contract.
 
 This is the fix for the exact gap that motivated this section's own
 existence: an agent's Bash permission allowlist commonly admits
-`body.<caller>.json` for a raw staging write but categorically denies
-`body.<caller>.stamp.json` (a stamp is a platform-computed provenance
+`body.<caller>.<binding>.json` for a raw staging write but categorically denies
+`body.<caller>.<binding>.stamp.json` (a stamp is a platform-computed provenance
 value, not something an agent should be able to hand-author with an
 arbitrary `target_pr`/`head_sha`) — routing the write through
 `loadout-stage-body` means the allowlist never needs a `*.stamp.json`
@@ -1305,12 +1308,15 @@ then invoke the reading verb with a constant argv.**
    [docs/verbs.md](verbs.md) for the full flag reference. This single
    invocation writes BOTH the body file and its identity-stamp sidecar
    atomically; the staging LOCATION (`$TMPDIR/clagentic-loadout/
-   body.<caller>.json` + `.../body.<caller>.stamp.json`) is computed
+   body.<caller>.<binding>.json` + `.../body.<caller>.<binding>.stamp.json`,
+   where `<binding>` is `pr<N>` or `br<digest>`) is computed
    entirely by this package (`resolve_caller_body_path`) — the harness
    never composes, substitutes, or redirects to that path itself. A
-   caller's own `--caller` value is the only thing that varies the
-   resolved location, and that value never appears as a raw filesystem
-   path anywhere in the invoking harness's own commands.
+   caller's own `--caller` value and the `--target-pr` / `--create-branch`
+   binding are the only things that vary the resolved location, and neither
+   appears as a raw filesystem path anywhere in the invoking harness's own
+   commands. One caller can stage for several PRs before posting any of
+   them.
    A caller that cannot pipe or redirect can instead write the body JSON to the
    draft path `loadout-stage-body --caller <role> --show-draft-path` prints and
    stage it with the bare `--body-draft` switch (no value, no stdin); the draft
@@ -1330,7 +1336,7 @@ then invoke the reading verb with a constant argv.**
 
 **Retired: hand-writing the staged pair.** An earlier revision of this
 document also sanctioned a "hand-write alternative" — a harness composing
-`$TMPDIR/clagentic-loadout/body.<caller>.json` and its
+`$TMPDIR/clagentic-loadout/body.<caller>.<binding>.json` and its
 `.stamp.json` sidecar itself (via a raw shell redirect to a literal fixed
 path), for a harness whose allowlist could not yet admit
 `loadout-stage-body`. That alternative existed only because some calling
