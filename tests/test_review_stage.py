@@ -179,6 +179,54 @@ def test_a_staging_gap_is_reported_and_the_exit_code_stays_zero(
     assert _manifest(payload)["staging_gap"] == gap
 
 
+def test_a_file_past_the_first_page_of_the_hosts_list_is_staged_with_a_head_copy(
+    world, tmp_path, capsys
+):
+    names = [f"src/f{i:03d}.py" for i in range(30)]
+    world.host.files = [*names, {"filename": ADDED, "status": "added"}]
+    world.host.pull["changed_files"] = 31
+    world.host.files_page_size = 30
+    world.host.head_files = {**{n: b"x\n" for n in names}, ADDED: HEAD_BYTES[ADDED]}
+    world.host.diff = make_diff({names[0]: 1})
+
+    code, payload, _ = world.stage(tmp_path / "stage", capsys=capsys)
+
+    manifest = _manifest(payload)
+    assert code == 0
+    assert _paths(manifest["files"])[ADDED] == hashlib.sha256(HEAD_BYTES[ADDED]).hexdigest()
+    assert len(manifest["files"]) == 31 and "staging_gap" not in manifest
+
+
+def test_a_path_the_diff_names_and_the_hosts_list_omits_is_missing_with_the_omission_as_reason(
+    world, tmp_path, capsys
+):
+    world.host.files = [MODIFIED]
+    world.host.pull["changed_files"] = 1
+    world.host.diff = make_diff({MODIFIED: 1, "capped/out.py": 1})
+
+    code, payload, _ = world.stage(tmp_path / "stage", capsys=capsys)
+
+    missing = _paths(_manifest(payload)["missing"])
+    assert code == 0
+    assert "changed-file list did not include" in missing["capped/out.py"]
+    assert set(missing) == {"capped/out.py"}
+
+
+def test_a_renamed_files_old_name_is_not_an_omission(world, tmp_path, capsys):
+    world.host.files = [{"filename": "new.py", "status": "renamed"}]
+    world.host.pull["changed_files"] = 1
+    world.host.head_files = {"new.py": b"x\n"}
+    world.host.diff = (
+        "diff --git a/old.py b/new.py\nsimilarity index 100%\n"
+        "rename from old.py\nrename to new.py\n"
+    )
+
+    code, payload, _ = world.stage(tmp_path / "stage", capsys=capsys)
+
+    manifest = _manifest(payload)
+    assert code == 0 and manifest["missing"] == [] and "staging_gap" not in manifest
+
+
 @pytest.mark.parametrize("kind", ["non-empty-dir", "file"])
 def test_stage_never_replaces_an_existing_path(world, tmp_path, capsys, kind):
     out = tmp_path / "taken"

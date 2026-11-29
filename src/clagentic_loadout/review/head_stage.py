@@ -26,6 +26,7 @@ from typing import Any
 
 from clagentic_loadout.acquire.contract import AcquiredPr, PolicyFileBackend
 from clagentic_loadout.acquire.errors import AcquireFetchError
+from clagentic_loadout.review import changeset_paths
 from clagentic_loadout.review.atomic_io import write_bytes_atomic
 from clagentic_loadout.review.stage_manifest import (
     KEY_SCHEMA,
@@ -42,6 +43,9 @@ _REMOVED_STATUSES = frozenset({"removed", "deleted"})
 _REASON_DELETED = "removed by the pull request"
 _REASON_BINARY = "binary: the head content is not UTF-8 text"
 _REASON_RESERVED = "path is the stage manifest's own name"
+_REASON_OMITTED = (
+    "the host's changed-file list did not include this path, which the pull request's diff names"
+)
 _MAX_REASON_CHARS = 300
 #: Staged copies are read-only for everyone; the atomic writer creates them at this mode.
 _COPY_MODE = stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH
@@ -144,6 +148,8 @@ def stage_head(
             missing.append({"path": path, "reason": f"not written: {_one_line(str(exc))}"})
             continue
         files.append({"path": path, "sha256": hashlib.sha256(data).hexdigest()})
+    for path in _omitted_paths(acquired):
+        missing.append({"path": path, "reason": _REASON_OMITTED})
 
     manifest: dict[str, Any] = {
         KEY_SCHEMA: SCHEMA_ID,
@@ -163,6 +169,22 @@ def stage_head(
     manifest_path = directory / MANIFEST_NAME
     write_bytes_atomic(manifest_path, (json.dumps(manifest, indent=2) + "\n").encode("utf-8"))
     return manifest_path, manifest
+
+
+def _omitted_paths(acquired: AcquiredPr) -> list[str]:
+    """Paths the pull request's diff names that the host's changed-file list does
+    not. A rename's old name is the diff's own account of a path that moved, not
+    an omission, and an unreadable diff header names no path."""
+    listed = set(acquired.changed_filenames)
+    omitted: list[str] = []
+    for entry in changeset_paths.from_diff_text(acquired.diff_text):
+        path = entry.path
+        if path in listed or path == changeset_paths.UNREADABLE_PATH or path in omitted:
+            continue
+        if f"\nrename from {path}\n" in acquired.diff_text or f"\ncopy from {path}\n" in acquired.diff_text:
+            continue
+        omitted.append(path)
+    return omitted
 
 
 def _not_utf8(data: bytes) -> bool:

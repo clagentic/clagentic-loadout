@@ -90,7 +90,7 @@ def _github_opener(comments):
         url = req.full_url
         method = req.get_method()
         assert "api.github.com" in url, f"expected GitHub-shaped URL, got: {url}"
-        if method == "GET" and url.endswith("/files"):
+        if method == "GET" and url.split("?")[0].endswith("/files"):
             return json_resp(200, [{"filename": "a.py"}])
         if method == "GET" and url.split("?")[0].endswith("/comments"):
             return json_resp(200, paged(url, stamped))

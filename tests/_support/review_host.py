@@ -44,8 +44,12 @@ class ReviewHost:
         comment_read_failures: int = 0,
         range_diff: str | None = None,
         base_merged: bool = False,
+        files_page_size: int | None = None,
     ) -> None:
         self.platform = platform
+        #: The most changed-file entries the host serves per page, whatever size
+        #: a request names; None serves the size asked.
+        self.files_page_size = files_page_size
         #: Whether the base was merged into the branch since PRIOR_HEAD.
         self.base_merged = base_merged
         #: The net diff of the fast-forward from PRIOR_HEAD to the head, served by
@@ -115,6 +119,21 @@ class ReviewHost:
         return [
             f if isinstance(f, dict) else {"filename": f, "status": "modified"} for f in self.files
         ]
+
+    def _file_page(self, url: str) -> list[dict]:
+        """The window of the changed-file list a host serves for *url*: the page
+        and size the request names (``per_page`` on GitHub, ``limit`` on
+        Forgejo), the size held to ``files_page_size`` when a host caps it."""
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        entries = self._file_entries()
+        asked = query.get("per_page") or query.get("limit")
+        if not asked:
+            return entries
+        size = int(asked[0])
+        if self.files_page_size is not None:
+            size = min(size, self.files_page_size)
+        page = int(query.get("page", ["1"])[0])
+        return entries[(page - 1) * size : page * size]
 
     def _comment_read_fails(self) -> bool:
         if self.comment_read_failures > 0:
@@ -203,7 +222,7 @@ class ReviewHost:
                 return response
             return json_resp(200, copy.deepcopy(self.pull))
         if method == "GET" and path.endswith(f"/pulls/{n}/files"):
-            return json_resp(200, self._file_entries())
+            return json_resp(200, self._file_page(url))
         if method == "GET" and path.endswith(f"/issues/{n}/comments"):
             if self._comment_read_fails():
                 return FakeResponse(500, b"{}")
@@ -233,7 +252,7 @@ class ReviewHost:
         if method == "GET" and path.endswith(f"/pulls/{n}.diff"):
             return FakeResponse(200, self.diff.encode("utf-8"))
         if method == "GET" and path.endswith(f"/pulls/{n}/files"):
-            return json_resp(200, self._file_entries())
+            return json_resp(200, self._file_page(url))
         if method == "GET" and path.endswith(f"/pulls/{n}"):
             return json_resp(200, copy.deepcopy(self.pull))
         if method == "GET" and path.endswith(f"/issues/{n}/comments"):
