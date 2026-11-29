@@ -144,6 +144,18 @@ documented step ordering):
      readable at all" boundary every other repo-tier key in this chain
      already has, not a new gap this step introduces. See "PRE-MERGE
      CHECKS" further down for the full history/contract this closes.
+     A step declared `detached_recorded: true` does not run in this call
+     (merge.detached_pre_check): the merge starts it as a recorded run in
+     its own merge-result clone and exits EXIT_PRE_CHECK_PENDING (39, not a
+     refusal), naming the run id and its key (base sha, head sha, the gate
+     file's blob at the base commit, the merge-result tree). A later call at
+     the same key reads the record: complete passes without a second run,
+     running exits pending again (--wait-pre-check waits a bounded time for
+     it), failed, timed out or interrupted refuses with EXIT_PRE_CHECKS_FAILED
+     and retires the record, and a record at another key is reported stale and
+     never counted. --report-only starts no run. Every in-call check runs
+     first, in declared order; the recorded steps are started or read only
+     after all of them pass, so an in-call failure starts no run.
   8c. Pre-merge canary (merge.pre_merge_canary) — an OPTIONAL command the
      operator names in the user-level config (`merge: pre_merge_canary:`),
      run with the merge's repo, PR number, head SHA and platform in its
@@ -2386,6 +2398,8 @@ def _run(
                         temp_parent=temp_parent,
                     )
             if recorded_checks:
+                # Reached only after every in-call check above passed: the cheap,
+                # synchronous checks gate the start of a run that takes long.
                 # Checks declared detached_recorded run as one recorded run that
                 # outlives this call (merge.detached_pre_check). The key names what
                 # the record is valid for, so it is computed before anything starts.

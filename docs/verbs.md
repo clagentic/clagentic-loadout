@@ -3223,6 +3223,13 @@ Exit 39 is an outcome, not a refusal: nothing is wrong and nothing was merged; r
 a running one reports pending (exit 39), a complete one reports passed, and a failed
 one is reported with exit 37 and left for the next real call to retire.
 
+**Order when a gate declares both kinds.** Every in-call `pre_check` (no
+`detached_recorded`) runs first, in the call. A recorded `pre_check` is started or
+read only after all of the in-call checks have passed, so an in-call failure refuses
+without starting a run. Declared order is kept within each class; across the classes
+the in-call ones come first whatever order they are declared in. A dependency of an
+in-call check on a recorded one (for example reading its output) is not supported.
+
 **Pre-merge canary (`merge.pre_merge_canary`):** an optional command the
 operator names in the user-level config file (`<config root>/config.yaml`,
 `merge:` section; never a repo file, so a pull request cannot add or edit it):
