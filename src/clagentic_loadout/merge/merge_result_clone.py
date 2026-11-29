@@ -101,9 +101,17 @@ _NO_EXECUTION_CONFIG = (
 )
 
 
-def _command_env(env: Mapping[str, str] | None, *, identity: bool = False) -> dict[str, str]:
+def _command_env(
+    env: Mapping[str, str] | None,
+    *,
+    identity: bool = False,
+    extra: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     base = without_git_location(os.environ if env is None else env)
-    return {**base, **_SYNTHETIC_IDENTITY} if identity else base
+    merged = {**base, **_SYNTHETIC_IDENTITY} if identity else base
+    # Added after the scrub: the one caller that names an object directory does so
+    # on purpose, for a single command, and never takes it from the environment.
+    return {**merged, **extra} if extra else merged
 
 
 def _git(
@@ -113,6 +121,7 @@ def _git(
     env: Mapping[str, str] | None,
     identity: bool = False,
     stdin: str | None = None,
+    extra_env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(
@@ -121,7 +130,7 @@ def _git(
             text=True,
             errors="replace",
             cwd=str(cwd),
-            env=_command_env(env, identity=identity),
+            env=_command_env(env, identity=identity, extra=extra_env),
             input=stdin,
         )
     except OSError as exc:
@@ -299,6 +308,121 @@ def _remove(scratch: Path) -> None:
         )
 
 
+def _ensure_commits(
+    git_tree: Path,
+    base_sha: str,
+    head_sha: str,
+    base_branch: str,
+    fetch_auth: MergeFetchAuth | None,
+) -> None:
+    try:
+        for sha in (base_sha, head_sha):
+            ensure_commit_present(git_tree, sha, base_branch=base_branch, fetch_auth=fetch_auth)
+    except MergeFetchDeniedError:
+        # A refused destination is not an unavailable commit: degrading it to
+        # MergeResultCloneError would change the caller's exit category.
+        raise
+    except CommitFileReadError as exc:
+        raise MergeResultCloneError(str(exc)) from exc
+
+
+def create_merge_result_clone(
+    git_tree: str | Path,
+    base_sha: str,
+    head_sha: str,
+    *,
+    destination: str | Path,
+    base_branch: str = "",
+    env: Mapping[str, str] | None = None,
+    fetch_auth: MergeFetchAuth | None = None,
+) -> Path:
+    """Build the clone `merge_result_clone` yields at *destination*, a path that
+    does not exist yet inside a directory that does, and return it. Removal is
+    the caller's: this function deletes nothing, so a failure may leave a partial
+    *destination* for the caller, which owns that path, to remove. For a clone
+    whose lifetime is a run that outlives the call, so no `with` block can own it
+    (`run_clone_path` and `remove_run_clone`). The arguments and failures are
+    `merge_result_clone`'s."""
+    git_tree = Path(git_tree)
+    _ensure_commits(git_tree, base_sha, head_sha, base_branch, fetch_auth)
+    clone = Path(destination)
+    _materialise(clone, git_tree, base_sha, head_sha, base_branch, env)
+    return clone
+
+
+RUN_CLONE_DIRNAME = "clone"
+
+
+def run_clone_path(run_dir: str | Path) -> Path:
+    """The one place a run's clone lives: a fixed child of its run directory."""
+    return Path(run_dir) / RUN_CLONE_DIRNAME
+
+
+def remove_run_clone(run_dir: str | Path) -> None:
+    """Remove `run_clone_path(run_dir)`, whatever mode a check left inside it, and
+    nothing else. It takes the run directory the caller holds, never a path to
+    delete, so no path read from a file can steer it."""
+    _remove(run_clone_path(run_dir))
+
+
+def merge_result_tree(
+    git_tree: str | Path,
+    base_sha: str,
+    head_sha: str,
+    *,
+    base_branch: str = "",
+    env: Mapping[str, str] | None = None,
+    fetch_auth: MergeFetchAuth | None = None,
+    temp_parent: str | Path | None = None,
+) -> str:
+    """The tree object of the merge result the clone would hold, without a clone.
+
+    The merge is computed against a throwaway object directory that borrows the
+    shared repository's objects, so the shared repository gains no object. A head
+    that is a fast-forward of base is its own tree, as in the clone.
+
+    Raises:
+        MergeResultConflictError: the head conflicts with base.
+        MergeResultCloneError: a commit is unavailable or git failed.
+        MergeFetchDeniedError: as `merge_result_clone`.
+    """
+    git_tree = Path(git_tree)
+    _ensure_commits(git_tree, base_sha, head_sha, base_branch, fetch_auth)
+    ancestry = _git(["merge-base", "--is-ancestor", base_sha, head_sha], cwd=git_tree, env=env)
+    if ancestry.returncode == 0:
+        return _require(
+            _git(["rev-parse", "--verify", f"{head_sha}^{{tree}}"], cwd=git_tree, env=env),
+            f"reading the tree of {head_sha[:12]}",
+        )
+    if ancestry.returncode != 1:
+        _require(ancestry, f"ancestry check of {base_sha[:12]} against {head_sha[:12]}")
+    objects = _require(
+        _git(["rev-parse", "--path-format=absolute", "--git-path", "objects"], cwd=git_tree, env=env),
+        f"locating the object directory of {git_tree}",
+    )
+    scratch = Path(tempfile.mkdtemp(prefix="loadout-precheck-tree-", dir=temp_parent))
+    try:
+        merged = _git(
+            ["merge-tree", "--write-tree", "--no-messages", base_sha, head_sha],
+            cwd=git_tree,
+            env=env,
+            extra_env={
+                "GIT_OBJECT_DIRECTORY": str(scratch),
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
+            },
+        )
+    finally:
+        _remove(scratch)
+    if merged.returncode == _MERGE_CONFLICT_EXIT:
+        raise MergeResultConflictError(
+            f"PR head {head_sha[:12]} conflicts with base {base_sha[:12]}; the PR is not "
+            f"mergeable, so its pre_checks cannot be run against a merge result"
+        )
+    return _require(
+        merged, f"merge of PR head {head_sha[:12]} onto base {base_sha[:12]}"
+    ).splitlines()[0]
+
+
 @contextmanager
 def merge_result_clone(
     git_tree: str | Path,
@@ -332,15 +456,7 @@ def merge_result_clone(
             before any network call.
     """
     git_tree = Path(git_tree)
-    try:
-        for sha in (base_sha, head_sha):
-            ensure_commit_present(git_tree, sha, base_branch=base_branch, fetch_auth=fetch_auth)
-    except MergeFetchDeniedError:
-        # A refused destination is not an unavailable commit: degrading it to
-        # MergeResultCloneError would change the caller's exit category.
-        raise
-    except CommitFileReadError as exc:
-        raise MergeResultCloneError(str(exc)) from exc
+    _ensure_commits(git_tree, base_sha, head_sha, base_branch, fetch_auth)
     scratch = Path(tempfile.mkdtemp(prefix="loadout-precheck-", dir=temp_parent))
     try:
         clone = scratch / _TREE_NAME
@@ -350,4 +466,13 @@ def merge_result_clone(
         _remove(scratch)
 
 
-__all__ = ["MergeResultCloneError", "MergeResultConflictError", "merge_result_clone"]
+__all__ = [
+    "RUN_CLONE_DIRNAME",
+    "MergeResultCloneError",
+    "MergeResultConflictError",
+    "create_merge_result_clone",
+    "merge_result_clone",
+    "merge_result_tree",
+    "remove_run_clone",
+    "run_clone_path",
+]

@@ -129,7 +129,7 @@ def pre_checks_from_section(merge_section: dict) -> list[dict]:
     if steps is None:
         return []
 
-    validate_post_merge_steps(steps)
+    validate_post_merge_steps(steps, allow_detached_recorded=True)
     return steps
 
 

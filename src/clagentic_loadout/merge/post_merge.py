@@ -200,6 +200,14 @@ STEP_KEY_LIVENESS_PROBE = "liveness_probe"
 #: exit-code-only, outcome=unverified, and behaves exactly as before.
 STEP_KEY_VERIFY = "verify"
 
+#: Key declaring that a PRE-MERGE check runs as a recorded run that outlives the
+#: merge call (see merge.detached_pre_check). It is read only by the pre_checks
+#: loader, which opts in through `validate_post_merge_steps`; everywhere else it
+#: is a key this module does not know, and is left alone. Distinct from
+#: `detaches`, which is fire-and-forget and never observed: a recorded run's exit
+#: IS observed, so it combines with `on_failure: fail`.
+STEP_KEY_DETACHED_RECORDED = "detached_recorded"
+
 #: Values of the `outcome=` field in a step's PASS/FAIL line. "unverified"
 #: means only that the process exited; "confirmed" means the step's `verify`
 #: command also passed.
@@ -466,7 +474,7 @@ def _validate_liveness_probe(value, *, step_label: str) -> None:
         )
 
 
-def validate_post_merge_steps(steps: list) -> None:
+def validate_post_merge_steps(steps: list, *, allow_detached_recorded: bool = False) -> None:
     """Validate an entire post_merge_steps list at config-load time, before
     any step runs. Raises PostMergeConfigError on the first malformed entry
     (missing/malformed cmd, shell-operator token, invalid on_failure,
@@ -474,7 +482,12 @@ def validate_post_merge_steps(steps: list) -> None:
     (lr-d6e52b) a malformed `timeout_seconds`/`liveness_probe`, or either
     combined with the wrong `detaches` value for what it requires) — never
     lets a config-shape defect surface only mid-run after earlier steps
-    already executed."""
+    already executed.
+
+    `allow_detached_recorded`: the pre_checks loader sets it so a step's
+    `detached_recorded` key is validated (a bool, never with `detaches`). Left
+    false, the key is one this validator does not know and ignores, exactly as
+    before the key existed."""
     if not isinstance(steps, list):
         raise PostMergeConfigError(
             f"post_merge_steps must be a list, got {type(steps).__name__}."
@@ -540,6 +553,20 @@ def validate_post_merge_steps(steps: list) -> None:
                     f"{STEP_KEY_LIVENESS_PROBE!r} instead."
                 )
             _resolve_argv(step[STEP_KEY_VERIFY], step_label=f"{label}.{STEP_KEY_VERIFY}")
+
+        if allow_detached_recorded and STEP_KEY_DETACHED_RECORDED in step:
+            recorded = step[STEP_KEY_DETACHED_RECORDED]
+            if not isinstance(recorded, bool):
+                raise PostMergeConfigError(
+                    f"{label}: {STEP_KEY_DETACHED_RECORDED!r} must be a bool, got "
+                    f"{type(recorded).__name__}."
+                )
+            if recorded and detaches:
+                raise PostMergeConfigError(
+                    f"{label}: {STEP_KEY_DETACHED_RECORDED!r}: true is incompatible with "
+                    f"{STEP_KEY_DETACHES!r}: true -- a recorded run's exit is read back "
+                    f"from its record, a fire-and-forget step's never is."
+                )
 
 
 def _execution_host() -> str:

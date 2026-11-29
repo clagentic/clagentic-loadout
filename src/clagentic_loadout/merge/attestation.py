@@ -142,6 +142,7 @@ def build_attestation_body(
     unproven_drops: "list[str] | tuple[str, ...]" = (),
     identity_provider: str | None = None,
     self_declared: bool | None = None,
+    detached_pre_checks: "list[str] | tuple[str, ...]" = (),
 ) -> str:
     """Build the merge-completion attestation comment body.
 
@@ -219,6 +220,10 @@ def build_attestation_body(
         nothing outside the process vouched for it. Rendered as `Identity
         provider` and `Self-declared` rows so a declared identity is never
         silent; both rows are omitted when the caller passes None.
+      - `detached_pre_checks`: one line per pre-merge check that ran as a recorded
+        run (merge.detached_pre_check), naming its run id and its key (base commit,
+        head commit, gate file blob, merge-result tree). Rendered as a `Detached
+        pre_checks` row; omitted when empty.
       - `version`: the clagentic-loadout package version. Defaults to
         `clagentic_loadout._version.get_version()` when omitted -- a caller
         overrides only for testing against a pinned version string.
@@ -271,6 +276,13 @@ def build_attestation_body(
     if unproven_drops:
         rows.append(
             ("Unproven drops", "<br>".join(_escape_table_cell(line) for line in unproven_drops))
+        )
+    if detached_pre_checks:
+        rows.append(
+            (
+                "Detached pre_checks",
+                "<br>".join(_escape_table_cell(line) for line in detached_pre_checks),
+            )
         )
     rows.append(("CI status", _escape_table_cell(ci_disposition)))
     if identity_provider is not None:

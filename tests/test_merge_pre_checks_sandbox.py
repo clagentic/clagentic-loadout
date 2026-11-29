@@ -669,7 +669,7 @@ class TestOneIgnoredWarningText:
 
 
 class TestOnlyPreChecksAreWrapped:
-    def test_the_prefix_is_passed_at_exactly_one_call_site(self):
+    def test_the_prefix_is_passed_only_where_pre_checks_run(self):
         sites: list[str] = []
         for path in sorted(_SRC.rglob("*.py")):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -679,7 +679,12 @@ class TestOnlyPreChecksAreWrapped:
                     and getattr(node.func, "id", getattr(node.func, "attr", "")) == "run_post_merge_steps"
                 ):
                     sites.append(f"{path.relative_to(_SRC)}:{node.lineno}")
-        assert len(sites) == 1 and sites[0].startswith("merge/verb.py"), sites
+        # The in-call pre_checks (verb.py) and the supervisor of a recorded pre_check
+        # run (detached_pre_check.py), which runs the same steps; never post_merge_steps.
+        assert sorted(site.partition(":")[0] for site in sites) == [
+            "merge/detached_pre_check.py",
+            "merge/verb.py",
+        ], sites
 
     def test_post_merge_steps_run_without_a_prefix_by_default(self, tmp_path, monkeypatch):
         seen: list[list[str]] = []

@@ -22,7 +22,7 @@ verbs:
   - name: loadout-interface
     exit_codes: {ok: 0, usage: 1, unreadable: 90, interface_invalid: 91}
   - name: loadout-merge
-    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, namespace_denied: 20, authority_denied: 21, stale_head_sha: 23, gate_result_blocked: 24, pr_title_invalid: 25, merge_failed: 26, gate_fact_unavailable: 27, ci_status_failed: 29, commit_subject_invalid: 30, merge_shape_mismatch: 31, merge_readback_failed: 32, caller_invoker_mismatch: 33, task_id_guard_violation: 36, pre_checks_failed: 37, pre_merge_canary_failed: 38}
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, namespace_denied: 20, authority_denied: 21, stale_head_sha: 23, gate_result_blocked: 24, pr_title_invalid: 25, merge_failed: 26, gate_fact_unavailable: 27, ci_status_failed: 29, commit_subject_invalid: 30, merge_shape_mismatch: 31, merge_readback_failed: 32, caller_invoker_mismatch: 33, task_id_guard_violation: 36, pre_checks_failed: 37, pre_merge_canary_failed: 38, pre_check_pending: 39}
   - name: loadout-merge-procedure
     exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, config_invalid: 3, wrong_platform: 4, caller_invoker_mismatch: 7, host_unavailable: 27, refused: 64}
   - name: loadout-poll-wait
@@ -90,6 +90,7 @@ env:
   - CLAGENTIC_LOADOUT_CHECK_REPORTS_DIR
   - CLAGENTIC_LOADOUT_CLAUDE_SETTINGS
   - CLAGENTIC_LOADOUT_CONSUMERS_FILE
+  - CLAGENTIC_LOADOUT_DETACHED_PRE_CHECKS_DIR
   - CLAGENTIC_LOADOUT_GITHUB_APP_SLUG
   - CLAGENTIC_LOADOUT_GIT_HOST_BASE_URL
   - CLAGENTIC_LOADOUT_GIT_HOST_BASE_URL_COMPAT_ALIAS
