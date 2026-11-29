@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -233,8 +234,9 @@ class TestStagesBodyAndStamp:
 _DRAFT_BODY = b'{"body": "from a draft", "review_status": "clean"}'
 
 
-def _write_draft(caller="reviewer", content=_DRAFT_BODY, env=None):
-    path = body_env.resolve_caller_draft_path(caller=caller, env=env)
+def _write_draft(caller="reviewer", content=_DRAFT_BODY, env=None, **binding):
+    binding = binding or {"target_pr": 1}
+    path = body_env.resolve_caller_draft_path(caller=caller, env=env, **binding)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(content)
     return path
@@ -277,7 +279,7 @@ class TestBodyDraft:
         stamp_path.unlink()
 
         monkeypatch.setattr("sys.stdin", _StdinMustNotBeRead())
-        draft = _write_draft()
+        draft = _write_draft(**slot)
         assert stage_body_verb.main([*argv, "--body-draft"]) == stage_body_verb.EXIT_OK
         via_draft = (body_path.read_bytes(), json.loads(stamp_path.read_text(encoding="utf-8")))
 
@@ -316,11 +318,11 @@ class TestBodyDraft:
     )
     def test_unreadable_draft_is_refused_and_stages_nothing(self, make, tmp_path, capsys):
         staging = tmp_path / "clagentic-loadout"
-        draft = staging / "draft.reviewer.json"
+        draft = staging / "draft.reviewer.pr1.json"
         if make == "dir-symlink":
             elsewhere = tmp_path / "elsewhere"
             elsewhere.mkdir()
-            (elsewhere / "draft.reviewer.json").write_bytes(_DRAFT_BODY)
+            (elsewhere / "draft.reviewer.pr1.json").write_bytes(_DRAFT_BODY)
             staging.symlink_to(elsewhere, target_is_directory=True)
         elif make != "absent":
             staging.mkdir()
@@ -372,12 +374,115 @@ class TestBodyDraft:
     def test_show_draft_path_prints_the_path_draft_reads_and_creates_nothing(
         self, tmp_path, capsys
     ):
+        rc = stage_body_verb.main(
+            ["--caller", "reviewer", "--show-draft-path", "--target-pr", "5"]
+        )
+        assert rc == stage_body_verb.EXIT_OK
+        captured = capsys.readouterr()
+        printed = captured.out.strip()
+        assert printed == str(body_env.resolve_caller_draft_path(caller="reviewer", target_pr=5))
+        assert os.path.basename(printed) == "draft.reviewer.pr5.json"
+        assert os.path.isabs(printed)
+        assert captured.err == ""
+        assert not any(tmp_path.iterdir())
+
+    def test_show_draft_path_binding_keys_are_distinct_and_hide_branch_text(self, capsys):
+        printed = []
+        for binding in (
+            ["--target-pr", "1"],
+            ["--target-pr", "2"],
+            ["--create-branch", "feat/a"],
+            ["--create-branch", "feat/b"],
+        ):
+            assert stage_body_verb.main(
+                ["--caller", "reviewer", "--show-draft-path", *binding]
+            ) == stage_body_verb.EXIT_OK
+            printed.append(capsys.readouterr().out.strip())
+        assert len(set(printed)) == 4
+        assert all("feat" not in os.path.basename(p) and "/" not in os.path.basename(p) for p in printed)
+        assert os.path.basename(printed[2]).startswith("draft.reviewer.br")
+
+    @pytest.mark.parametrize(
+        "binding",
+        [
+            ["--target-pr", "0"],
+            ["--target-pr", "1", "--create-branch", "b"],
+            ["--create-branch", ""],
+        ],
+        ids=["non-positive-pr", "both", "empty-branch"],
+    )
+    def test_show_draft_path_with_an_unusable_binding_is_a_usage_error(self, binding, capsys):
+        rc = stage_body_verb.main(["--caller", "reviewer", "--show-draft-path", *binding])
+        assert rc == stage_body_verb.EXIT_USAGE
+        assert capsys.readouterr().out == ""
+
+    def test_two_same_caller_drafts_for_two_prs_each_stage_their_own_text(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        monkeypatch.setattr("sys.stdin", _StdinMustNotBeRead())
+        drafts = {}
+        for pr, text in (("11", "text for eleven"), ("12", "text for twelve")):
+            assert stage_body_verb.main(
+                ["--caller", "reviewer", "--show-draft-path", "--target-pr", pr]
+            ) == stage_body_verb.EXIT_OK
+            path = Path(capsys.readouterr().out.strip())
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(json.dumps({"body": text}).encode("utf-8"))
+            drafts[pr] = path
+
+        assert stage_body_verb.main(
+            ["--caller", "reviewer", "--target-pr", "12", "--body-draft"]
+        ) == stage_body_verb.EXIT_OK
+        assert drafts["11"].exists() and not drafts["12"].exists()
+        assert stage_body_verb.main(
+            ["--caller", "reviewer", "--target-pr", "11", "--body-draft"]
+        ) == stage_body_verb.EXIT_OK
+        assert not drafts["11"].exists()
+
+        for pr, text in ((11, "text for eleven"), (12, "text for twelve")):
+            staged = body_env.resolve_caller_body_path(caller="reviewer", target_pr=pr)
+            assert json.loads(staged.read_bytes())["body"] == text
+
+    def test_show_draft_path_without_a_binding_prints_the_caller_only_path_with_a_note(
+        self, capsys
+    ):
         rc = stage_body_verb.main(["--caller", "reviewer", "--show-draft-path"])
         assert rc == stage_body_verb.EXIT_OK
-        printed = capsys.readouterr().out.strip()
-        assert printed == str(body_env.resolve_caller_draft_path(caller="reviewer"))
-        assert os.path.isabs(printed)
-        assert not any(tmp_path.iterdir())
+        captured = capsys.readouterr()
+        assert captured.out.strip() == str(body_env.resolve_caller_draft_path(caller="reviewer"))
+        assert os.path.basename(captured.out.strip()) == "draft.reviewer.json"
+        assert captured.err.count("binding-keyed") == 1
+        assert captured.err.count("note:") == 1
+
+    def test_body_draft_falls_back_to_the_caller_only_draft_with_one_note(
+        self, monkeypatch, capsys
+    ):
+        monkeypatch.setattr("sys.stdin", _StdinMustNotBeRead())
+        legacy = body_env.resolve_caller_draft_path(caller="reviewer")
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_bytes(_DRAFT_BODY)
+        rc = stage_body_verb.main(["--caller", "reviewer", "--target-pr", "3", "--body-draft"])
+        assert rc == stage_body_verb.EXIT_OK
+        err = capsys.readouterr().err
+        assert err.count("binding-keyed") == 1 and err.count("note:") == 1
+        assert not legacy.exists()
+        staged = body_env.resolve_caller_body_path(caller="reviewer", target_pr=3)
+        assert staged.read_bytes() == _DRAFT_BODY
+
+    def test_binding_keyed_draft_wins_and_the_caller_only_one_stays(
+        self, monkeypatch, capsys
+    ):
+        monkeypatch.setattr("sys.stdin", _StdinMustNotBeRead())
+        legacy = body_env.resolve_caller_draft_path(caller="reviewer")
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_bytes(b'{"body": "caller-only"}')
+        keyed = _write_draft(content=b'{"body": "keyed"}', target_pr=3)
+        rc = stage_body_verb.main(["--caller", "reviewer", "--target-pr", "3", "--body-draft"])
+        assert rc == stage_body_verb.EXIT_OK
+        assert "note:" not in capsys.readouterr().err
+        assert not keyed.exists() and legacy.exists()
+        staged = body_env.resolve_caller_body_path(caller="reviewer", target_pr=3)
+        assert json.loads(staged.read_bytes())["body"] == "keyed"
 
 
 class TestEndToEndWithReadSide:

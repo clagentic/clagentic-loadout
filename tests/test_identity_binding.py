@@ -749,7 +749,7 @@ def _staging_identity(monkeypatch, tmp_path, template, **claims) -> Path:
 def _draft_path(capsys) -> Path:
     from clagentic_loadout.transport import stage_body_verb
 
-    assert stage_body_verb.main(["--caller", "builder", "--show-draft-path"]) == 0
+    assert stage_body_verb.main(["--caller", "builder", "--show-draft-path", "--target-pr", "7"]) == 0
     return Path(capsys.readouterr().out.strip())
 
 
@@ -773,7 +773,7 @@ def test_staging_root_template_roots_the_draft_and_the_stage(
 ) -> None:
     scratch = _staging_identity(monkeypatch, tmp_path, template, **claims)
     path = _draft_path(capsys)
-    assert path == scratch / rel / "clagentic-loadout" / "draft.builder.json"
+    assert path == scratch / rel / "clagentic-loadout" / "draft.builder.pr7.json"
     assert _stage_draft(path) == 0
     from clagentic_loadout.transport import body_env
 
@@ -787,7 +787,7 @@ def test_staging_root_template_roots_the_draft_and_the_stage(
 def test_staging_root_unset_keeps_the_delivery_tmp_path(monkeypatch, tmp_path, capsys) -> None:
     _staging_identity(monkeypatch, tmp_path, None)
     path = _draft_path(capsys)
-    assert str(path) == str(tmp_path / "delivery" / "tmp" / "clagentic-loadout" / "draft.builder.json")
+    assert str(path) == str(tmp_path / "delivery" / "tmp" / "clagentic-loadout" / "draft.builder.pr7.json")
     # Unset keeps today's behavior: the delivery tmp dir is the writer's to create.
     path.parent.mkdir(parents=True)
     assert _stage_draft(path) == 0
