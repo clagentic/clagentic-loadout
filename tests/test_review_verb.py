@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 
 import pytest
 
@@ -1431,6 +1432,102 @@ class TestBodyEnvStaleReadRegression:
         assert code_second == verb.EXIT_BODY_ENV_UNREADABLE
 
 
+def _recording_github_host(posted: dict[int, str]):
+    """A fake GitHub host that records each posted comment body by PR number
+    and serves it back on the verification readback."""
+
+    def opener(req, timeout=15):
+        url = req.full_url
+        match = re.search(r"/issues/(\d+)/comments", url)
+        if req.get_method() == "POST" and match:
+            pr = int(match.group(1))
+            posted[pr] = json.loads(req.data)["body"]
+            return _json_resp(200, {"id": pr, "html_url": "http://post"})
+        if url.endswith("/user"):
+            return _json_resp(200, {"login": "some-role"})
+        if match:
+            pr = int(match.group(1))
+            return _json_resp(
+                200,
+                paged(url, [{
+                    "id": pr,
+                    "user": {"login": "some-role"},
+                    "body": posted.get(pr, ""),
+                    "created_at": "2099-01-01T00:00:10Z",
+                    "html_url": "http://readback",
+                }]),
+            )
+        raise AssertionError(f"unexpected: {req.get_method()} {url}")
+
+    return opener
+
+
+def _stage_through_verb(monkeypatch, pr: int, text: str) -> None:
+    """Stage through the loadout-stage-body entry point, as a harness does."""
+    from clagentic_loadout.transport import stage_body_verb
+
+    payload = json.dumps({"body": text}).encode("utf-8")
+    monkeypatch.setattr("sys.stdin.buffer.read", lambda: payload)
+    assert stage_body_verb.main(["--caller", "some-role", "--target-pr", str(pr)]) == 0
+
+
+def _post(pr: int, opener, *, provider=None) -> int:
+    return verb.main(
+        ["--caller", "some-role", "--platform", "github", "--body-env",
+         "some-owner/some-repo", str(pr)],
+        token_provider=provider or _RecordingTokenProvider(),
+        opener=opener,
+    )
+
+
+class TestOneCallerSeveralPrsStagedAtOnce:
+    """One caller staging for two PRs before either post: each post reads the
+    body staged for its own PR, through review-post's own main()."""
+
+    @pytest.mark.parametrize("order", [(1, 2), (2, 1)], ids=["a-then-b", "b-then-a"])
+    def test_both_stage_then_both_post_each_with_its_own_body(
+        self, monkeypatch, tmp_path, order
+    ):
+        monkeypatch.setenv("TMPDIR", str(tmp_path))
+        _stage_through_verb(monkeypatch, 1, "body for PR one")
+        _stage_through_verb(monkeypatch, 2, "body for PR two")
+
+        posted: dict[int, str] = {}
+        for pr in order:
+            assert _post(pr, _recording_github_host(posted)) == verb.EXIT_OK
+
+        assert posted == {1: "body for PR one", 2: "body for PR two"}
+
+    def test_interleaved_stage_stage_post_post_reported_collision(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("TMPDIR", str(tmp_path))
+        posted: dict[int, str] = {}
+        host = _recording_github_host(posted)
+
+        _stage_through_verb(monkeypatch, 10, "run A body")
+        _stage_through_verb(monkeypatch, 20, "run B body")
+        assert _post(10, host) == verb.EXIT_OK
+        assert _post(20, host) == verb.EXIT_OK
+
+        assert posted == {10: "run A body", 20: "run B body"}
+
+    def test_post_for_a_pr_with_nothing_staged_names_the_staged_binding_and_keeps_it(
+        self, monkeypatch, tmp_path, capsys
+    ):
+        monkeypatch.setenv("TMPDIR", str(tmp_path))
+        _stage_through_verb(monkeypatch, 1, "only for PR one")
+
+        def refusing_opener(req, timeout=15):
+            raise AssertionError("nothing may be posted for a PR with no staged body")
+
+        # Same exit code as the stale-read refusal in the test above.
+        assert _post(2, refusing_opener) == verb.EXIT_BODY_ENV_UNREADABLE
+        assert "PR 1" in capsys.readouterr().err
+
+        posted: dict[int, str] = {}
+        assert _post(1, _recording_github_host(posted)) == verb.EXIT_OK
+        assert posted == {1: "only for PR one"}
+
+
 # ---------------------------------------------------------------------------
 # --delete-own-comment (lr-f43c4b): platform-aware self-delete CLI routing.
 # Root cause: review.github_backend.delete_own_comment (and, on the Forgejo
@@ -1749,8 +1846,12 @@ class TestVerdictRouteIntentMismatchFailsClosed:
             json.dumps({"body": "Looks clean.", "review_status": "clean"}).encode("utf-8"),
             caller="reviewer",
         )
-        body_path = resolve_caller_body_path(caller="reviewer", env={"TMPDIR": str(tmp_path)})
-        stamp_path = _resolve_caller_stamp_path(caller="reviewer", env={"TMPDIR": str(tmp_path)})
+        body_path = resolve_caller_body_path(
+            caller="reviewer", target_pr=42, env={"TMPDIR": str(tmp_path)}
+        )
+        stamp_path = _resolve_caller_stamp_path(
+            caller="reviewer", target_pr=42, env={"TMPDIR": str(tmp_path)}
+        )
         assert body_path.exists() and stamp_path.exists()
 
         # Token mint runs BEFORE the --body-env read by deliberate,
@@ -1991,8 +2092,12 @@ class TestVerdictRequiredRoleRefusesFenceless:
         _stage_body_env(
             tmp_path, b'{"body": "Looks fine to me."}', caller="reviewer", head_sha=_HEAD_SHA
         )
-        body_path = resolve_caller_body_path(caller="reviewer", env={"TMPDIR": str(tmp_path)})
-        stamp_path = _resolve_caller_stamp_path(caller="reviewer", env={"TMPDIR": str(tmp_path)})
+        body_path = resolve_caller_body_path(
+            caller="reviewer", target_pr=42, env={"TMPDIR": str(tmp_path)}
+        )
+        stamp_path = _resolve_caller_stamp_path(
+            caller="reviewer", target_pr=42, env={"TMPDIR": str(tmp_path)}
+        )
         assert body_path.exists() and stamp_path.exists()
 
         code = verb.main(

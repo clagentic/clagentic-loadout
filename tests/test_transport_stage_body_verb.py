@@ -126,8 +126,9 @@ class TestCreateBranch:
         )
         assert rc == stage_body_verb.EXIT_OK
 
-        body_path = body_env.resolve_caller_body_path(caller="builder")
-        stamp_path = body_env._resolve_caller_stamp_path(caller="builder")
+        slot = {"create_branch": "feat/lr-e1e2fb-example"}
+        body_path = body_env.resolve_caller_body_path(caller="builder", **slot)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="builder", **slot)
         assert body_path.read_bytes() == b'{"body": "plain text PR body"}'
 
         stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
@@ -178,8 +179,8 @@ class TestStagesBodyAndStamp:
         rc = stage_body_verb.main(["--caller", "reviewer", "--target-pr", "42"])
         assert rc == stage_body_verb.EXIT_OK
 
-        body_path = body_env.resolve_caller_body_path(caller="reviewer")
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer")
+        body_path = body_env.resolve_caller_body_path(caller="reviewer", target_pr=42)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=42)
         assert body_path.exists()
         assert stamp_path.exists()
         assert body_path.read_bytes() == b'{"body": "LGTM, no issues."}'
@@ -196,7 +197,7 @@ class TestStagesBodyAndStamp:
         )
         assert rc == stage_body_verb.EXIT_OK
 
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer")
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=7)
         stamp = json.loads(stamp_path.read_text(encoding="utf-8"))
         assert stamp["head_sha"] == "deadbeef"
 
@@ -207,10 +208,26 @@ class TestStagesBodyAndStamp:
         monkeypatch.setattr("sys.stdin.buffer.read", lambda: b'{"body": "charlie body"}')
         assert stage_body_verb.main(["--caller", "agent-charlie", "--target-pr", "1"]) == 0
 
-        bravo_body = body_env.resolve_caller_body_path(caller="agent-bravo").read_bytes()
-        charlie_body = body_env.resolve_caller_body_path(caller="agent-charlie").read_bytes()
+        bravo_body = body_env.resolve_caller_body_path(caller="agent-bravo", target_pr=1).read_bytes()
+        charlie_body = body_env.resolve_caller_body_path(
+            caller="agent-charlie", target_pr=1
+        ).read_bytes()
         assert bravo_body == b'{"body": "bravo body"}'
         assert charlie_body == b'{"body": "charlie body"}'
+
+    def test_one_caller_staging_two_prs_keeps_both_pairs(self, monkeypatch):
+        for pr, text in (("1", b"for one"), ("2", b"for two")):
+            monkeypatch.setattr(
+                "sys.stdin.buffer.read", lambda text=text: b'{"body": "' + text + b'"}'
+            )
+            assert stage_body_verb.main(["--caller", "reviewer", "--target-pr", pr]) == 0
+
+        assert body_env.resolve_caller_body_path(caller="reviewer", target_pr=1).read_bytes() == (
+            b'{"body": "for one"}'
+        )
+        assert body_env.resolve_caller_body_path(caller="reviewer", target_pr=2).read_bytes() == (
+            b'{"body": "for two"}'
+        )
 
 
 _DRAFT_BODY = b'{"body": "from a draft", "review_status": "clean"}'
@@ -236,23 +253,25 @@ class TestBodyDraft:
     """--body-draft / --show-draft-path: the computed-draft content source."""
 
     @pytest.mark.parametrize(
-        "binding,head_sha",
+        "binding,slot,head_sha",
         [
-            (["--target-pr", "42"], None),
-            (["--target-pr", "42"], "abc123"),
-            (["--create-branch", "feat/x"], None),
+            (["--target-pr", "42"], {"target_pr": 42}, None),
+            (["--target-pr", "42"], {"target_pr": 42}, "abc123"),
+            (["--create-branch", "feat/x"], {"create_branch": "feat/x"}, None),
         ],
         ids=["target-pr", "target-pr-head-sha", "create-branch"],
     )
-    def test_stages_like_stdin_and_removes_draft(self, binding, head_sha, monkeypatch, tmp_path):
+    def test_stages_like_stdin_and_removes_draft(
+        self, binding, slot, head_sha, monkeypatch, tmp_path
+    ):
         argv = ["--caller", "reviewer", *binding]
         if head_sha:
             argv += ["--head-sha", head_sha]
 
         monkeypatch.setattr("sys.stdin.buffer.read", lambda: _DRAFT_BODY)
         assert stage_body_verb.main(argv) == stage_body_verb.EXIT_OK
-        body_path = body_env.resolve_caller_body_path(caller="reviewer")
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer")
+        body_path = body_env.resolve_caller_body_path(caller="reviewer", **slot)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", **slot)
         via_stdin = (body_path.read_bytes(), json.loads(stamp_path.read_text(encoding="utf-8")))
         body_path.unlink()
         stamp_path.unlink()
@@ -286,7 +305,8 @@ class TestBodyDraft:
             ["--caller", "reviewer", "--target-pr", "1", "--body-draft"]
         )
         assert rc == stage_body_verb.EXIT_OK
-        assert body_env.resolve_caller_body_path(caller="reviewer", env=env).read_bytes() == _DRAFT_BODY
+        staged = body_env.resolve_caller_body_path(caller="reviewer", target_pr=1, env=env)
+        assert staged.read_bytes() == _DRAFT_BODY
         assert not draft.exists()
         assert not (tmp_path / "clagentic-loadout").exists()
 
@@ -396,7 +416,7 @@ class TestEndToEndWithReadSide:
         # verb is not involved at all here -- the point is that the READ
         # side's guarantee (lr-becdef) is unweakened: a body staged without
         # its stamp is refused exactly like a missing body.
-        body_path = body_env.resolve_caller_body_path(caller=caller)
+        body_path = body_env.resolve_caller_body_path(caller=caller, target_pr=1)
         body_path.parent.mkdir(parents=True, exist_ok=True)
         body_path.write_bytes(b'{"body": "raw printf, no stamp"}')
 
@@ -446,8 +466,8 @@ class TestDurableWriteAndVerifyAfterWrite:
         # Both the body and stamp writes went through a temp file distinct
         # from their final destination path (never a direct in-place write).
         assert len(seen_tmp_names) == 2
-        body_path = body_env.resolve_caller_body_path(caller="reviewer")
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer")
+        body_path = body_env.resolve_caller_body_path(caller="reviewer", target_pr=1)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=1)
         for tmp_name in seen_tmp_names:
             assert tmp_name not in (str(body_path), str(stamp_path))
 
@@ -551,8 +571,8 @@ class TestDurableWriteAndVerifyAfterWrite:
         monkeypatch.setenv("TMPDIR", str(tmp_path))
         body_env.stage_caller_body(caller="reviewer", body_bytes=b"", target_pr=1)
 
-        body_path = body_env.resolve_caller_body_path(caller="reviewer")
-        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer")
+        body_path = body_env.resolve_caller_body_path(caller="reviewer", target_pr=1)
+        stamp_path = body_env._resolve_caller_stamp_path(caller="reviewer", target_pr=1)
         assert body_path.exists()
         assert body_path.read_bytes() == b""
         assert stamp_path.exists()
@@ -580,7 +600,9 @@ class TestDurableWriteAndVerifyAfterWrite:
                 caller=caller, body_bytes=body_bytes, target_pr=target_pr,
                 create_branch=create_branch, head_sha=head_sha, env=env,
             )
-            stamp_path = body_env_module._resolve_caller_stamp_path(caller=caller, env=env)
+            stamp_path = body_env_module._resolve_caller_stamp_path(
+                caller=caller, target_pr=target_pr, env=env
+            )
             stamp_path.unlink()
 
         monkeypatch.setattr(stage_body_verb, "stage_caller_body", _stage_then_delete_stamp)
@@ -609,7 +631,9 @@ class TestDurableWriteAndVerifyAfterWrite:
                 caller=caller, body_bytes=body_bytes, target_pr=target_pr,
                 create_branch=create_branch, head_sha=head_sha, env=env,
             )
-            body_path = body_env_module.resolve_caller_body_path(caller=caller, env=env)
+            body_path = body_env_module.resolve_caller_body_path(
+                caller=caller, target_pr=target_pr, env=env
+            )
             body_path.unlink()
 
         monkeypatch.setattr(stage_body_verb, "stage_caller_body", _stage_then_delete_body)
@@ -651,8 +675,8 @@ class TestDurableWriteAndVerifyAfterWrite:
         rc = stage_body_verb.main(["--caller", "reviewer", "--target-pr", "1"])
         assert rc == stage_body_verb.EXIT_OK
 
-        body_path = body_env_module.resolve_caller_body_path(caller="reviewer")
-        stamp_path = body_env_module._resolve_caller_stamp_path(caller="reviewer")
+        body_path = body_env_module.resolve_caller_body_path(caller="reviewer", target_pr=1)
+        stamp_path = body_env_module._resolve_caller_stamp_path(caller="reviewer", target_pr=1)
         assert body_path.exists()
         assert body_path.read_bytes() == b""
         assert stamp_path.exists()

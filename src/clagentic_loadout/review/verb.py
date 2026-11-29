@@ -484,7 +484,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "harness stages the body at the CALLER-NAMESPACED fixed path "
             "first (loadout-stage-body; e.g. an agent's own Write tool "
             "writes the equivalent content to "
-            "$TMPDIR/clagentic-loadout/body.<caller>.json), then invokes "
+            "$TMPDIR/clagentic-loadout/body.<caller>.pr<N>.json), then invokes "
             "with a CONSTANT argv -- no per-invocation body substring, no "
             "pipe, no shell-quoting of the body content at all, and no "
             "ceiling on backticks/fenced code/embedded JSON/quotes:\n"
@@ -540,12 +540,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "neither --body-stdin nor --body-env is passed -- see --body-stdin "
         "below): BODY-OFF-ARGV-AND-PIPE, reading the review "
         "body from a FIXED, statically-analyzable, CALLER-NAMESPACED path "
-        "($TMPDIR/clagentic-loadout/body.<caller>.json, transport.body_env."
-        "resolve_caller_body_path) that the caller's own harness "
+        "($TMPDIR/clagentic-loadout/body.<caller>.pr<N>.json, transport."
+        "body_env.resolve_caller_body_path) that the caller's own harness "
         "stages BEFORE invoking this verb, via loadout-stage-body -- see "
         "docs/integration.md. Takes NO value, so the invoking command line "
         "is a CONSTANT string with no per-invocation body substring. "
-        "Namespaced by --caller so two concurrent same-TMPDIR callers can "
+        "Namespaced by --caller and by the PR number so two concurrent "
+        "same-TMPDIR callers, or one caller posting to several PRs, can "
         "never collide on one staged file. Content is validated "
         "identically to the stdin path -- a multi-line body with "
         "backticks, fenced code blocks, embedded JSON, and quotes posts "
@@ -1072,7 +1073,9 @@ def _run(
     # shape transport.git_host_api uses for every other BodyEnvError this
     # verb (and that one) raises.
     try:
-        _staged_body_path = resolve_caller_body_path(caller=caller, **path_kwargs)
+        _staged_body_path = resolve_caller_body_path(
+            caller=caller, target_pr=pr_number, **path_kwargs
+        )
     except BodyEnvError as exc:
         _fail(str(exc), code=EXIT_BODY_ENV_UNREADABLE)
     if args.body_env and _staged_body_path.exists() and _staged_body_path.stat().st_size > 0:
