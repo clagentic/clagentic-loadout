@@ -331,66 +331,38 @@ def create_merge_result_clone(
     base_sha: str,
     head_sha: str,
     *,
-    parent: str | Path | None,
+    destination: str | Path,
     base_branch: str = "",
     env: Mapping[str, str] | None = None,
     fetch_auth: MergeFetchAuth | None = None,
 ) -> Path:
-    """Build the clone `merge_result_clone` yields and return its path, leaving
-    its removal to the caller (`remove_merge_result_clone`). For a clone whose
-    lifetime is a run that outlives the call, so no `with` block can own it. The
-    private scratch directory is made in *parent* (None keeps the temp-directory
-    default). The arguments and failures are `merge_result_clone`'s; nothing is
-    left behind when one is raised."""
+    """Build the clone `merge_result_clone` yields at *destination*, a path that
+    does not exist yet inside a directory that does, and return it. Removal is
+    the caller's: this function deletes nothing, so a failure may leave a partial
+    *destination* for the caller, which owns that path, to remove. For a clone
+    whose lifetime is a run that outlives the call, so no `with` block can own it
+    (`run_clone_path` and `remove_run_clone`). The arguments and failures are
+    `merge_result_clone`'s."""
     git_tree = Path(git_tree)
     _ensure_commits(git_tree, base_sha, head_sha, base_branch, fetch_auth)
-    scratch = Path(tempfile.mkdtemp(prefix=_SCRATCH_PREFIX, dir=parent))
-    try:
-        clone = scratch / _TREE_NAME
-        _materialise(clone, git_tree, base_sha, head_sha, base_branch, env)
-    except BaseException:
-        _remove(scratch)
-        raise
+    clone = Path(destination)
+    _materialise(clone, git_tree, base_sha, head_sha, base_branch, env)
     return clone
 
 
-_SCRATCH_PREFIX = "loadout-precheck-"
+RUN_CLONE_DIRNAME = "clone"
 
 
-def _is_factory_clone(clone: Path, root: str | Path | None) -> bool:
-    """True when *clone* has the layout `create_merge_result_clone` gives it, in
-    the *root* it was asked to build under (None: the temp-directory default)."""
-    scratch = clone.parent
-    expected = Path(tempfile.gettempdir() if root is None else root)
-    try:
-        return (
-            clone.name == _TREE_NAME
-            and scratch.name.startswith(_SCRATCH_PREFIX)
-            and not scratch.is_symlink()
-            and scratch.parent.resolve() == expected.resolve()
-        )
-    except OSError:
-        return False
+def run_clone_path(run_dir: str | Path) -> Path:
+    """The one place a run's clone lives: a fixed child of its run directory."""
+    return Path(run_dir) / RUN_CLONE_DIRNAME
 
 
-def remove_merge_result_clone(clone: str | Path, *, root: str | Path | None = None) -> bool:
-    """Remove a clone made by `create_merge_result_clone` together with its
-    scratch directory, whatever mode a check left inside it.
-
-    *root* is the `parent` the clone was created in (None: the temp-directory
-    default). A path that is not a clone the factory made there is never deleted:
-    it is reported on stderr and False is returned, because the caller may have
-    read it from a file an earlier run could have edited. True when removed."""
-    path = Path(clone)
-    if not _is_factory_clone(path, root):
-        print(
-            f"merge: {str(path)!r} is not a merge-result clone this tool created under "
-            f"{str(root) if root is not None else 'the temp directory'!r}; it was not removed",
-            file=sys.stderr,
-        )
-        return False
-    _remove(path.parent)
-    return True
+def remove_run_clone(run_dir: str | Path) -> None:
+    """Remove `run_clone_path(run_dir)`, whatever mode a check left inside it, and
+    nothing else. It takes the run directory the caller holds, never a path to
+    delete, so no path read from a file can steer it."""
+    _remove(run_clone_path(run_dir))
 
 
 def merge_result_tree(
@@ -483,26 +455,24 @@ def merge_result_clone(
         MergeFetchDeniedError: the tracking remote's destination was refused
             before any network call.
     """
-    clone = create_merge_result_clone(
-        git_tree,
-        base_sha,
-        head_sha,
-        parent=temp_parent,
-        base_branch=base_branch,
-        env=env,
-        fetch_auth=fetch_auth,
-    )
+    git_tree = Path(git_tree)
+    _ensure_commits(git_tree, base_sha, head_sha, base_branch, fetch_auth)
+    scratch = Path(tempfile.mkdtemp(prefix="loadout-precheck-", dir=temp_parent))
     try:
+        clone = scratch / _TREE_NAME
+        _materialise(clone, git_tree, base_sha, head_sha, base_branch, env)
         yield clone
     finally:
-        remove_merge_result_clone(clone, root=temp_parent)
+        _remove(scratch)
 
 
 __all__ = [
+    "RUN_CLONE_DIRNAME",
     "MergeResultCloneError",
     "MergeResultConflictError",
     "create_merge_result_clone",
     "merge_result_clone",
     "merge_result_tree",
-    "remove_merge_result_clone",
+    "remove_run_clone",
+    "run_clone_path",
 ]

@@ -21,7 +21,8 @@ from clagentic_loadout.merge.merge_result_clone import (
     MergeResultConflictError,
     create_merge_result_clone,
     merge_result_clone,
-    remove_merge_result_clone,
+    remove_run_clone,
+    run_clone_path,
 )
 from tests._gate_repo import GateRepo, commit_files, git, init_gate_repo
 from tests._support.gate_merge import run_gate_merge as _merge
@@ -354,23 +355,25 @@ class TestTheCloneHelper:
                 pytest.fail("no tree may be yielded for a conflicting head")
         assert list(scratch_tmp.iterdir()) == []
 
-    def test_only_a_clone_the_factory_made_in_its_root_is_removed(
-        self, tmp_path, scratch_tmp, capsys
+    def test_a_run_clone_is_the_fixed_clone_child_and_cleanup_removes_only_that(
+        self, tmp_path, scratch_tmp
     ):
         repo = _repo(tmp_path, [])
-        made = create_merge_result_clone(repo.path, repo.base_sha, repo.head_sha, parent=tmp_path)
-        elsewhere = tmp_path / "somewhere-else" / "tree"
-        elsewhere.mkdir(parents=True)
-        wrong_layout = tmp_path / "loadout-precheck-x" / "not-tree"
-        wrong_layout.mkdir(parents=True)
-        for stranger in (elsewhere, wrong_layout, tmp_path):
-            assert remove_merge_result_clone(stranger, root=tmp_path) is False
-            assert stranger.exists()
-        assert remove_merge_result_clone(made) is False, "outside the default root"
-        assert made.exists()
-        assert "was not removed" in capsys.readouterr().err
-        assert remove_merge_result_clone(made, root=tmp_path) is True
-        assert not made.parent.exists()
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        (run_dir / "provenance.json").write_text("{}", encoding="utf-8")
+        sibling = tmp_path / "sibling"
+        sibling.mkdir()
+        made = create_merge_result_clone(
+            repo.path, repo.base_sha, repo.head_sha, destination=run_clone_path(run_dir)
+        )
+        assert made == run_dir / "clone"
+        assert git(made, "rev-parse", "HEAD") == repo.head_sha
+        remove_run_clone(run_dir)
+        assert not made.exists()
+        assert (run_dir / "provenance.json").exists()
+        assert sibling.exists() and tmp_path.exists()
+        remove_run_clone(run_dir)  # nothing left: removing again is not an error
 
     def test_the_clone_borrows_objects_and_never_hardlinks_them(self, tmp_path, scratch_tmp):
         repo = _repo(tmp_path, [])

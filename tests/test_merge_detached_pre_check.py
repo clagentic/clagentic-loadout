@@ -89,11 +89,12 @@ class TestAC1AFirstMergeStartsOneRunAndExitsPending:
         assert provenance["run_id"] in err
         for value in (repo.base_sha, repo.head_sha, provenance["key"]["gate_blob"], provenance["key"]["tree_sha"]):
             assert value in err
-        # The clone lives under the record, owned by the run, while the run lasts.
-        assert Path(provenance["clone"]).is_dir()
-        assert directory in Path(provenance["clone"]).parents
+        # The clone is the fixed child of the run directory while the run lasts, and
+        # no clone path is recorded anywhere for a cleanup to read back.
+        assert (directory / "clone").is_dir()
+        assert "clone" not in provenance
         _wait_for_result(directory)
-        assert not Path(provenance["clone"]).exists()
+        assert not (directory / "clone").exists()
         assert marker.read_text(encoding="utf-8") == "x"
 
 
@@ -182,7 +183,7 @@ class TestAC4AFailedRecordRefusesOnceAndIsRetired:
         assert first_run in err and str(directory) in err and how in err
         assert _key_dirs() == []
         assert len(_retired_dirs()) == 1
-        assert not Path(_provenance(_retired_dirs()[0])["clone"]).exists()
+        assert not (_retired_dirs()[0] / "clone").exists()
         assert _merge(repo) == _PENDING
         (fresh,) = _key_dirs()
         assert _provenance(fresh)["run_id"] != first_run

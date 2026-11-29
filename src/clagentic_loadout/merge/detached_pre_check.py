@@ -26,7 +26,7 @@ the user-level ``merge.detached_pre_checks_dir`` setting, then
     <root>/<pull request>/<key digest>/process.json      the supervisor's identity
     <root>/<pull request>/<key digest>/result.json       written last, by the supervisor
     <root>/<pull request>/<key digest>/output.log        the steps' combined output
-    <root>/<pull request>/<key digest>/loadout-precheck-*/tree   the clone, while the run lasts
+    <root>/<pull request>/<key digest>/clone        the clone, while the run lasts
     <root>/<pull request>/retired-<run id>/                   a record a refusal retired
 
 One directory per key makes the start a claim: the starter prepares a staging
@@ -64,7 +64,8 @@ from clagentic_loadout.artifact_store import StoreError as ArtifactStoreError
 from clagentic_loadout.merge.fetch_transport import MergeFetchAuth
 from clagentic_loadout.merge.merge_result_clone import (
     create_merge_result_clone,
-    remove_merge_result_clone,
+    remove_run_clone,
+    run_clone_path,
 )
 from clagentic_loadout.merge.post_merge import (
     STEP_KEY_DETACHED_RECORDED,
@@ -337,10 +338,7 @@ def _stale_records(pull_request_dir: Path, live: PreCheckKey) -> list[RunRecord]
 def _retire(record: RunRecord) -> Path:
     """Move a finished record out of the key's slot so the next call starts afresh,
     removing a clone an interrupted run left. Returns where the record now is."""
-    provenance = _read_json(record.path / PROVENANCE_FILE) or {}
-    clone = provenance.get("clone")
-    if isinstance(clone, str) and Path(clone).exists():
-        remove_merge_result_clone(clone, root=record.path)
+    remove_run_clone(record.path)
     target = record.path.parent / f"{_RETIRED_PREFIX}{record.run_id}"
     try:
         os.rename(record.path, target)
@@ -397,23 +395,21 @@ def _start(spec: RunSpec, pull_request_dir: Path, live_dir: Path) -> tuple[RunRe
             ) from exc
         return winner, False
     try:
-        clone = create_merge_result_clone(
+        create_merge_result_clone(
             spec.git_tree,
             spec.key.base_sha,
             spec.key.head_sha,
-            parent=live_dir,
+            destination=run_clone_path(live_dir),
             base_branch=spec.base_branch,
             env=spec.env,
             fetch_auth=spec.fetch_auth,
         )
     except BaseException:
+        remove_run_clone(live_dir)
         shutil.rmtree(live_dir, ignore_errors=True)
         raise
     try:
-        write_json_atomic(live_dir / PROVENANCE_FILE, {**provenance, "clone": str(clone)})
         job = {
-            "run_dir": str(live_dir),
-            "clone": str(clone),
             "steps": [dict(step) for step in spec.steps],
             "env": dict(spec.env),
             "sandbox": list(spec.sandbox),
@@ -435,7 +431,7 @@ def _start(spec: RunSpec, pull_request_dir: Path, live_dir: Path) -> tuple[RunRe
             )
         write_json_atomic(live_dir / PROCESS_FILE, liveness.capture_identity(process.pid))
     except OSError as exc:
-        remove_merge_result_clone(clone, root=live_dir)
+        remove_run_clone(live_dir)
         shutil.rmtree(live_dir, ignore_errors=True)
         raise DetachedPreCheckError(
             f"cannot start the recorded pre_check run {run_id} in {str(live_dir)!r}: {exc}"
@@ -527,12 +523,13 @@ def main(argv: list[str] | None = None) -> int:
     job_path = Path(args[0])
     try:
         job = json.loads(job_path.read_text(encoding="utf-8"))
-        run_dir = Path(job["run_dir"])
-        clone = Path(job["clone"])
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError) as exc:
         print(f"detached_pre_check: cannot read the job {str(job_path)!r}: {exc}", file=sys.stderr)
         return 2
-    # The job carries the scrubbed environment; it is not kept once read.
+    # The job file sits in the run directory, so the directory is derived from where
+    # the file is, and the clone from the directory: nothing read from the job names
+    # what is deleted. The job carries the scrubbed environment; it is not kept once read.
+    run_dir = job_path.resolve().parent
     job_path.unlink(missing_ok=True)
     started_at = utc_timestamp()
     write_json_atomic(run_dir / PROCESS_FILE, liveness.capture_identity(os.getpid()))
@@ -545,7 +542,7 @@ def main(argv: list[str] | None = None) -> int:
             with raise_on_termination():
                 run_post_merge_steps(
                     job["steps"],
-                    clone,
+                    run_clone_path(run_dir),
                     base_env=job["env"],
                     argv_prefix=tuple(job["sandbox"]),
                     temp_parent=job["temp_parent"],
@@ -562,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
             raise
     finally:
         # The clone goes before the result is written, so a result means it is gone.
-        remove_merge_result_clone(clone, root=run_dir)
+        remove_run_clone(run_dir)
         write_json_atomic(
             run_dir / RESULT_FILE,
             {
