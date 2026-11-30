@@ -29,7 +29,10 @@ from clagentic_loadout.verdict_record.review_record import (
     review_records_root,
     write_review_record,
 )
+from clagentic_loadout.rules.groups import GROUPS_FILE_ENV_VAR
+from tests._gate_repo import git
 from tests._review_evaluate_support import commit_files, make_repo
+from tests._support.roles_groups import GROUPS_TEXT, profile_repo, write_groups
 
 ROLE = "planner-role"
 OTHER_ROLE = "second-role"
@@ -514,6 +517,92 @@ class TestSeal:
         assert doc["class_rules"] == absent["class_rules"] and doc["class_rules"]["source"] is None
         assert doc["test_plan"] == absent["test_plan"]
         assert doc["profile_completeness"] == absent["profile_completeness"]
+
+    @staticmethod
+    def _group_case(tmp_path, capsys, monkeypatch, groups_name="groups.yaml"):
+        """A profile-less directory, a repo whose class selects groups, and a draft
+        made in the directory against the groups file; the draft is returned with the
+        repo, its head, the groups file and the draft `new` makes in the repo itself."""
+        monkeypatch.delenv(GROUPS_FILE_ENV_VAR, raising=False)
+        groups = write_groups(tmp_path, GROUPS_TEXT, name=groups_name)
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        subprocess.run(["git", "-C", str(bare), "init", "-q"], check=True)
+        target = profile_repo(tmp_path)
+        made = ["--repo", "some-repo", "--groups-file", str(groups)]
+        _, out, err = _run(["new", "--role", ROLE, "--repo-path", str(bare), *made], capsys)
+        draft = _fill(json.loads(out))
+        _, out, err = _run(["new", "--role", ROLE, "--repo-path", str(target), *made], capsys)
+        return draft, target, TestSeal._head(target), groups, json.loads(out)
+
+    def test_a_draft_made_outside_the_repo_seals_the_class_assigned_group_rules(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        draft, target, head, groups, in_repo = self._group_case(tmp_path, capsys, monkeypatch)
+        assert len(draft["group_rules"]["items"]) < len(in_repo["group_rules"]["items"])
+
+        code, sealed, err = _seal(tmp_path, target, capsys, draft, head=head)
+
+        assert code == 0, err
+        section = self._sealed_doc(sealed)["group_rules"]
+        assert section["items"] == in_repo["group_rules"]["items"]
+        assert section["source"] == f"{groups} (flag)"
+        assert err.count("the draft's group_rules differed from the repo profile") == 1
+        assert "re-derived from it" in err
+
+    def test_a_draft_made_in_the_repo_seals_unchanged_with_no_group_rules_notice(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        _, target, head, _, in_repo = self._group_case(tmp_path, capsys, monkeypatch)
+        draft = _fill(in_repo)
+
+        code, sealed, err = _seal(tmp_path, target, capsys, draft, head=head)
+
+        assert code == 0, err
+        assert "group_rules" not in err
+        expected = model.seal(draft, head_sha=head, sealed_at=self._sealed_doc(sealed)["sealed_at"])
+        assert sealed["pr_body_copy"].encode("ascii") == expected.data
+
+    def test_the_groups_file_is_the_one_the_draft_names_not_the_default(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        draft, target, head, _, in_repo = self._group_case(
+            tmp_path, capsys, monkeypatch, groups_name="custom.yaml"
+        )
+        decoy = write_groups(tmp_path, "schema_version: 1\ngroups: []\n", name="decoy.yaml")
+        monkeypatch.setenv(GROUPS_FILE_ENV_VAR, str(decoy))
+
+        code, sealed, err = _seal(tmp_path, target, capsys, draft, head=head)
+
+        assert code == 0, err
+        assert self._sealed_doc(sealed)["group_rules"]["items"] == in_repo["group_rules"]["items"]
+
+    @pytest.mark.parametrize(
+        "case", ["null-source", "missing-file", "malformed-file", "no-origin", "head-not-a-commit"]
+    )
+    def test_a_group_rules_section_that_cannot_be_re_derived_is_kept_with_at_most_one_notice(
+        self, case, tmp_path, capsys, monkeypatch
+    ):
+        draft, target, head, groups, _ = self._group_case(tmp_path, capsys, monkeypatch)
+        kept = json.loads(json.dumps(draft["group_rules"]))
+        if case == "null-source":
+            draft["group_rules"]["source"] = kept["source"] = None
+        elif case == "missing-file":
+            draft["group_rules"]["source"] = kept["source"] = f"{tmp_path / 'absent.yaml'} (flag)"
+        elif case == "malformed-file":
+            broken = write_groups(tmp_path, "schema_version: 9\n", name="broken.yaml")
+            draft["group_rules"]["source"] = kept["source"] = f"{broken} (flag)"
+        elif case == "no-origin":
+            git(target, "remote", "remove", "origin")
+        else:
+            head = "c" * 40
+
+        code, sealed, err = _seal(tmp_path, target, capsys, draft, head=head)
+
+        assert code == 0, err
+        assert self._sealed_doc(sealed)["group_rules"] == kept
+        assert len([line for line in err.splitlines() if "the group_rules are left" in line]) <= 1
+        assert "group_rules differed" not in err
 
     def test_sealing_the_same_sealed_bytes_twice_changes_nothing(self, repo, tmp_path):
         root = tmp_path / "specs"
