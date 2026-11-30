@@ -85,7 +85,7 @@ class TestGithubCallerShapes:
         assert _run(opener, extra=extra) == verb.EXIT_OK
 
         err = capsys.readouterr().err
-        assert "ignored: 0 commit statuses" in err
+        assert "check-runs: 1 completed, all passed (source=check-runs); " in err
         assert len(merge_calls) == (0 if extra else 1)
 
     @pytest.mark.parametrize("status", ["in_progress", "queued"])
@@ -104,7 +104,7 @@ class TestGithubCallerShapes:
 
         err = capsys.readouterr().err
         assert "check 'build' is still pending" in err
-        assert "unfinished check-runs=['build']" in err
+        assert "check-runs: unfinished ['build']; 1 passed of 2 run(s)" in err
         assert merge_calls == []
 
     def test_pending_status_without_check_runs_refuses(self, extra):
@@ -117,6 +117,56 @@ class TestGithubCallerShapes:
 
     def test_no_ci_at_all_still_passes(self, extra):
         assert _run(github_ci_opener(state="pending"), extra=extra) == verb.EXIT_OK
+
+
+_IGNORED = "combined commit-status rollup ignored (combined_state='pending', 0 statuses)"
+
+# (id, check_runs, statuses, expected exit, expected disposition clause)
+_DISPOSITIONS = [
+    pytest.param(
+        [check_run(f"job{i}", run_id=i, suite_id=10) for i in range(1, 4)],
+        [],
+        verb.EXIT_OK,
+        f"check-runs: 3 completed, all passed (source=check-runs); {_IGNORED}",
+        id="all-passed",
+    ),
+    pytest.param(
+        [check_run("lint", run_id=1, suite_id=10), check_run("build", run_id=2, suite_id=10, status="queued")],
+        [],
+        verb.EXIT_CI_STATUS_FAILED,
+        f"check-runs: unfinished ['build']; 1 passed of 2 run(s) (source=check-runs); {_IGNORED}",
+        id="unfinished",
+    ),
+    pytest.param(
+        [check_run("lint", run_id=1, suite_id=10, conclusion="failure"), check_run("t", run_id=2, suite_id=10)],
+        [],
+        verb.EXIT_CI_STATUS_FAILED,
+        f"check-runs: failed 'lint' (failure); 1 passed of 2 run(s) (source=check-runs); {_IGNORED}",
+        id="failed",
+    ),
+    pytest.param(
+        [check_run("build", run_id=1, suite_id=10)],
+        [status_entry("ci", "success")],
+        verb.EXIT_OK,
+        "combined_state='success' (1 status(es), 1 run(s); source=check-runs+statuses)",
+        id="statuses-present-keep-combined-state",
+    ),
+]
+
+
+@pytest.mark.parametrize("extra", _MODES)
+@pytest.mark.parametrize("runs,statuses,exit_code,clause", _DISPOSITIONS)
+def test_disposition_leads_with_check_run_outcomes(runs, statuses, exit_code, clause, extra, capsys):
+    state = "success" if statuses else "pending"
+    opener = github_ci_opener(state=state, check_runs=runs, statuses=statuses)
+
+    assert _run(opener, extra=extra) == exit_code
+
+    err = capsys.readouterr().err
+    assert clause in err
+    if not statuses:
+        line = next(ln for ln in err.splitlines() if "CI-status gate" in ln and "check-runs:" in ln)
+        assert "pending" not in line.split("; combined commit-status rollup")[0]
 
 
 @pytest.mark.parametrize("extra", _MODES)
