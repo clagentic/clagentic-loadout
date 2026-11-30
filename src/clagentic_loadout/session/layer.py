@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Sequence
 
 from clagentic_loadout.session.config import (
@@ -36,6 +37,7 @@ from clagentic_loadout.session.pin import (
     system_is_local,
     system_resolver,
 )
+from clagentic_loadout.session.state_roots import state_roots_for
 
 ROLE_PLACEHOLDER = "{role}"
 
@@ -106,6 +108,7 @@ def build_layer(
     *,
     resolver: Resolver | None = None,
     is_local: LocalCheck | None = None,
+    config_root: str | Path | None = None,
 ) -> BuiltLayer:
     warnings: list[str] = []
     role_lists = profile.roles.get(role)
@@ -147,7 +150,9 @@ def build_layer(
         },
         "permissions": {
             "defaultMode": profile.default_mode,
-            "additionalDirectories": [scratch],
+            "additionalDirectories": _merged(
+                [scratch], state_roots_for(role, config_root=config_root)
+            ),
             "allow": [*web_rules, *(f"mcp__{name}" for name in servers)],
             "deny": deny_rules,
         },

@@ -4158,6 +4158,25 @@ built from the user-level `session_profile` config section. Exit codes: `0` ok (
 config is reported on stderr, exit `0`, no layer), `1` usage, `114`-`117` one per failure
 kind. Full reference: [session-profile.md](session-profile.md).
 
+**State roots in `permissions.additionalDirectories`.** Beside the scratch root, the layer
+grants write access to the loadout state roots the role's own verbs write, and no others.
+Each root is resolved when the layer is built by the store's own resolver (environment
+variable, then user config key, then `<user config root>/state/<subdir>`), so an overridden
+root is the one granted. A legacy role word takes its role's row; a role not listed, or a word
+loadout does not know, gets the scratch root only.
+
+| Role (legacy words) | State roots (default subdir) | Written by |
+| --- | --- | --- |
+| `project-orchestrator` (`lead`), `planner` (`planning_reader`) | `specs` | `loadout-spec seal` |
+| `builder` | `test-reports`, `check-reports`, `verdict-records` | `clagentic-loadout test run`, `clagentic-loadout lint`/`build`, `loadout-push` verification records |
+| `reviewer`, `security-reviewer` (`security`) | `review-runs`, `review-records`, `review-evidence`, `verdict-records` | `loadout-review`, `loadout-review-post`, review evidence keeping, verdict records |
+| `release-manager` (`merger`) | `verdict-records`, `merge-trees`, `detached-pre-checks`, `test-reports`, `check-reports` | `loadout-merge` record gate, tool merge trees, detached pre-checks, test and check runs |
+| `coordinator`, `troubleshooter` (`analysis`), `observer`, `researcher` (`research`), `sysadmin` (`infra`) | none | no loadout state |
+
+The rulings registry is a deployment-configured file, not loadout state: it is never
+granted here, and a deployment that records rulings under a layer lists its location in its
+own roots.
+
 ### `loadout-transcript` — read a session transcript
 
 ```
