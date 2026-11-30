@@ -162,6 +162,17 @@ class CiStatusResult:
         return tuple(dict.fromkeys(names))
 
     @property
+    def failed_check_runs(self) -> tuple[CheckRun, ...]:
+        """Completed check-runs whose conclusion is not in the non-failing
+        set, in the order read. Read-only classification for reporting; the
+        gate decision above does not use it."""
+        return tuple(
+            run
+            for run in self.check_runs
+            if run.status == _RUN_COMPLETED and run.conclusion not in _RUN_NON_FAILING
+        )
+
+    @property
     def source(self) -> str:
         """Which evidence source(s) answered: check-runs, statuses, both, or
         none."""

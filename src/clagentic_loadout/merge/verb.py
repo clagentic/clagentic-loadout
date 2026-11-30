@@ -1497,19 +1497,36 @@ def _describe_ci_disposition(ci_result: ci_status.CiStatusResult) -> str:
             "no CI found at head (no-runner-by-design: 0 commit-status entries, "
             "0 check-runs; source=none)"
         )
-    if ci_result.combined_state_is_evidence:
-        combined = f"combined_state={ci_result.combined_state!r}"
-    else:
-        # The host rolls up zero statuses as "pending"; printing that bare read
-        # as the gate's verdict. The check-runs decide in this shape.
-        combined = (
-            f"combined_state={ci_result.combined_state!r} (ignored: 0 commit "
-            f"statuses, so the check-runs decide)"
-        )
     unfinished = ci_result.unfinished_check_names
+    if not ci_result.combined_state_is_evidence:
+        # The host rolls up zero statuses as "pending". That rollup decides
+        # nothing here, so the clause leads with the check-run outcome facts
+        # and the rollup appears only in a trailing "ignored" clause. These
+        # are outcome facts, not the gate verdict: the disposition is rendered
+        # before check_ci_status decides.
+        failed = ci_result.failed_check_runs
+        total = len(ci_result.check_runs)
+        unfinished_runs = sum(1 for run in ci_result.check_runs if run.status != "completed")
+        passed = total - len(failed) - unfinished_runs
+        parts = []
+        if failed:
+            parts.append(
+                "failed " + ", ".join(f"{run.name!r} ({run.conclusion or '<none>'})" for run in failed)
+            )
+        if unfinished:
+            parts.append(f"unfinished {list(unfinished)!r}")
+        if parts:
+            outcome = f"{'; '.join(parts)}; {passed} passed of {total} run(s)"
+        else:
+            outcome = f"{total} completed, all passed"
+        return (
+            f"check-runs: {outcome} (source={ci_result.source}); "
+            f"combined commit-status rollup ignored "
+            f"(combined_state={ci_result.combined_state!r}, 0 statuses)"
+        )
     unfinished_note = f"; unfinished check-runs={list(unfinished)!r}" if unfinished else ""
     return (
-        f"{combined} "
+        f"combined_state={ci_result.combined_state!r} "
         f"({ci_result.status_count} status(es), "
         f"{len(ci_result.check_runs)} run(s); "
         f"source={ci_result.source}{unfinished_note})"
