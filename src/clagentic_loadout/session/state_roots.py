@@ -38,7 +38,10 @@ _REVIEW_KINDS = (KIND_REVIEW_RUNS, KIND_REVIEW_RECORDS, KIND_REVIEW_EVIDENCE, KI
 ROLE_STORE_KINDS: dict[str, tuple[str, ...]] = {
     "project-orchestrator": (KIND_SPECS,),
     "planner": (KIND_SPECS,),
-    "builder": (KIND_TEST_REPORTS, KIND_CHECK_REPORTS, KIND_VERDICT_RECORDS),
+    # A builder is granted no state root: test-reports, check-reports and
+    # verdict-records are stores a gate reads, and the sandbox is the only bound
+    # on a builder session's shell.
+    "builder": (),
     "reviewer": _REVIEW_KINDS,
     "security-reviewer": _REVIEW_KINDS,
     "release-manager": (
@@ -70,9 +73,9 @@ def _check_reports(config_root: str | Path | None) -> Path:
 
 
 def _review_runs(config_root: str | Path | None) -> Path:
-    from clagentic_loadout.review.cli import _resolve_run_root
+    from clagentic_loadout.review.cli import resolve_run_root
 
-    return _resolve_run_root(None, config_root)
+    return resolve_run_root(None, config_root)
 
 
 def _review_records(config_root: str | Path | None) -> Path:

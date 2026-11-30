@@ -4168,7 +4168,7 @@ loadout does not know, gets the scratch root only.
 | Role (legacy words) | State roots (default subdir) | Written by |
 | --- | --- | --- |
 | `project-orchestrator` (`lead`), `planner` (`planning_reader`) | `specs` | `loadout-spec seal` |
-| `builder` | `test-reports`, `check-reports`, `verdict-records` | `clagentic-loadout test run`, `clagentic-loadout lint`/`build`, `loadout-push` verification records |
+| `builder` | none | the stores a builder's verbs write (`test-reports`, `check-reports`, `verdict-records`) are read by a gate, and the sandbox is the only bound on a builder session's shell, so none is granted |
 | `reviewer`, `security-reviewer` (`security`) | `review-runs`, `review-records`, `review-evidence`, `verdict-records` | `loadout-review`, `loadout-review-post`, review evidence keeping, verdict records |
 | `release-manager` (`merger`) | `verdict-records`, `merge-trees`, `detached-pre-checks`, `test-reports`, `check-reports` | `loadout-merge` record gate, tool merge trees, detached pre-checks, test and check runs |
 | `coordinator`, `troubleshooter` (`analysis`), `observer`, `researcher` (`research`), `sysadmin` (`infra`) | none | no loadout state |

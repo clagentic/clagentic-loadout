@@ -46,7 +46,7 @@ ROLE_ROWS = [
     ("lead", [SPECS]),
     ("planner", [SPECS]),
     ("planning_reader", [SPECS]),
-    ("builder", [TESTS, CHECKS, VERDICTS]),
+    ("builder", NONE),
     ("reviewer", REVIEW),
     ("security-reviewer", REVIEW),
     ("security", REVIEW),
@@ -81,27 +81,43 @@ def _directories(cfg: Path, capsys, role: str) -> list[str]:
     return json.loads(capsys.readouterr().out)["permissions"]["additionalDirectories"]
 
 
-@pytest.mark.parametrize("role,kinds", ROLE_ROWS)
-def test_each_role_is_granted_exactly_the_roots_its_verbs_write(cfg, capsys, role, kinds):
-    expected = [SCRATCH.replace("{role}", role)] + [str(cfg / "state" / kind) for kind in kinds]
-    assert _directories(cfg, capsys, role) == expected
+OVERRIDE_ROWS = [
+    ("project-orchestrator", [SPECS], {SPECS: ("env", spec_store.SPECS_DIR_ENV_VAR)}),
+    (
+        "release-manager",
+        [VERDICTS, TREES, PRE_CHECKS, TESTS, CHECKS],
+        {TESTS: ("config", ("test", test_store.CONFIG_KEY_REPORTS_DIR))},
+    ),
+]
 
 
-def test_an_overridden_root_is_the_one_granted(cfg, capsys, tmp_path, monkeypatch):
-    elsewhere = tmp_path / "elsewhere-specs"
-    monkeypatch.setenv(spec_store.SPECS_DIR_ENV_VAR, str(elsewhere))
-    assert _directories(cfg, capsys, "project-orchestrator") == [
-        "/srv/scratch/project-orchestrator",
-        str(elsewhere),
+def _override(cfg: Path, monkeypatch, tmp_path: Path, kind: str, how: tuple) -> str:
+    elsewhere = str(tmp_path / f"elsewhere-{kind}")
+    mechanism, key = how
+    if mechanism == "env":
+        monkeypatch.setenv(key, elsewhere)
+    else:
+        section, name = key
+        doc = yaml.safe_load((cfg / "config.yaml").read_text(encoding="utf-8"))
+        doc[section] = {name: elsewhere}
+        (cfg / "config.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+    return elsewhere
+
+
+@pytest.mark.parametrize(
+    "role,kinds,overrides",
+    [(role, kinds, {}) for role, kinds in ROLE_ROWS] + OVERRIDE_ROWS,
+)
+def test_each_role_is_granted_exactly_the_roots_its_verbs_write(
+    cfg, capsys, tmp_path, monkeypatch, role, kinds, overrides
+):
+    moved = {
+        kind: _override(cfg, monkeypatch, tmp_path, kind, how) for kind, how in overrides.items()
+    }
+    expected = [SCRATCH.replace("{role}", role)] + [
+        moved.get(kind, str(cfg / "state" / kind)) for kind in kinds
     ]
-
-
-def test_a_user_config_key_root_is_the_one_granted(cfg, capsys, tmp_path):
-    configured = tmp_path / "configured-reports"
-    doc = yaml.safe_load((cfg / "config.yaml").read_text(encoding="utf-8"))
-    doc["test"] = {test_store.CONFIG_KEY_REPORTS_DIR: str(configured)}
-    (cfg / "config.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
-    assert str(configured) in _directories(cfg, capsys, "builder")
+    assert _directories(cfg, capsys, role) == expected
 
 
 def test_seal_writes_under_the_roots_the_project_orchestrator_layer_grants(
