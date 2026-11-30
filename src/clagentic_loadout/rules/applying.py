@@ -103,10 +103,20 @@ def source_label(location: gr.GroupsLocation) -> str:
     return f"{location.path} ({location.origin})"
 
 
+def groups_file_of_source(source: object) -> str | None:
+    """The groups file path *source* names, the inverse of `source_label`; None
+    when *source* is not in the ``<path> (<origin>)`` form."""
+    if not isinstance(source, str) or not source.endswith(")"):
+        return None
+    path, found, _ = source[:-1].rpartition(" (")
+    return path if found and path else None
+
+
 __all__ = [
     "ApplyingGroupRules",
     "applying_group_rules",
     "format_rule_item",
+    "groups_file_of_source",
     "select_rules",
     "source_label",
 ]

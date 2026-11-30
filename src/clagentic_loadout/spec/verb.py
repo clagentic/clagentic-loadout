@@ -97,7 +97,12 @@ from clagentic_loadout.review.profile_brief import (
     read_snapshot,
 )
 from clagentic_loadout.review.repo_profile import RepoProfile
-from clagentic_loadout.rules.applying import applying_group_rules, format_rule_item, source_label
+from clagentic_loadout.rules.applying import (
+    applying_group_rules,
+    format_rule_item,
+    groups_file_of_source,
+    source_label,
+)
 from clagentic_loadout.rules import groups as gr
 from clagentic_loadout.rules.groups import GroupsFileError
 from clagentic_loadout.merge.guidance_section import builder_guidance
@@ -403,7 +408,46 @@ def _seal_profile_sections(
                 f"loadout-spec: the draft's {section} differed from {where}; re-derived from it",
                 file=sys.stderr,
             )
-    return sealed_draft
+    return _seal_group_rules(sealed_draft, repo_path, snapshot.profile, where)
+
+
+def _seal_group_rules(
+    draft: dict[str, object], repo_path: str, profile: RepoProfile | None, where: str
+) -> dict[str, object]:
+    """*draft* with its group rules re-derived for *repo_path* through the path
+    `new` uses: the groups file is the one the draft's source names, the
+    repository is the origin of *repo_path*, the class is that of *profile*. The
+    draft's own source label is kept so a matching section seals unchanged. A draft
+    with no source, or any failure to re-derive, keeps the section (at most one
+    notice); a groups problem never stops a seal."""
+    section = draft.get("group_rules")
+    source = section.get("source") if isinstance(section, dict) else None
+    if source is None:
+        return draft
+    path = groups_file_of_source(source)
+    if path is None:
+        print(
+            f"loadout-spec: the group_rules are left as the draft has them: its source {source!r} "
+            "does not name a groups file",
+            file=sys.stderr,
+        )
+        return draft
+    names = argparse.Namespace(repo=None, repo_path=repo_path, groups_file=path)
+    fresh = _with_group_rules(draft, names, profile, None)["group_rules"]
+    if fresh["source"] is None:
+        print(
+            f"loadout-spec: the group_rules are left as the draft has them: {fresh['note']}",
+            file=sys.stderr,
+        )
+        return draft
+    fresh["source"] = source
+    if fresh == section:
+        return draft
+    print(
+        f"loadout-spec: the draft's group_rules differed from {where}; re-derived from it",
+        file=sys.stderr,
+    )
+    return {**draft, "group_rules": fresh}
 
 
 def _with_group_rules(
