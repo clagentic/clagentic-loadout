@@ -144,9 +144,11 @@ def unsafe_tree_reason(
     return None
 
 
-def trees_root(env: Mapping[str, str] | None = None) -> Path:
+def trees_root(
+    env: Mapping[str, str] | None = None, *, config_root: str | Path | None = None
+) -> Path:
     """The directory tool trees are made under (not created here)."""
-    return resolve_root(_TREES_KIND, env)
+    return resolve_root(_TREES_KIND, env, config_root=config_root)
 
 
 def _repo_key(git_tree: Path) -> str:

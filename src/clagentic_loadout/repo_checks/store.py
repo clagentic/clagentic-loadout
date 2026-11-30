@@ -47,9 +47,11 @@ class ReportUnreadable(Exception):
     """The run exists but its report cannot be read."""
 
 
-def reports_root(env: Mapping[str, str] | None = None) -> Path:
+def reports_root(
+    env: Mapping[str, str] | None = None, *, config_root: str | Path | None = None
+) -> Path:
     """The reports root. It is not created here."""
-    return resolve_root(KIND, env)
+    return resolve_root(KIND, env, config_root=config_root)
 
 
 def create_run_dir(root: Path) -> tuple[str, Path]:

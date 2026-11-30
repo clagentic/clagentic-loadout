@@ -128,7 +128,9 @@ def _load_and_build(
             return EXIT_OK
         for key in loaded.profile.unknown_keys:
             _say(f"ignoring unknown key {CONFIG_SECTION}.{key} in {loaded.config_path}")
-        built = build_layer(loaded.profile, role, resolver=resolver, is_local=is_local)
+        built = build_layer(
+            loaded.profile, role, resolver=resolver, is_local=is_local, config_root=config_root
+        )
     except SessionConfigError as exc:
         _say(f"config error: {exc}")
         return EXIT_CONFIG_INVALID

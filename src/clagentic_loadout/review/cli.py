@@ -707,7 +707,9 @@ def _ruling_scope(args: argparse.Namespace, *, owner: str, repo: str) -> RulingS
     )
 
 
-def _resolve_run_root(run_root: Path | None, config_root: str | Path | None) -> Path:
+def resolve_run_root(run_root: Path | None, config_root: str | Path | None) -> Path:
+    """The review run root: the explicit value, then the environment variable,
+    then the user config key, then ``<user config root>/state/review-runs``."""
     if run_root is not None:
         return run_root
     from_env = os.environ.get(RUN_ROOT_ENV_VAR)
@@ -882,7 +884,7 @@ def _run_command(
         Path(args.out)
         if args.out
         else default_run_dir(
-            _resolve_run_root(run_root, config_root), owner, repo, args.pr,
+            resolve_run_root(run_root, config_root), owner, repo, args.pr,
             acquired.head_sha, delta_since,
         )
     )

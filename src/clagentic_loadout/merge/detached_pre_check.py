@@ -215,9 +215,11 @@ def inline_steps(steps: Sequence[Mapping[str, Any]]) -> list[dict]:
     return [dict(step) for step in steps if step.get(STEP_KEY_DETACHED_RECORDED) is not True]
 
 
-def records_root(env: Mapping[str, str] | None = None) -> Path:
+def records_root(
+    env: Mapping[str, str] | None = None, *, config_root: str | Path | None = None
+) -> Path:
     """The record root. It is not created here."""
-    return resolve_root(_STORE_KIND, env)
+    return resolve_root(_STORE_KIND, env, config_root=config_root)
 
 
 def _git_text(args: list[str], *, cwd: Path) -> str:
