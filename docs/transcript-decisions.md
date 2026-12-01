@@ -40,7 +40,7 @@ with `reasonType` `rule`) is a combination never recorded and is `unclassified`.
 
 | Class | Rows |
 |---|---|
-| `rule-or-config` | `reasonType` is `rule`, with any `source` or `ruleSource` (this includes `source` `user_permanent` with `ruleSource` `userSettings`: a saved allow rule matching, no card shown); `source` `config` with `reasonType` `subcommandResults` |
+| `rule-or-config` | `reasonType` is `rule`, with any `source` or `ruleSource` (this includes `source` `user_permanent` with `ruleSource` `userSettings`: a saved allow rule matching, no card shown); `source` `config` with `reasonType` `subcommandResults`; `decision` `accept` with `source` `config` and `reasonType` `other` (sandbox auto-allow of a sandboxed Bash call, configured, no person asked), `mode` (the configured permission mode decided, no prompt record) or absent (a missing or null `reasonType`; configured, no person asked); `decision` `accept` with `source` `hook` and `reasonType` `hook` (an allow by a configured permission hook, no person asked). A combination is matched only by the row written for it: `accept`/`hook`/`other`, `accept`/`hook` with no `reasonType`, `reject` or `deny` with `hook`/`hook`, and `accept`/`config` with any other `reasonType` stay `unclassified`. A row written for an absent `reasonType` matches only a missing or null one; a row with no `reasonType` condition matches any |
 | `person-asked` | `user_reject` as the value of `source` or of `decision`: a card that was shown and timed out or was rejected |
 | `unclassified` | every other combination, including a missing value and a combination that rows of two classes match. It is counted and listed with its raw values, never guessed |
 
