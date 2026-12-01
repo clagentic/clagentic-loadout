@@ -2519,8 +2519,9 @@ def _run_update_pr(
                     tested_sha=tested_head, results_out=verify_results,
                     profile_items_out=verify_profile_items,
                     base_refs=_report_base_refs(
-                        git_coords.tracking_remote(
-                            git_coords.current_branch(project_root), project_root
+                        git_coords.remote_naming_repo(
+                            owner, repo,
+                            git_coords.current_branch(project_root), project_root,
                         ),
                         args.base,
                     ),
@@ -2944,7 +2945,10 @@ def _run_create_pr(
         body = _run_verification(
             project_root, body=body, skip=args.skip_verify, results_out=verify_results,
             profile_items_out=verify_profile_items,
-            base_refs=_report_base_refs(remote_name, args.base),
+            base_refs=_report_base_refs(
+                git_coords.remote_naming_repo(owner, repo, branch, project_root),
+                args.base,
+            ),
         )
 
     # The push never forces (no --force, no --force-with-lease): a branch that
