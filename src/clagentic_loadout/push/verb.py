@@ -220,6 +220,7 @@ import argparse
 import json
 import re
 import sys
+import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from collections.abc import Sequence
@@ -1475,6 +1476,19 @@ def _report_base_refs(remote_name: str, base: str) -> tuple[str, str]:
     return (identity.remote_tracking_ref(remote_name, base), base)
 
 
+def _report_base_remote(
+    args: argparse.Namespace, api_base: str, owner: str, repo: str, project_root: Path
+) -> str:
+    """The remote the report base refs are read from: the one whose URL names
+    the PR target (host, owner, repo), not the head branch's tracking remote.
+    The host is GitHub's on the GitHub path, else the host of *api_base*."""
+    anchor = f"https://{DEFAULT_GITHUB_HOSTNAME}" if args.platform == PLATFORM_GITHUB else api_base
+    host = urllib.parse.urlsplit(anchor).hostname or ""
+    return git_coords.remote_naming_repo(
+        host, owner, repo, git_coords.current_branch(project_root), project_root
+    )
+
+
 def _run_verification(
     project_root: Path,
     *,
@@ -2519,9 +2533,7 @@ def _run_update_pr(
                     tested_sha=tested_head, results_out=verify_results,
                     profile_items_out=verify_profile_items,
                     base_refs=_report_base_refs(
-                        git_coords.tracking_remote(
-                            git_coords.current_branch(project_root), project_root
-                        ),
+                        _report_base_remote(args, api_base, owner, repo, project_root),
                         args.base,
                     ),
                 )
@@ -2944,7 +2956,10 @@ def _run_create_pr(
         body = _run_verification(
             project_root, body=body, skip=args.skip_verify, results_out=verify_results,
             profile_items_out=verify_profile_items,
-            base_refs=_report_base_refs(remote_name, args.base),
+            base_refs=_report_base_refs(
+                _report_base_remote(args, api_base, owner, repo, project_root),
+                args.base,
+            ),
         )
 
     # The push never forces (no --force, no --force-with-lease): a branch that
