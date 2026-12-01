@@ -44,10 +44,13 @@ def _opener(req, timeout=15):
     return json_resp(200, {})
 
 
-def run_create(repo: Path, monkeypatch, capsys) -> str:
+def run_create(repo: Path, monkeypatch, capsys, extra_args: list[str] = ()) -> str:
     """Run the normal create path over *repo* through the verb and return its stderr."""
     code = run_main(
-        ["--repo-path", str(repo), "--platform", "forgejo", "--title", "feat: t", "--body-stdin"],
+        [
+            "--repo-path", str(repo), "--platform", "forgejo", "--title", "feat: t",
+            "--body-stdin", *extra_args,
+        ],
         token_provider=RecordingTokenProvider(), opener=_opener,
         stdin_text=json.dumps({"body": "new body"}), monkeypatch=monkeypatch,
     )
@@ -55,12 +58,12 @@ def run_create(repo: Path, monkeypatch, capsys) -> str:
     return capsys.readouterr().err
 
 
-def run_update_pr(repo: Path, monkeypatch, capsys) -> str:
+def run_update_pr(repo: Path, monkeypatch, capsys, extra_args: list[str] = ()) -> str:
     """Run `--update-pr` over *repo* through the verb and return its stderr."""
     code = run_main(
         [
             "--repo-path", str(repo), "--platform", "forgejo",
-            "--update-pr", "--pr", "42", "--body-stdin", "--replace-body",
+            "--update-pr", "--pr", "42", "--body-stdin", "--replace-body", *extra_args,
         ],
         token_provider=RecordingTokenProvider(), opener=_opener,
         stdin_text=json.dumps({"body": "new body"}), monkeypatch=monkeypatch,

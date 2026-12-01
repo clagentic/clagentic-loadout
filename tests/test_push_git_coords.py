@@ -56,6 +56,7 @@ class TestParseForgejoCoords:
             parse_forgejo_coords("https://git-host.example.com/only-one-segment")
 
 
+HOST = "git-host.example.com"
 REMOTE_URL_FORMS = [
     "https://git-host.example.com/Some-Owner/Some-Repo.git",
     "https://x-access-token:secret-tok@git-host.example.com/some-owner/some-repo",
@@ -83,12 +84,12 @@ class TestRemoteNamingRepo:
             [("origin", "https://git-host.example.com/fork/other.git"), ("target", url)],
             tracking="origin",
         )
-        assert remote_naming_repo("some-owner", "some-repo", "feature", repo) == "target"
+        assert remote_naming_repo(HOST, "some-owner", "some-repo", "feature", repo) == "target"
 
     def test_tracking_remote_preferred_when_it_names_the_target(self, tmp_path):
         url = "https://git-host.example.com/some-owner/some-repo.git"
         repo = self._repo(tmp_path, [("a", url), ("b", url)], tracking="b")
-        assert remote_naming_repo("some-owner", "some-repo", "feature", repo) == "b"
+        assert remote_naming_repo(HOST, "some-owner", "some-repo", "feature", repo) == "b"
 
     def test_first_match_in_remote_order_and_tracking_fallback(self, tmp_path):
         url = "https://git-host.example.com/some-owner/some-repo.git"
@@ -97,8 +98,20 @@ class TestRemoteNamingRepo:
             [("fork", "https://git-host.example.com/f/x.git"), ("b", url), ("c", url)],
             tracking="fork",
         )
-        assert remote_naming_repo("some-owner", "some-repo", "feature", repo) == "b"
-        assert remote_naming_repo("nobody", "none", "feature", repo) == "fork"
+        assert remote_naming_repo(HOST, "some-owner", "some-repo", "feature", repo) == "b"
+        assert remote_naming_repo(HOST, "nobody", "none", "feature", repo) == "fork"
+
+    def test_same_owner_repo_on_another_host_does_not_match(self, tmp_path):
+        repo = self._repo(
+            tmp_path,
+            [
+                ("fork", "https://git-host.example.com/f/x.git"),
+                ("elsewhere", "https://other-host.example.com/some-owner/some-repo.git"),
+            ],
+            tracking="fork",
+        )
+        assert remote_naming_repo(HOST, "some-owner", "some-repo", "feature", repo) == "fork"
+        assert remote_naming_repo("OTHER-HOST.example.com", "some-owner", "some-repo", "feature", repo) == "elsewhere"
 
 
 class TestParseOwnerRepo:

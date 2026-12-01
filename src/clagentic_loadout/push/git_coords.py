@@ -75,46 +75,48 @@ def read_remote_url_best_effort(git_cwd: Path | None) -> str:
         return ""
 
 
-def _url_owner_repo(url: str) -> tuple[str, str] | None:
-    """The (owner, repo) a remote URL names, or None. Handles http(s)://,
-    ssh:// and scp-form (`[user@]host:owner/repo`), with or without `.git`."""
+def _url_host_owner_repo(url: str) -> tuple[str, str, str] | None:
+    """The lowercased (host, owner, repo) a remote URL names, or None. Handles
+    http(s)://, ssh:// and scp-form (`[user@]host:owner/repo`), with or without
+    `.git`. Userinfo and port are not part of the host."""
     clean = url.strip().rstrip("/")
     if clean.endswith(".git"):
         clean = clean[:-4]
     if "://" in clean:
-        path = urllib.parse.urlsplit(clean).path
+        parsed = urllib.parse.urlsplit(clean)
+        host, path = parsed.hostname or "", parsed.path
     elif ":" in clean:
-        path = clean.split(":", 1)[1]
+        authority, path = clean.split(":", 1)
+        host = authority.rsplit("@", 1)[-1]
     else:
         return None
     parts = [p for p in path.split("/") if p]
-    if len(parts) < 2:
+    if not host or len(parts) < 2:
         return None
-    return parts[-2], parts[-1]
+    return host.lower(), parts[-2].lower(), parts[-1].lower()
 
 
 def remote_naming_repo(
-    owner: str, repo: str, branch: str, git_cwd: Path | None = None
+    host: str, owner: str, repo: str, branch: str, git_cwd: Path | None = None
 ) -> str:
-    """Return the name of the remote whose URL names *owner*/*repo*.
+    """Return the name of the remote whose URL names *owner*/*repo* on *host*.
 
     The branch's tracking remote wins when it names the target; otherwise the
     first matching remote in `git remote` order; otherwise the tracking remote.
-    Owner/repo compare case-insensitively. A remote URL (which may carry
-    userinfo) is compared, never returned or printed."""
+    Host and owner/repo compare case-insensitively. A remote URL (which may
+    carry userinfo) is compared, never returned or printed."""
     tracking = tracking_remote(branch, git_cwd)
     listed = _run(["git", "remote"], cwd=git_cwd)
     if listed.returncode != 0:
         return tracking
-    want = (owner.lower(), repo.lower())
+    want = (host.lower(), owner.lower(), repo.lower())
     names = [n for n in listed.stdout.split() if n]
     ordered = ([tracking] if tracking in names else []) + [n for n in names if n != tracking]
     for name in ordered:
         r = _run(["git", "remote", "get-url", name], cwd=git_cwd)
         if r.returncode != 0:
             continue
-        coords = _url_owner_repo(r.stdout)
-        if coords is not None and (coords[0].lower(), coords[1].lower()) == want:
+        if _url_host_owner_repo(r.stdout) == want:
             return name
     return tracking
 
