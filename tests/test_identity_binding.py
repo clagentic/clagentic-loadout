@@ -823,7 +823,7 @@ def test_a_staging_root_that_cannot_render_is_refused_with_no_fallback(
     from clagentic_loadout.transport import stage_body_verb
 
     scratch = _staging_identity(monkeypatch, tmp_path, template, **claims)
-    rc = stage_body_verb.main(["--caller", "builder", "--show-draft-path"])
+    rc = stage_body_verb.main(["--caller", "builder", "--show-draft-path", "--target-pr", "1"])
     captured = capsys.readouterr()
     assert rc == stage_body_verb.EXIT_CALLER_INVOKER_MISMATCH and captured.out == ""
     for needle in needles:
@@ -874,7 +874,7 @@ def test_a_staging_root_that_is_not_a_private_directory_is_refused(
         planted = root if plant == "root-777" else root / "clagentic-loadout"
         planted.mkdir(parents=True)
         planted.chmod(0o777)
-    rc = stage_body_verb.main(["--caller", "builder", "--show-draft-path"])
+    rc = stage_body_verb.main(["--caller", "builder", "--show-draft-path", "--target-pr", "1"])
     captured = capsys.readouterr()
     assert rc == stage_body_verb.EXIT_CALLER_INVOKER_MISMATCH and captured.out == ""
     assert "identity.staging_root" in captured.err and needle in captured.err, captured.err
