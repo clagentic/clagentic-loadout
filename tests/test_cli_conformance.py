@@ -144,7 +144,7 @@ def test_verb_version_exits_ok_and_prints_package_version(label: str, verb_main,
 
 @pytest.mark.parametrize(
     "needle",
-    ["--body-draft", "--show-draft-path", "draft.<caller>.json"],
+    ["--body-draft", "--show-draft-path", "draft.<caller>.<binding>.json"],
 )
 def test_stage_body_help_documents_draft_form(needle: str, capsys) -> None:
     assert stage_body_verb.main(["--help"]) == 0

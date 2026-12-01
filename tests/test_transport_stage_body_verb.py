@@ -443,37 +443,35 @@ class TestBodyDraft:
             staged = body_env.resolve_caller_body_path(caller="reviewer", target_pr=pr)
             assert json.loads(staged.read_bytes())["body"] == text
 
-    def test_show_draft_path_without_a_binding_prints_the_caller_only_path_with_a_note(
+    def test_show_draft_path_without_a_binding_is_a_usage_error_and_prints_no_path(
         self, capsys
     ):
         rc = stage_body_verb.main(["--caller", "reviewer", "--show-draft-path"])
-        assert rc == stage_body_verb.EXIT_OK
-        captured = capsys.readouterr()
-        assert captured.out.strip() == str(body_env.resolve_caller_draft_path(caller="reviewer"))
-        assert os.path.basename(captured.out.strip()) == "draft.reviewer.json"
-        assert captured.err.count("binding-keyed") == 1
-        assert captured.err.count("note:") == 1
+        assert rc == stage_body_verb.EXIT_USAGE
+        assert capsys.readouterr().out == ""
 
-    def test_body_draft_falls_back_to_the_caller_only_draft_with_one_note(
-        self, monkeypatch, capsys
-    ):
+    @pytest.mark.parametrize(
+        "binding",
+        [["--target-pr", "3"], ["--create-branch", "feat/x"]],
+        ids=["target-pr", "create-branch"],
+    )
+    def test_caller_only_draft_is_not_read_and_stays(self, binding, monkeypatch, tmp_path):
         monkeypatch.setattr("sys.stdin", _StdinMustNotBeRead())
-        legacy = body_env.resolve_caller_draft_path(caller="reviewer")
+        legacy = tmp_path / "clagentic-loadout" / "draft.reviewer.json"
         legacy.parent.mkdir(parents=True, exist_ok=True)
         legacy.write_bytes(_DRAFT_BODY)
-        rc = stage_body_verb.main(["--caller", "reviewer", "--target-pr", "3", "--body-draft"])
-        assert rc == stage_body_verb.EXIT_OK
-        err = capsys.readouterr().err
-        assert err.count("binding-keyed") == 1 and err.count("note:") == 1
-        assert not legacy.exists()
-        staged = body_env.resolve_caller_body_path(caller="reviewer", target_pr=3)
-        assert staged.read_bytes() == _DRAFT_BODY
+        rc = stage_body_verb.main(["--caller", "reviewer", *binding, "--body-draft"])
+        assert rc == stage_body_verb.EXIT_BODY_DRAFT_UNREADABLE
+        assert legacy.read_bytes() == _DRAFT_BODY
+        assert _no_staged_files(tmp_path)
 
     def test_binding_keyed_draft_wins_and_the_caller_only_one_stays(
         self, monkeypatch, capsys
     ):
         monkeypatch.setattr("sys.stdin", _StdinMustNotBeRead())
-        legacy = body_env.resolve_caller_draft_path(caller="reviewer")
+        legacy = body_env.resolve_caller_draft_path(caller="reviewer", target_pr=99).with_name(
+            "draft.reviewer.json"
+        )
         legacy.parent.mkdir(parents=True, exist_ok=True)
         legacy.write_bytes(b'{"body": "caller-only"}')
         keyed = _write_draft(content=b'{"body": "keyed"}', target_pr=3)

@@ -1323,8 +1323,7 @@ then invoke the reading verb with a constant argv.**
    the bare `--body-draft` switch (no value, no stdin); the draft path is
    computed by this package in the same staging directory, keyed by caller and
    binding like the staged body, and the draft is removed after a verified
-   stage. A no-binding `--show-draft-path` and a caller-only draft keep working
-   during a transition, each with a stderr note. See docs/verbs.md.
+   stage. `--show-draft-path` requires a binding. See docs/verbs.md.
 2. **Read.** Invoke the reading verb (`loadout-git-host-api`,
    `loadout-review-post`, or `loadout-push`) with a CONSTANT-SHAPE argv
    that includes `--body-env` (a bare switch, no value) and the SAME

@@ -441,16 +441,11 @@ removed after the stage; nothing is staged for a read failure. Content that
 fails validation exits `2` with the draft left for the caller to fix.
 `--body-draft` with `--body-stdin` exits `1`. Code `3` stays retired.
 
-*Transition.* The draft used to be keyed by caller alone
-(`draft.<caller>.json`). Until callers pass a binding to `--show-draft-path`,
-that shape still works: `--show-draft-path` with no binding prints the
-caller-only path, and `--body-draft` reads the binding-keyed draft, and only
-when it is absent reads the caller-only draft (when both exist the
-binding-keyed one is staged and the caller-only one is left in place). Each of
-those two legacy shapes prints exactly one stderr note naming the
-binding-keyed form. No exit code or refusal changes; the symlink,
-regular-file and directory checks apply to whichever file is read. The
-caller-only fallback is temporary and will be removed in a later release.
+`--show-draft-path` and `--body-draft` both require exactly one of
+`--target-pr` / `--create-branch`; without one, `--show-draft-path` exits `1`
+and prints no path. Only the binding-keyed draft is read: a file left at the
+older caller-only name (`draft.<caller>.json`) is ignored and left in place, so
+`--body-draft` with no keyed draft exits `6`.
 
 **Verdict-intent is derived automatically, never a separate flag to set:**
 this verb inspects the staged JSON body itself for a top-level
