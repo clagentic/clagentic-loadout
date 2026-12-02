@@ -23,6 +23,10 @@ which is normally the reviewer role):
           defect_class: true                          # false: reviewers state no defect classes
           guidance_in_comment: true                   # false: no Class guidance section in the comment
           passes: 1                                   # integer >= 1: independent full-review passes
+          carrier_hosts: ["review.example.com:443"]   # optional; hosts the carrier connects to
+          carrier_state_roots: ["/srv/my-review-cli"] # optional; absolute dirs the carrier writes
+          fallback_hosts: ["other.example.com:443"]   # optional; same, for the fallback
+          fallback_state_roots: ["/srv/my-other-cli"] # optional; same, for the fallback
 
 Two tiers, with a deliberate asymmetry. The USER-LEVEL file
 (``~/.config/clagentic/loadout/config.yaml``) is the host default and owns
@@ -52,6 +56,15 @@ findings are joined into one set, judged once, with a stability report beside
 the verdict (review.pass_union). It is deployment-only: it multiplies the work
 of every review, which a repository under review must not be able to do. With
 the default the review is exactly the single pass it always was.
+
+``carrier_hosts``, ``carrier_state_roots``, ``fallback_hosts`` and
+``fallback_state_roots`` declare what each engine needs to run inside a
+sandboxed session: the network hosts it connects to (``host`` or ``host:port``)
+and the absolute directories it writes (its state home). ``loadout-session``
+reads them (see ``load_engine_access``) and adds them to the layer of a role
+that runs ``loadout-review``. They widen a sandbox, so they are deployment-only:
+a repo-level value is ignored with a stderr warning and never honored. Nothing
+here names a host or a path; the deployment's config is the only source.
 
 The carrier contract: the argv is executed directly (no shell), the chunk
 prompt is written to its stdin, and the reply is read from its stdout. Exit
@@ -111,12 +124,20 @@ CONFIG_KEY_DEFECT_CLASS = "defect_class"
 CONFIG_KEY_GUIDANCE_IN_COMMENT = "guidance_in_comment"
 CONFIG_KEY_PASSES = "passes"
 DEFAULT_PASSES = 1
+ENGINE_CARRIER = "carrier"
+ENGINE_FALLBACK = "fallback"
+_ENGINE_ACCESS_KEYS = tuple(
+    f"{engine}_{kind}"
+    for engine in (ENGINE_CARRIER, ENGINE_FALLBACK)
+    for kind in ("hosts", "state_roots")
+)
 _REPO_DEPLOYMENT_ONLY_KEYS = (
     CONFIG_KEY_ESCALATION_ROUND,
     CONFIG_KEY_CHURN_COUNT,
     CONFIG_KEY_DEFECT_CLASS,
     CONFIG_KEY_GUIDANCE_IN_COMMENT,
     CONFIG_KEY_PASSES,
+    *_ENGINE_ACCESS_KEYS,
 )
 _MAX_LABEL_CHARS = 100
 
@@ -270,6 +291,64 @@ def load_class_settings(name: str, *, config_root: str | Path | None = None) -> 
             entry.get(CONFIG_KEY_GUIDANCE_IN_COMMENT, True), CONFIG_KEY_GUIDANCE_IN_COMMENT, name
         ),
     )
+
+
+@dataclass(frozen=True)
+class EngineAccess:
+    """What one review engine of a profile declares it needs inside a sandbox."""
+
+    engine: str
+    hosts: tuple[str, ...] = ()
+    state_roots: tuple[str, ...] = ()
+
+
+def _access_list(value: object, key: str, profile: str, *, absolute: bool) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ReviewProfileError(f"review profile {profile!r}: {key!r} must be a list, got {value!r}")
+    for item in value:
+        if (
+            not isinstance(item, str)
+            or not item
+            or item != item.strip()
+            or any(ch.isspace() for ch in item)
+        ):
+            raise ReviewProfileError(
+                f"review profile {profile!r}: {key!r} entries must be non-empty strings "
+                f"without whitespace, got {item!r}"
+            )
+        if absolute and not item.startswith("/"):
+            raise ReviewProfileError(
+                f"review profile {profile!r}: {key!r} entries must be absolute paths, got {item!r}"
+            )
+    return tuple(dict.fromkeys(value))
+
+
+def load_engine_access(
+    name: str, *, config_root: str | Path | None = None
+) -> tuple[EngineAccess, ...] | None:
+    """The access each engine of profile *name* declares, from the user-level
+    config only: the carrier always, the fallback when the profile configures
+    one. None when the deployment has no such profile. Raises ReviewProfileError
+    for a value that is not a list of strings (paths absolute)."""
+    entry = _profile_entry(
+        load_user_config_section(CONFIG_SECTION_REVIEW, config_root=config_root), name
+    )
+    if not entry:
+        return None
+    engines = [ENGINE_CARRIER] + ([ENGINE_FALLBACK] if "fallback" in entry else [])
+    out = []
+    for engine in engines:
+        hosts_key, roots_key = f"{engine}_hosts", f"{engine}_state_roots"
+        out.append(
+            EngineAccess(
+                engine=engine,
+                hosts=_access_list(entry.get(hosts_key), hosts_key, name, absolute=False),
+                state_roots=_access_list(entry.get(roots_key), roots_key, name, absolute=True),
+            )
+        )
+    return tuple(out)
 
 
 def _label(value: object, key: str, profile: str) -> str | None:

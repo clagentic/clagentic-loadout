@@ -106,6 +106,29 @@ STUB_SCRIPT = textwrap.dedent(
     elif mode == "exit127_noisy":
         sys.stderr.write(NAME + " engine is missing\\n")
         sys.exit(127)
+    elif mode == "refused_write":
+        sys.stderr.write("prompt echo\\nERROR: cannot create /srv/my-review-cli/sessions: "
+                         "Read-only file system (os error 30)\\n")
+        sys.exit(1)
+    elif mode == "refused_host":
+        sys.stderr.write("prompt echo\\nERROR: outbound connection to review.example.test:443 "
+                         "denied by the sandbox proxy\\n")
+        sys.exit(1)
+    elif mode == "refused_single_label":
+        sys.stderr.write("prompt echo\\nERROR: outbound connection to modelhost:443 "
+                         "denied by the sandbox proxy\\n")
+        sys.exit(1)
+    elif mode == "refused_url":
+        sys.stderr.write("prompt echo\\nERROR: outbound connection to https://api.example.test/v1 "
+                         "denied by the sandbox proxy\\n")
+        sys.exit(1)
+    elif mode == "refused_url_port":
+        sys.stderr.write("prompt echo\\nERROR: outbound connection to https://api.example.test:8443/v1 "
+                         "denied by the sandbox proxy\\n")
+        sys.exit(1)
+    elif mode == "refused_host_unnamed":
+        sys.stderr.write("prompt echo\\nERROR: outbound connection denied by the sandbox proxy\\n")
+        sys.exit(1)
     elif mode == "usage_limit":
         sys.stderr.write("prompt echo\\nERROR: You've hit your usage limit.\\n")
         sys.exit(1)

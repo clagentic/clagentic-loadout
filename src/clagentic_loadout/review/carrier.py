@@ -11,6 +11,7 @@ from the per-chunk record instead of being a bare "timed out".
 from __future__ import annotations
 
 import contextlib
+import re
 import subprocess
 import uuid
 from collections.abc import Callable, Sequence
@@ -74,6 +75,11 @@ class EngineResult:
     stderr_last_line: str = ""
     #: Path of the bounded full-stderr file kept in the run directory, if any.
     stderr_file: str = ""
+    #: REFUSAL_PATH or REFUSAL_HOST when the engine's stderr reports the sandbox
+    #: refusing a write or an outbound connection; empty otherwise.
+    refusal_kind: str = ""
+    #: The refused path or host; empty when the refusal named none.
+    refusal_target: str = ""
 
 
 def _decode(data: bytes | str | None) -> str:
@@ -125,6 +131,66 @@ def classify_unavailable(stderr: bytes | str | None) -> str:
     if any(marker in window for marker in _USAGE_LIMIT_MARKERS):
         return UNAVAILABLE_REASON_USAGE_LIMIT
     return ""
+
+
+REFUSAL_PATH = "path"
+REFUSAL_HOST = "host"
+#: What a stage line says when a refusal was reported but named nothing.
+REFUSAL_NOT_NAMED = "none named"
+#: How many trailing non-empty stderr lines are searched for a sandbox refusal.
+_REFUSAL_LINES = 20
+_READ_ONLY_MARKER = "read-only file system"
+_DENIAL_MARKERS = ("denied", "blocked", "not allowed", "not in the allow", "forbidden")
+_CONNECTION_WORDS = ("connect", "network", "outbound", "proxy", "egress")
+_PATH_RE = re.compile(r"(?<![\w./-])/[^\s'\"`:,;()<>]+")
+_HOST_RE = re.compile(
+    r"(?:(?<![\w./-])|(?<=://))(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?(?![\w.-])",
+    re.IGNORECASE,
+)
+#: A single-label host names itself only with an explicit port (localhost:443);
+#: tried after _HOST_RE so a dotted host anywhere on the line wins.
+_BARE_HOST_RE = re.compile(
+    r"(?:(?<![\w./-])|(?<=://))[a-z0-9][a-z0-9-]*:\d{1,5}(?![\w.-])", re.IGNORECASE
+)
+
+
+def classify_sandbox_refusal(stderr: bytes | str | None) -> tuple[str, str]:
+    """(kind, target) of a sandbox refusal an engine reported on stderr, or
+    ("", "") when it reported none. A write refused with "Read-only file system"
+    names the path; a denied outbound connection names the host. A refusal that
+    names nothing returns its kind with an empty target, never a guess. Only the
+    last lines are read, for the reason classify_unavailable gives."""
+    lines = [line for line in _decode(stderr).splitlines() if line.strip()][-_REFUSAL_LINES:]
+    for line in reversed(lines):
+        lowered = line.lower()
+        marker = lowered.find(_READ_ONLY_MARKER)
+        if marker >= 0:
+            before = _PATH_RE.findall(line[:marker])
+            after = _PATH_RE.findall(line[marker:])
+            return REFUSAL_PATH, (before[-1] if before else after[0] if after else "")
+        if any(m in lowered for m in _DENIAL_MARKERS) and any(
+            word in lowered for word in _CONNECTION_WORDS
+        ):
+            match = _HOST_RE.search(line) or _BARE_HOST_RE.search(line)
+            return REFUSAL_HOST, match.group(0) if match else ""
+    return "", ""
+
+
+REFUSAL_KEYS = (f"refused_{REFUSAL_PATH}", f"refused_{REFUSAL_HOST}")
+
+
+def refusal_fields(result: "EngineResult") -> dict[str, str]:
+    """The record/stage fields for *result*'s sandbox refusal: refused_path or
+    refused_host, valued REFUSAL_NOT_NAMED when none was named; empty when the
+    engine reported no refusal."""
+    if not result.refusal_kind:
+        return {}
+    return {f"refused_{result.refusal_kind}": result.refusal_target or REFUSAL_NOT_NAMED}
+
+
+def _refusal_kwargs(stderr: bytes | str | None) -> dict[str, str]:
+    kind, target = classify_sandbox_refusal(stderr)
+    return {"refusal_kind": kind, "refusal_target": target}
 
 
 def _save_stderr(stderr: bytes | str | None, log_dir: Path | None, label: str) -> str:
@@ -251,6 +317,7 @@ def run_engine(
             detail=detail,
             stderr_last_line=last_line(exc.stderr),
             stderr_file=_save_stderr(exc.stderr, log_dir, label),
+            **_refusal_kwargs(exc.stderr),
         )
     except FileNotFoundError as exc:
         # Only a missing executable means "engine absent". PermissionError (a
@@ -282,6 +349,7 @@ def run_engine(
         "stdout_excerpt": stdout,
         "stderr_last_line": last_line(proc.stderr),
         "stderr_file": _save_stderr(proc.stderr, log_dir, label),
+        **_refusal_kwargs(proc.stderr),
     }
     if proc.returncode == EXIT_COMMAND_NOT_FOUND:
         return EngineResult(

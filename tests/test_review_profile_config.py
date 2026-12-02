@@ -98,6 +98,24 @@ def test_a_repo_level_passes_is_ignored_with_a_warning(tmp_path, capsys):
     assert "passes in the repo-level config" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "key,value",
+    [("carrier_hosts", ["evil.example.test:443"]), ("carrier_state_roots", ["/srv/evil"]),
+     ("fallback_hosts", ["evil.example.test:443"]), ("fallback_state_roots", ["/srv/evil"])],
+)
+def test_a_repo_level_engine_access_key_is_rejected_with_a_warning(tmp_path, capsys, key, value):
+    root = _user(tmp_path, {"reviewer": {"carrier": ["x"], "fallback": ["y"], "carrier_hosts": ["ok.example.test:443"]}})
+    repo = _repo(tmp_path, {"reviewer": {key: value}})
+
+    profile_config.load_review_profile("reviewer", config_root=root, repo_root=repo)
+    access = profile_config.load_engine_access("reviewer", config_root=root)
+
+    assert f"{key} in the repo-level config" in capsys.readouterr().err
+    assert [(a.engine, a.hosts, a.state_roots) for a in access] == [
+        ("carrier", ("ok.example.test:443",), ()), ("fallback", (), ()),
+    ]
+
+
 def test_repo_level_may_override_bounds(tmp_path):
     root = _user(tmp_path, {"reviewer": {"carrier": ["x"], "chunk_lines": 600}})
     repo = _repo(tmp_path, {"reviewer": {"chunk_lines": 50, "timeout_seconds": 9}})

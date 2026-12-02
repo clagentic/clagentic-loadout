@@ -582,6 +582,35 @@ def test_a_local_setup_failure_is_not_retried_and_blocks_at_once(env, capsys, tm
     assert "cannot run" in payload["detail"]
 
 
+@pytest.mark.parametrize(
+    "mode,field,value,absent",
+    [
+        ("refused_write", "refused_path", "/srv/my-review-cli/sessions", "refused_host"),
+        ("refused_host", "refused_host", "review.example.test:443", "refused_path"),
+        ("refused_host_unnamed", "refused_host", "none named", "refused_path"),
+        ("refused_single_label", "refused_host", "modelhost:443", "refused_path"),
+        ("refused_url", "refused_host", "api.example.test", "refused_path"),
+        ("refused_url_port", "refused_host", "api.example.test:8443", "refused_path"),
+        ("exit1", None, None, "refused_host"),
+    ],
+)
+def test_a_sandbox_refusal_in_engine_stderr_is_named_on_the_stage_line(
+    env, capsys, mode, field, value, absent
+):
+    env.configure(carrier_mode=mode, max_attempts=1)
+
+    code, payload = env.run(capsys=capsys)
+
+    assert code == 20
+    stage = next(s for s in payload["stages"] if s["stage"] == "chunk-1")
+    assert absent not in stage
+    if field is None:
+        assert "refused_path" not in stage
+    else:
+        assert stage[field] == value
+        assert payload[field] == value
+
+
 def test_findings_order_is_the_same_for_a_resumed_run_and_a_fresh_run(env, capsys, tmp_path):
     env.diff = make_diff({"a.py": 6, "STALL_ME.py": 6, "c.py": 6})
     env.configure(carrier_mode="stall_marker", timeout_seconds=3, chunk_lines=14)
