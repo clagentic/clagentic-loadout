@@ -1,0 +1,51 @@
+"""gate_verbs -- the verbs that write a store a gate reads, as the argv prefixes
+that start them.
+
+Each of these verbs runs the repository's own declared command through
+``child_sandbox`` and writes its record from fixed code, so the verb itself has to
+run outside a role's shell sandbox: the role layer lists exactly these prefixes as
+``sandbox.excludedCommands`` and as exact-prefix ``Bash`` allow rules, for every
+role. The list is the same for every role; it never names a caller.
+
+``run_verify_entry`` also reads it: an entry whose argv starts with one of these
+prefixes is itself a gate verb and sandboxes its own child, so it is not wrapped a
+second time (a second wrap would leave it unable to write its store).
+
+Verb to store: ``test run`` writes the test reports, ``lint run`` and ``build run``
+the check reports, and ``push`` the verdict record of its verification.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+#: argv prefixes, one per way each verb is started (the umbrella command and the
+#: standalone command of push).
+GATE_STORE_VERBS: tuple[tuple[str, ...], ...] = (
+    ("clagentic-loadout", "test", "run"),
+    ("clagentic-loadout", "lint", "run"),
+    ("clagentic-loadout", "build", "run"),
+    ("clagentic-loadout", "push"),
+    ("loadout-push",),
+)
+
+
+def excluded_commands() -> list[str]:
+    """The ``sandbox.excludedCommands`` entries: each prefix followed by `` *``, the
+    form the runtime matches as a command prefix (a bare prefix, without the
+    wildcard, matches nothing)."""
+    return [f"{' '.join(prefix)} *" for prefix in GATE_STORE_VERBS]
+
+
+def allow_rules() -> list[str]:
+    """The ``permissions.allow`` rules: one exact-prefix ``Bash`` rule per verb."""
+    return [f"Bash({' '.join(prefix)} *)" for prefix in GATE_STORE_VERBS]
+
+
+def is_gate_verb(argv: Sequence[str]) -> bool:
+    """True when *argv* starts with a gate-store verb prefix. The first word must be
+    the bare command name, never a path."""
+    return any(tuple(argv[: len(prefix)]) == prefix for prefix in GATE_STORE_VERBS)
+
+
+__all__ = ["GATE_STORE_VERBS", "allow_rules", "excluded_commands", "is_gate_verb"]

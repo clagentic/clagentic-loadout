@@ -13,8 +13,14 @@ The hosts and state roots a role's review engines declare (review profile keys
 ``<engine>_hosts`` and ``<engine>_state_roots``) join the host list and
 permissions.additionalDirectories through the same two paths.
 
-There is no shell-command allow rule: sandboxed commands are auto-allowed by the
-runtime and the sandbox is the bound.
+Sandboxed commands are auto-allowed by the runtime and the sandbox is the bound;
+there is no command allow list as a bound. The one exception is the list of verbs
+that write a store a gate reads (``gate_verbs``): every layer, whatever the role,
+lists exactly those argv prefixes in ``sandbox.excludedCommands`` and as exact-prefix
+``Bash`` allow rules, so the verb runs outside the shell sandbox with no prompt.
+The verb runs the repository's own command inside a sandbox of its own
+(``child_sandbox``) and writes its record from fixed code; no write root on the gate
+stores is granted for it.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
+from clagentic_loadout import gate_verbs
 from clagentic_loadout.review.profile_config import ReviewProfileError, load_engine_access
 from clagentic_loadout.session.config import (
     CONFIG_SECTION,
@@ -97,6 +104,16 @@ def host_rules(hosts: Sequence[str]) -> tuple[list[str], list[str]]:
     return allowed, web_rules
 
 
+def credential_paths_for(profile: SessionProfile, role: str | None = None) -> list[str]:
+    """The resolved credential path list: the shared entries plus those of *role*.
+    With no *role* it is the shared entries plus those of every role, the
+    role-independent set a caller that does not know its role masks."""
+    if role is not None:
+        role_lists = profile.roles.get(role) or RoleLists()
+        return _merged(profile.shared.credential_paths, role_lists.credential_paths)
+    return _merged(profile.shared.credential_paths, *(r.credential_paths for r in profile.roles.values()))
+
+
 def resolve_scratch_root(template: str, role: str) -> str:
     resolved = template.replace(ROLE_PLACEHOLDER, role)
     if not os.path.isabs(resolved):
@@ -166,7 +183,7 @@ def build_layer(
     )
     warnings.extend(engine_warnings)
     hosts = _merged(profile.shared.hosts, role_lists.hosts, engine_hosts)
-    paths = _merged(profile.shared.credential_paths, role_lists.credential_paths)
+    paths = credential_paths_for(profile, role)
     servers = _merged(profile.shared.mcp_servers, role_lists.mcp_servers)
 
     allowed, web_rules = host_rules(hosts)
@@ -195,13 +212,14 @@ def build_layer(
             "enableWeakerNestedSandbox": profile.weaker_nested_sandbox,
             "network": {"allowedDomains": allowed},
             "filesystem": {"denyRead": deny_read},
+            "excludedCommands": gate_verbs.excluded_commands(),
         },
         "permissions": {
             "defaultMode": profile.default_mode,
             "additionalDirectories": _merged(
                 [scratch], state_roots_for(role, config_root=config_root), engine_roots
             ),
-            "allow": [*web_rules, *(f"mcp__{name}" for name in servers)],
+            "allow": [*web_rules, *(f"mcp__{name}" for name in servers), *gate_verbs.allow_rules()],
             "deny": deny_rules,
         },
     }

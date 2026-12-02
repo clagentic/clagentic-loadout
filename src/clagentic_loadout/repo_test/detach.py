@@ -8,9 +8,9 @@ caller exiting and the caller's process group being killed. It then adds a
 boot id) so a reader can tell a run still going from one that died.
 
 The supervisor is this module run with ``-m``. It does what a foreground run does
-after its checks, through ``run_cmd.finish_run``: the same scratch directory, the
-same user-id sampling of the command's session and the same report verification,
-so a detached run is held to the trust checks a foreground run is.
+after its checks, through ``run_cmd.finish_run``: the same sandbox and output
+directory, the same user-id sampling of the command's session and the same report
+verification, so a detached run is held to the trust checks a foreground run is.
 
 The test command runs in a session of its own, so ending the supervisor's session
 does not reach it. The supervisor records each command it starts in
@@ -50,6 +50,7 @@ def _job_of(prepared: PreparedRun) -> str:
             "timeout_seconds": prepared.timeout_seconds,
             "timeout_source": prepared.timeout_source,
             "report_format": prepared.report_format,
+            "network": prepared.network,
         }
     )
 
@@ -69,6 +70,7 @@ def _prepared_of(job: str) -> PreparedRun:
         timeout_seconds=data["timeout_seconds"],
         timeout_source=data.get("timeout_source") or TIMEOUT_FROM_DEFAULT,
         report_format=data.get("report_format") or REPORT_JUNIT,
+        network=bool(data.get("network")),
         # The supervisor prints no summary, so it has no use for the provenance.
         recorded={},
     )

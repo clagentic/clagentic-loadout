@@ -2,6 +2,13 @@
 JUnit report, reachable by whatever user the command ends up running as, and the
 checks that the report found there was written by that command.
 
+NOTE: ``test run`` no longer places the report in a directory made by
+``create_scratch``. The command runs in the sandbox of ``child_sandbox`` and writes
+its report into that sandbox's one output directory (``scratch_in`` names the report
+inside it), which only the sandbox can write; ``collect_report`` and the origin
+checks below still apply to it unchanged. ``create_scratch`` is no longer called by
+a verb; it stays with its own tests until a follow-up removes it.
+
 The run record under the reports root is owner-only, and a declared command may
 re-execute itself as a different unprivileged user partway through, so the
 runner cannot hand the report path inside that record to the command. Instead
@@ -108,6 +115,12 @@ def create_scratch() -> ReportScratch:
     except OSError:
         shutil.rmtree(directory, ignore_errors=True)
         raise
+    return ReportScratch(directory, directory / _REPORT_NAME)
+
+
+def scratch_in(directory: Path) -> ReportScratch:
+    """The scratch of a directory somebody else made and owns, such as the output
+    directory of a sandboxed run: the report name inside it is the usual one."""
     return ReportScratch(directory, directory / _REPORT_NAME)
 
 
@@ -225,4 +238,5 @@ __all__ = [
     "collect_report",
     "create_scratch",
     "remove_scratch",
+    "scratch_in",
 ]

@@ -9,7 +9,10 @@ in the run and never returned, so none of these can be mistaken for it.
   71  run: the repository has no valid profile
   72  run: the profile does not declare what this run needs (names the key)
   73  run: the command could not run, passed its timeout (state timed_out), or left
-      no readable JUnit report
+      no readable JUnit report. Also a host that cannot build the sandbox the command
+      runs in (the sandbox executable is absent, cannot start, or does not bound
+      writes): the message names the executable and the failed check, and the
+      command never ran
   74  run: the run could not be recorded under the reports root; stop: the stopped
       record could not be written
   75  report: the reports root is missing, or holds no matching run
