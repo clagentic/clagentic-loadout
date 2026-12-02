@@ -9,6 +9,10 @@ and the matching rule cannot drift apart:
   tool_only_paths  -> Read(//<path>), Edit(//<path>) only (shell commands can read it)
   hosts            -> sandbox.network.allowedDomains, WebFetch(domain:<hostname>)
 
+The hosts and state roots a role's review engines declare (review profile keys
+``<engine>_hosts`` and ``<engine>_state_roots``) join the host list and
+permissions.additionalDirectories through the same two paths.
+
 There is no shell-command allow rule: sandboxed commands are auto-allowed by the
 runtime and the sandbox is the bound.
 """
@@ -20,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
+from clagentic_loadout.review.profile_config import ReviewProfileError, load_engine_access
 from clagentic_loadout.session.config import (
     CONFIG_SECTION,
     KEY_CREDENTIAL_PATHS,
@@ -102,6 +107,47 @@ def resolve_scratch_root(template: str, role: str) -> str:
     return resolved
 
 
+def engine_access_for(
+    role: str, review_profiles: Sequence[str] | None, *, config_root: str | Path | None
+) -> tuple[list[str], list[str], list[str]]:
+    """(hosts, state roots, warnings) the review engines a role's layer carries
+    declare. *review_profiles* None means the profile named after the role, when
+    the deployment configures one; a role with no review profile gets nothing and
+    no warning. An engine that declares no host or no root is named in a warning
+    and nothing is guessed for it."""
+    names = [role] if review_profiles is None else list(review_profiles)
+    hosts: list[str] = []
+    roots: list[str] = []
+    warnings: list[str] = []
+    for name in names:
+        try:
+            access = load_engine_access(name, config_root=config_root)
+        except ReviewProfileError as exc:
+            raise SessionConfigError(str(exc)) from exc
+        if access is None:
+            if review_profiles is not None:
+                warnings.append(
+                    f"review profile {name!r} listed for role {role!r} is not defined under "
+                    f"review.profiles; no engine host or root was added"
+                )
+            continue
+        for engine in access:
+            missing = [
+                label
+                for label, declared in (("hosts", engine.hosts), ("state roots", engine.state_roots))
+                if not declared
+            ]
+            if missing:
+                warnings.append(
+                    f"review profile {name!r} engine {engine.engine!r} declares no "
+                    f"{' and no '.join(missing)} ({engine.engine}_hosts, "
+                    f"{engine.engine}_state_roots); none was added for it"
+                )
+            hosts = _merged(hosts, engine.hosts)
+            roots = _merged(roots, engine.state_roots)
+    return hosts, roots, warnings
+
+
 def build_layer(
     profile: SessionProfile,
     role: str,
@@ -117,7 +163,11 @@ def build_layer(
             f"role {role!r} has no entry under {CONFIG_SECTION}.roles; the shared lists apply"
         )
         role_lists = RoleLists()
-    hosts = _merged(profile.shared.hosts, role_lists.hosts)
+    engine_hosts, engine_roots, engine_warnings = engine_access_for(
+        role, role_lists.review_profiles, config_root=config_root
+    )
+    warnings.extend(engine_warnings)
+    hosts = _merged(profile.shared.hosts, role_lists.hosts, engine_hosts)
     paths = _merged(profile.shared.credential_paths, role_lists.credential_paths)
     servers = _merged(profile.shared.mcp_servers, role_lists.mcp_servers)
 
@@ -151,7 +201,7 @@ def build_layer(
         "permissions": {
             "defaultMode": profile.default_mode,
             "additionalDirectories": _merged(
-                [scratch], state_roots_for(role, config_root=config_root)
+                [scratch], state_roots_for(role, config_root=config_root), engine_roots
             ),
             "allow": [*web_rules, *(f"mcp__{name}" for name in servers)],
             "deny": deny_rules,

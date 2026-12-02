@@ -21,6 +21,8 @@ read, so a cloned repository cannot steer a session's sandbox.
           credential_paths: []
           tool_only_paths: []
           mcp_servers: []
+          review_profiles: [reviewer]            # per role only; default: the profile named
+                                                 # after the role, when one is configured
 
 Roles are opaque keys: they are never checked against a roster. A malformed
 value raises ``SessionConfigError`` naming the key and the value it resolved to;
@@ -51,6 +53,7 @@ KEY_CREDENTIAL_PATHS = "credential_paths"
 KEY_TOOL_ONLY_PATHS = "tool_only_paths"
 KEY_MCP_SERVERS = "mcp_servers"
 KEY_ROLES = "roles"
+KEY_REVIEW_PROFILES = "review_profiles"
 
 REQUIRED_KEYS = (KEY_SCRATCH_ROOT,)
 _LIST_KEYS = (KEY_HOSTS, KEY_CREDENTIAL_PATHS, KEY_TOOL_ONLY_PATHS, KEY_MCP_SERVERS)
@@ -65,7 +68,7 @@ _KNOWN_KEYS = frozenset(
         *_LIST_KEYS,
     }
 )
-_KNOWN_ROLE_KEYS = frozenset(_LIST_KEYS)
+_KNOWN_ROLE_KEYS = frozenset({*_LIST_KEYS, KEY_REVIEW_PROFILES})
 
 DEFAULT_RUNTIME_COMMAND = "claude"
 # The approved model's edit auto-accept. The runtime owns its mode names, so the
@@ -84,6 +87,10 @@ class RoleLists:
     credential_paths: tuple[str, ...] = ()
     tool_only_paths: tuple[str, ...] = ()
     mcp_servers: tuple[str, ...] = ()
+    #: Review profile names whose engines this role's layer carries. None: the
+    #: key is unset and the profile named after the role applies if one exists;
+    #: an empty tuple carries none. Per-role only, never shared.
+    review_profiles: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -168,6 +175,11 @@ def _role_lists(raw: dict, where: str) -> RoleLists:
             raw.get(KEY_TOOL_ONLY_PATHS), f"{where}{KEY_TOOL_ONLY_PATHS}", absolute=True
         ),
         mcp_servers=_check_str_list(raw.get(KEY_MCP_SERVERS), f"{where}{KEY_MCP_SERVERS}"),
+        review_profiles=(
+            _check_str_list(raw.get(KEY_REVIEW_PROFILES), f"{where}{KEY_REVIEW_PROFILES}")
+            if where and raw.get(KEY_REVIEW_PROFILES) is not None
+            else None
+        ),
     )
 
 

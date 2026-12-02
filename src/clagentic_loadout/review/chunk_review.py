@@ -34,9 +34,11 @@ from clagentic_loadout.review.carrier import (
     KIND_FAILED,
     KIND_TIMEOUT,
     KIND_UNAVAILABLE,
+    REFUSAL_KEYS,
     EngineResult,
     Runner,
     excerpt,
+    refusal_fields,
     run_engine_with_retry,
     run_in_process_group,
 )
@@ -49,7 +51,7 @@ from clagentic_loadout.review.findings_contract import (
     output_contract,
     parse_chunk_output,
 )
-from clagentic_loadout.review.profile_config import ReviewProfile
+from clagentic_loadout.review.profile_config import ENGINE_CARRIER, ENGINE_FALLBACK, ReviewProfile
 
 REASON_MODEL_UNAVAILABLE = "MODEL_UNAVAILABLE"
 REASON_CHUNK_TIMEOUT = "CHUNK_TIMEOUT"
@@ -58,9 +60,6 @@ REASON_OUTPUT_INVALID = "OUTPUT_INVALID"
 
 STATUS_OK = "ok"
 STATUS_FAILED = "failed"
-
-ENGINE_CARRIER = "carrier"
-ENGINE_FALLBACK = "fallback"
 
 #: Run-directory subfolder holding the bounded full stderr of failed calls.
 CARRIER_LOG_DIRNAME = "carrier-logs"
@@ -140,6 +139,7 @@ def _failure(
         stderr_last_line=result.stderr_last_line,
         stderr_file=result.stderr_file,
         reply_excerpt=excerpt(reply) if reply else result.stdout_excerpt,
+        **refusal_fields(result),
     )
     return record
 
@@ -323,7 +323,11 @@ def _fallback_after_carrier_failure(
     fallback = profile.fallback or ()
     carrier_failure = {
         key: failed.get(key)
-        for key in ("exit_code", "detail", "stderr_last_line", "stderr_excerpt", "stderr_file")
+        for key in (
+            "exit_code", "detail", "stderr_last_line", "stderr_excerpt", "stderr_file",
+            *REFUSAL_KEYS,
+        )
+        if key in failed or key not in REFUSAL_KEYS
     }
     record = _new_record(chunk, failed["attempts"])
     finished = _run_one_engine(

@@ -789,6 +789,16 @@ base commit must be present in that repository (see
    `stderr_file`, a bounded copy (last 256 KiB) of the full stderr under
    `carrier-logs/` in the run directory.
 
+   *Sandbox refusals.* When a failed engine's stderr (its last 20 non-empty
+   lines) reports the sandbox refusing a write (`Read-only file system (os error
+   30)`) or an outbound connection (a denial naming the connection), the chunk's
+   stage line, the chunk record and the blocked result carry `refused_path=<path>`
+   or `refused_host=<host[:port]>`, read from the engine's own stderr. A refusal
+   that names no path or host reads `none named`; nothing is guessed. Run inside a
+   `loadout-session` layer, the fix is declaring that path or host on the review
+   profile (`carrier_state_roots`, `carrier_hosts`, and the `fallback_` pair; see
+   [session-profile.md](session-profile.md#review-engines-in-a-role-layer)).
+
    *Quota-exhausted carrier.* A carrier whose stderr ends with a usage-limit
    message (`usage_limit_exceeded` or `hit your usage limit`) is treated as
    unavailable, not as a retriable failure: no retry is spent on it, the chunk
@@ -1067,6 +1077,10 @@ review:
       defect_class: true                          # optional; false: no defect classes (default true)
       guidance_in_comment: true                   # optional; false: no Class guidance section (default true)
       passes: 1                                   # optional; integer >= 1, independent passes of a full review (default 1)
+      carrier_hosts: ["review.example.com:443"]   # optional; hosts the carrier connects to (host or host:port)
+      carrier_state_roots: ["/srv/my-review-cli"] # optional; absolute directories the carrier writes
+      fallback_hosts: ["other.example.com:443"]   # optional; the same for the fallback
+      fallback_state_roots: ["/srv/my-other-cli"] # optional; the same for the fallback
 ```
 
 The repo-level config (`.clagentic/loadout/config.yaml`, same
@@ -1089,7 +1103,10 @@ and `churn_count` (see [Churn breaker](#churn-breaker)) are deployment-only: a
 repo-level value is ignored with a warning, since a repository under review must not
 be able to switch the breaker off or change what it counts. `defect_class` and `guidance_in_comment` (see
 [Defect classes and class guidance](#defect-classes-and-class-guidance)) are
-deployment-only for the same reason, and so is `passes`.
+deployment-only for the same reason, and so is `passes`. The four engine access keys
+(`carrier_hosts`, `carrier_state_roots`, `fallback_hosts`, `fallback_state_roots`) are
+deployment-only too: they widen a session's sandbox, so a repo-level value is ignored
+with a warning on stderr. `loadout-session` reads them; `loadout-review` itself does not.
 
 **Passes.** `review.profiles.<name>.passes` (an integer of 1 or more, default **1**) is how
 many independent passes `run` makes of a full review. Pass 0 is keyed exactly as the single
@@ -4167,6 +4184,10 @@ loadout does not know, gets the scratch root only.
 | `reviewer`, `security-reviewer` (`security`) | `review-runs`, `review-records`, `review-evidence`, `verdict-records` | `loadout-review`, `loadout-review-post`, review evidence keeping, verdict records |
 | `release-manager` (`merger`) | `verdict-records`, `merge-trees`, `detached-pre-checks`, `test-reports`, `check-reports` | `loadout-merge` record gate, tool merge trees, detached pre-checks, test and check runs |
 | `coordinator`, `troubleshooter` (`analysis`), `observer`, `researcher` (`research`), `sysadmin` (`infra`) | none | no loadout state |
+
+**Review engines.** A role whose layer runs `loadout-review` also gets the state roots and
+hosts its review engines declare, read from the user-level review profile; see
+[session-profile.md](session-profile.md#review-engines-in-a-role-layer).
 
 The rulings registry is a deployment-configured file, not loadout state: it is never
 granted here, and a deployment that records rulings under a layer lists its location in its

@@ -45,6 +45,7 @@ session_profile:
       credential_paths: [/etc/example/role-a.env]
       tool_only_paths: [/etc/example/role-a-tool-only.env]
       mcp_servers: [tickets]
+      review_profiles: [reviewer]       # per role only; see "Review engines in a role layer"
 ```
 
 Role lists are added to the shared lists, de-duplicated, order kept. A role with no
@@ -154,6 +155,44 @@ A built layer for a synthetic role:
   }
 }
 ```
+
+## Review engines in a role layer
+
+A role that runs `loadout-review` inside the sandbox needs each configured review
+engine (carrier and fallback) to reach its model host and write its state home. Both
+come from the user-level review profile, never from code:
+
+```yaml
+review:
+  profiles:
+    reviewer:
+      carrier: ["my-review-cli"]
+      carrier_hosts: [review.example.com:443]     # host or host:port
+      carrier_state_roots: [/srv/my-review-cli]   # absolute directories
+      fallback: ["my-other-cli"]
+      fallback_hosts: [other.example.com:443]
+      fallback_state_roots: [/srv/my-other-cli]
+session_profile:
+  roles:
+    lane-role:
+      review_profiles: [reviewer]   # optional
+```
+
+- `roles.<role>.review_profiles` lists the review profiles whose engines the role's layer
+  carries. Unset, the profile named after the role applies when the deployment
+  configures one; `[]` carries none. A role with no review profile gets a layer
+  identical to the one built without this feature.
+- The declared hosts join `sandbox.network.allowedDomains` and the matching
+  `WebFetch(domain:<hostname>)` allow through the same path as `hosts`, including the
+  same-host pin. The declared roots join `permissions.additionalDirectories`.
+- An engine that declares no hosts or no state roots yields a warning on stderr naming
+  the profile and the engine; no host is guessed. A listed profile that is not defined
+  also warns.
+- Side-traffic hosts an engine may contact stay out unless the profile lists them.
+- The four keys are user-level only. A repo-level value is ignored with a warning.
+- When an engine still fails on a sandbox refusal, `loadout-review run` names the refused
+  path or host on the chunk's stage line (`refused_path`, `refused_host`); see
+  [verbs.md](verbs.md).
 
 ## Writing and launching
 

@@ -33,7 +33,7 @@ from typing import Any
 
 from clagentic_loadout.acquire.contract import AcquiredPr
 from clagentic_loadout.review.atomic_io import write_json_atomic as _write_json
-from clagentic_loadout.review.carrier import Runner, run_in_process_group
+from clagentic_loadout.review.carrier import REFUSAL_KEYS, Runner, run_in_process_group
 from clagentic_loadout.review.chunk_review import (
     CARRIER_LOG_DIRNAME,
     ENGINE_FALLBACK,
@@ -333,6 +333,17 @@ def _stage_note(record: dict[str, Any]) -> str | None:
             return f"{own} ({context})"
         return own or context
     return context
+
+
+def _refusal_of(record: dict[str, Any]) -> dict[str, str]:
+    """The refused_path / refused_host a chunk's engine reported, from the record
+    itself or, when a fallback answered, from the carrier's failure. Empty when
+    no engine reported a sandbox refusal."""
+    for source in (record, record.get("carrier_failure") or {}):
+        found = {key: source[key] for key in REFUSAL_KEYS if source.get(key)}
+        if found:
+            return found
+    return {}
 
 
 def _engine_summary(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
@@ -638,6 +649,7 @@ def _run_pass(
                     reason=record.get("reason"),
                     engine=record.get("engine"),
                     note=_stage_note(record),
+                    **_refusal_of(record),
                 )
 
     blocking = [
@@ -667,6 +679,7 @@ def _run_pass(
             stderr_excerpt=first.get("stderr_excerpt"),
             stderr_last_line=first.get("stderr_last_line"),
             stderr_file=first.get("stderr_file"),
+            **_refusal_of(first),
             carrier_stderr_file=first.get("carrier_stderr_file"),
             fallback_stderr_file=first.get("fallback_stderr_file"),
             carrier_failure=first.get("carrier_failure"),
