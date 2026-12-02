@@ -76,6 +76,10 @@ test:
   declares it records `prepare` (`command`, `exit_code`) in the result, and `test report
   --summary` shows it. Without the key a run is recorded exactly as before. Loadout ships no
   default prepare command.
+- `network` is optional (`true` or `false`, default `false`) and declares that the prepare step
+  and the commands need the network. They run in a sandbox with the filesystem read-only and no
+  network (see [`test run`](#test-run)); `true` turns the network on for the block, and the run
+  record's `sandbox.network` reads `declared by the repository`.
 - `report_format` is optional and applies to every mode and tier of the block: `junit` (the
   default, and what a block without the key means) or `go-test-json`. Any other value makes the
   profile invalid, naming `test.report_format`. Under `go-test-json` the command writes an event
@@ -176,7 +180,7 @@ the run is then refused (for example the result cannot be recorded): it reads
 | `70` | The tests failed: a failing test, or a non-zero command exit. |
 | `71` | The repository has no valid profile. |
 | `72` | The profile does not declare what this run needs; the message names the key. |
-| `73` | The command could not run (not found), passed its timeout (the run reads `timed_out`), or left no readable JUnit report. |
+| `73` | The command could not run (not found), passed its timeout (the run reads `timed_out`), or left no readable JUnit report. Also a host that cannot build the sandbox the command runs in: the message names the executable and the failed check, nothing is recorded and the command never runs. |
 | `74` | The run could not be recorded under the reports root. |
 | `78` | Refused: the tree is not the repository or commit given by `--expect-repo` / `--expect-head`. |
 
@@ -185,6 +189,18 @@ With `--detach`, the table applies to the checks that run before the start (`1`,
 exit code is `0`. See "Detached runs".
 
 The command's own exit code is recorded in the run and is never this verb's exit code.
+
+### The command runs in a sandbox
+
+The prepare step and the command run inside a sandbox that loadout builds with the host's
+sandbox executable: the filesystem read-only, one fresh output directory as the only writable
+place (also its `TMPDIR`; the `{junit}` report lives there), a private process namespace, no
+network unless `test.network` is `true`, and the credential paths of the session profile hidden.
+Loadout, outside the sandbox, then reads the report from that directory with `O_NOFOLLOW`,
+parses it itself and writes the record; the directory is removed afterwards. A command that
+switches to another user cannot write its report, because the directory is private to the
+caller. Requirements, the failure reasons and what the sandbox does not bound:
+[session-profile.md](session-profile.md#gate-store-verbs-and-the-child-sandbox).
 
 ### Run timeout
 
