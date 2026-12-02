@@ -114,6 +114,14 @@ STUB_SCRIPT = textwrap.dedent(
         sys.stderr.write("prompt echo\\nERROR: outbound connection to review.example.test:443 "
                          "denied by the sandbox proxy\\n")
         sys.exit(1)
+    elif mode == "refused_url":
+        sys.stderr.write("prompt echo\\nERROR: outbound connection to https://api.example.test/v1 "
+                         "denied by the sandbox proxy\\n")
+        sys.exit(1)
+    elif mode == "refused_url_port":
+        sys.stderr.write("prompt echo\\nERROR: outbound connection to https://api.example.test:8443/v1 "
+                         "denied by the sandbox proxy\\n")
+        sys.exit(1)
     elif mode == "refused_host_unnamed":
         sys.stderr.write("prompt echo\\nERROR: outbound connection denied by the sandbox proxy\\n")
         sys.exit(1)

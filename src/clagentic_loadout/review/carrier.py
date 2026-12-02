@@ -144,7 +144,7 @@ _DENIAL_MARKERS = ("denied", "blocked", "not allowed", "not in the allow", "forb
 _CONNECTION_WORDS = ("connect", "network", "outbound", "proxy", "egress")
 _PATH_RE = re.compile(r"(?<![\w./-])/[^\s'\"`:,;()<>]+")
 _HOST_RE = re.compile(
-    r"(?<![\w./-])(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?(?![\w.-])",
+    r"(?:(?<![\w./-])|(?<=://))(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?(?![\w.-])",
     re.IGNORECASE,
 )
 

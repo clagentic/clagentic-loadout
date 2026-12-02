@@ -433,15 +433,23 @@ def _engine_section(carried):
         ({"rev": {k: v for k, v in ENGINES.items() if k != "carrier_hosts"}}, ["rev"],
          ["other.example.test:443"], ["/srv/my-review-cli", "/srv/my-other-cli"], "review profile 'rev' engine 'carrier' declares no hosts ("),
         ({"rev": ENGINES}, ["absent"], [], [], "review profile 'absent' listed for role 'role-a' is not defined"),
+        ({"rev": {**ENGINES, "carrier_state_roots": ["relative/dir"]}}, ["rev"], [], [],
+         "!carrier_state_roots"),
     ],
     ids=["listed", "default-by-role-name", "opted-out", "not-carried", "fallback-undeclared",
-         "carrier-no-host", "listed-but-undefined"],
+         "carrier-no-host", "listed-but-undefined", "malformed-declaration"],
 )
 def test_review_engine_hosts_and_roots_reach_the_layer(tmp_path, capsys, review, carried, hosts, roots, warn):
     plain, _ = built(tmp_path, capsys, _engine_section(None))
     section = _engine_section(carried)
     if carried is None:
         del section["roles"]["role-a"]["review_profiles"]
+    if warn and warn.startswith("!"):
+        # A malformed declaration is a config error naming the key and the value.
+        rc, out, err = run_layer(tmp_path, capsys, section, review=review)
+        assert rc == EXIT_CONFIG_INVALID and out == ""
+        assert warn[1:] in err and "relative/dir" in err
+        return
     layer, err = built(tmp_path, capsys, section, review=review)
     allowed, fetched = _host_forms(layer)
     assert allowed == [*plain["sandbox"]["network"]["allowedDomains"], *hosts]
@@ -455,14 +463,6 @@ def test_review_engine_hosts_and_roots_reach_the_layer(tmp_path, capsys, review,
         assert "warning" not in err
     if not hosts and not roots:
         assert layer == plain
-
-
-def test_a_malformed_engine_declaration_is_a_config_error(tmp_path, capsys):
-    bad = {"rev": {**ENGINES, "carrier_state_roots": ["relative/dir"]}}
-    rc, out, err = run_layer(tmp_path, capsys, _engine_section(["rev"]), review=bad)
-    assert rc == EXIT_CONFIG_INVALID
-    assert out == ""
-    assert "carrier_state_roots" in err and "relative/dir" in err
 
 
 def test_layer_without_write_writes_nothing(tmp_path, capsys):
