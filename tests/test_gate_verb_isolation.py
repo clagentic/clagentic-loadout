@@ -35,7 +35,7 @@ DROPPED = {
     "GIT_DIR": "/g",
     "GIT_SSH_COMMAND": "evil",
 }
-KEPT = {"HOME": "/home/u", "PATH": "/usr/bin", "LANG": "C", "CLAGENTIC_LOADOUT_SPECS_DIR": "/specs"}
+KEPT = {"HOME": "user-home", "PATH": "/usr/bin", "LANG": "C", "CLAGENTIC_LOADOUT_SPECS_DIR": "/specs"}
 
 
 def test_clean_environ_drops_the_loader_python_git_and_shell_startup_classes() -> None:

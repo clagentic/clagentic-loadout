@@ -4236,7 +4236,11 @@ per-language logic: only the declared argv runs.
 Each entry runs inside the child sandbox described in [session-profile.md](session-profile.md#gate-store-verbs-and-the-child-sandbox):
 filesystem read-only, a fresh private `TMPDIR`, no network unless the entry sets `network: true`
 (the report then records `network: true` for it). A host without the sandbox executable, or where
-it cannot start, exits `120` before any run is recorded and names the reason.
+it cannot start, exits `120` before any run is recorded and names the reason. The verb's own tools
+(the sandbox executable, `git`) come from a fixed tool search with an allow-listed environment, and
+started as its console script it restarts as `python -I` from a cleaned environment; see
+[the cleaned environment and its measured residuals](session-profile.md#the-unsandboxed-part-starts-from-a-cleaned-environment).
+The same applies to `test run` and to the verification inside `loadout-push`.
 
 ```
 $ clagentic-loadout lint run
