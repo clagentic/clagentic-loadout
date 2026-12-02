@@ -7,6 +7,7 @@ import json
 import os
 import stat
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,6 +17,10 @@ from clagentic_loadout.transcript.verb import EXIT_OK, EXIT_UNREADABLE_INPUT, ma
 
 SESSION = "sess-0001"
 AGENT = "a1b2c3"
+
+
+#: Passed as source or reason to write the record without that key at all.
+KEY_MISSING: Any = object()
 
 
 def _use(use_id: str, name: str, tool_input: dict, agent: str | None = None) -> str:
@@ -37,6 +42,10 @@ def _result(
     agent: str | None = None,
 ) -> str:
     perm = {"decision": decision, "source": source, "reasonType": reason}
+    if reason is KEY_MISSING:
+        del perm["reasonType"]
+    if source is KEY_MISSING:
+        del perm["source"]
     if rule_source:
         perm["ruleSource"] = rule_source
     rec = {
@@ -86,9 +95,31 @@ CLASS_ROWS = [
     ("reject", "user_reject", "other", None, "person-asked"),
     ("user_reject", "config", "other", None, "person-asked"),
     ("accept", "never_recorded", "other", None, "unclassified"),
-    ("accept", "user_permanent", "other", None, "unclassified"),
+    ("accept", "user_permanent", "other", None, "person-asked"),
     ("accept", None, None, None, "unclassified"),
     ("reject", "user_reject", "rule", None, "unclassified"),
+    ("accept", "hook", "hook", None, "rule-or-config"),
+    ("accept", "config", "other", None, "rule-or-config"),
+    ("accept", "config", "mode", None, "rule-or-config"),
+    ("accept", "config", KEY_MISSING, None, "rule-or-config"),
+    ("accept", "config", None, None, "rule-or-config"),
+    ("accept", "hook", "other", None, "unclassified"),
+    ("accept", "hook", KEY_MISSING, None, "unclassified"),
+    ("accept", "hook", None, None, "unclassified"),
+    ("deny", "hook", "hook", None, "unclassified"),
+    ("reject", "hook", "hook", None, "unclassified"),
+    ("accept", "config", "unrecorded_reason", None, "unclassified"),
+    ("accept", KEY_MISSING, KEY_MISSING, None, "unclassified"),
+    ("accept", "user_temporary", KEY_MISSING, None, "person-asked"),
+    ("accept", "user_temporary", None, None, "person-asked"),
+    ("accept", "user_temporary", "other", None, "person-asked"),
+    ("accept", "user_permanent", KEY_MISSING, None, "person-asked"),
+    ("accept", "user_permanent", None, None, "person-asked"),
+    ("accept", "user_permanent", "unrecorded_reason", None, "person-asked"),
+    ("accept", "user_permanent", "rule", "userSettings", "rule-or-config"),
+    ("accept", "user_temporary", "rule", "session", "rule-or-config"),
+    ("reject", "user_reject", None, None, "person-asked"),
+    ("user_reject", "user_temporary", "other", None, "person-asked"),
 ]
 
 
@@ -363,6 +394,40 @@ def test_text_and_json_output_on_a_mixed_session(tmp_path, capsys):
         ("person-asked", "main", "Bash"),
         ("unclassified", "main", "Write"),
     ]
+
+
+def test_hook_allowed_session_has_no_unclassified_and_keeps_source_visible(tmp_path, capsys):
+    commands = ["find . -name a", "loadout-transcript decisions x", "send-input --help"]
+    lines = []
+    for n, command in enumerate(commands):
+        lines += [_use(f"h{n}", "Bash", {"command": command}), _result(f"h{n}", "hook", "hook")]
+    lines += [_use("c1", "Bash", {"command": "echo hi"}), _result("c1", "config", "other")]
+    lead = _lead(tmp_path, lines)
+
+    rc, out, _ = _run(["decisions", str(lead)], capsys)
+
+    assert rc == EXIT_OK
+    assert "unclassified: 0" in out and "person-asked: 0" in out and "rule-or-config: 4" in out
+    assert "accept/hook/hook: 3 (rule-or-config)" in out
+    assert "accept/config/other: 1 (rule-or-config)" in out
+    assert "listed (person-asked and unclassified): 0" in out
+
+
+def test_answered_card_is_person_asked_beside_hook_allows(tmp_path, capsys):
+    lines = []
+    for n in range(3):
+        lines += [_use(f"h{n}", "Bash", {"command": f"find . -name {n}"}), _result(f"h{n}", "hook", "hook")]
+    lines += [_use("c1", "Bash", {"command": "touch card"}), _result("c1", "user_temporary", None)]
+    lead = _lead(tmp_path, lines)
+
+    rc, out, _ = _run(["decisions", str(lead)], capsys)
+
+    assert rc == EXIT_OK
+    assert "person-asked: 1" in out and "unclassified: 0" in out and "rule-or-config: 3" in out
+    assert "accept/hook/hook: 3 (rule-or-config)" in out
+    assert "accept/user_temporary/None: 1 (person-asked)" in out
+    assert "listed (person-asked and unclassified): 1" in out
+    assert '    input: {"command": "touch card"}' in out
 
 
 def test_usage_error_exits_one(capsys):
