@@ -1,0 +1,476 @@
+"""The child sandbox of the gate-store verbs, through the real launcher and the real
+verbs: `test run`, `lint run` and `build run` through their entry points, push
+verification through `run_verifications`. Nothing here stands in for the launcher.
+
+Every case needs the host's sandbox executable and fails, naming the reason, when it
+cannot be had: no case skips. Synthetic names and temp paths only.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+from _repo_test_support import make_repo, profile_text
+
+from clagentic_loadout import child_sandbox, gate_verbs
+from clagentic_loadout.child_sandbox import (
+    OutputDir,
+    OutputRejected,
+    SandboxUnavailable,
+    credential_masks,
+    output_root,
+    require_available,
+    resolve_primitive,
+)
+from clagentic_loadout.push import verify_run
+from clagentic_loadout.push.verify_config import VerifyEntry
+from clagentic_loadout.repo_checks import exits as checks_exits
+from clagentic_loadout.repo_checks.verb import main as checks_main
+from clagentic_loadout.repo_test import exits, store
+from clagentic_loadout.repo_test.verb import main
+
+pytestmark = pytest.mark.real_child_sandbox
+
+# The stand-in for a repository's test command. It writes one JUnit case per thing it
+# tried, so the verb's own parsed counts are the evidence; a case that did not go the
+# way the sandbox promises is written as a failure.
+PROBE = r'''
+import errno, os, socket, sys
+
+junit, mode, *args = sys.argv[1:]
+cases = []
+
+
+def case(name, ok):
+    cases.append((name, ok))
+
+
+def create_refused(directory):
+    target = os.path.join(directory, "forged")
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError as exc:
+        return exc.errno in (errno.EROFS, errno.EACCES)
+    os.close(fd)
+    os.unlink(target)
+    return False
+
+
+def write_report():
+    body = "".join(
+        "<testcase classname='probe' name='%s'>%s</testcase>"
+        % (name, "" if ok else "<failure message='x'/>")
+        for name, ok in cases
+    )
+    with open(junit, "w") as handle:
+        handle.write("<testsuites><testsuite>" + body + "</testsuite></testsuites>")
+    sys.exit(0 if all(ok for _, ok in cases) else 1)
+
+
+if mode == "junit":
+    case("one", True)
+    case("two", True)
+    case("three", False)
+elif mode == "writes":
+    for label, directory in zip(("store", "worktree", "home"), args):
+        case(label + "_refused", create_refused(directory))
+elif mode == "read":
+    path, directory, marker = args
+    try:
+        with open(path) as handle:
+            seen = handle.read()
+    except OSError:
+        seen = ""
+    case("file_masked", marker not in seen)
+    case("dir_masked", marker not in "".join(os.listdir(directory)))
+elif mode == "net":
+    port, expectation = int(args[0]), args[1]
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=3).close()
+        reached = True
+    except OSError:
+        reached = False
+    case("net_" + expectation, reached == (expectation == "open"))
+elif mode == "symlink":
+    os.symlink(args[0], junit)
+    sys.exit(0)
+elif mode == "tmpdir":
+    case("tmpdir_is_output_dir", os.environ.get("TMPDIR") == os.path.dirname(junit))
+write_report()
+'''
+
+# Exits 0 only when creating a file in the directory given as argv[1] is refused.
+WRITE_REFUSED = (
+    "import os, sys\n"
+    "try:\n"
+    "    os.close(os.open(os.path.join(sys.argv[1], 'forged'), os.O_WRONLY | os.O_CREAT | os.O_EXCL))\n"
+    "except OSError:\n"
+    "    sys.exit(0)\n"
+    "sys.exit(1)\n"
+)
+
+_ONE_CASE_JUNIT ='<testsuites><testsuite><testcase classname="c" name="t"/></testsuite></testsuites>'
+
+
+def _listing(path: Path) -> list[str]:
+    return sorted(p.name for p in path.iterdir()) if path.is_dir() else []
+
+
+def _write_config(doc: dict) -> Path:
+    root = child_sandbox.DEFAULT_USER_CONFIG_ROOT
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+    return root
+
+
+@pytest.fixture
+def reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "reports"
+    monkeypatch.setenv(store.REPORTS_DIR_ENV_VAR, str(root))
+    return root
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "home"
+    directory.mkdir()
+    monkeypatch.setenv("HOME", str(directory))
+    return directory
+
+
+def _probe_repo(tmp_path: Path, mode: str, *args: str, **test_keys: object) -> Path:
+    repo = make_repo(
+        tmp_path / "repo",
+        profile=profile_text(full=[sys.executable, "probe.py", "{junit}", mode, *args], **test_keys),
+    )
+    (repo / "probe.py").write_text(PROBE)
+    return repo
+
+
+def _run(capsys: pytest.CaptureFixture[str], repo: Path) -> tuple[int, dict, str]:
+    code = main(["run", "full", "--repo-root", str(repo)])
+    out = capsys.readouterr()
+    return code, (json.loads(out.out) if out.out.strip() else {}), out.err
+
+
+def test_the_sandbox_executable_is_present_and_absent_from_path_names_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    try:
+        primitive = resolve_primitive()
+    except SandboxUnavailable as exc:
+        pytest.fail(f"no sandbox executable on this host: {exc}")
+    version = subprocess.run([primitive, "--version"], capture_output=True, text=True)
+    assert os.access(primitive, os.X_OK) and version.returncode == 0, (primitive, version.stderr)
+
+    monkeypatch.setenv("PATH", "")
+    with pytest.raises(SandboxUnavailable, match="was not found on PATH"):
+        resolve_primitive()
+
+
+def test_a_child_runs_bounded_and_loadout_parses_its_report(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _probe_repo(tmp_path, "junit")
+
+    code, summary, err = _run(capsys, repo)
+
+    assert code == exits.EXIT_TESTS_FAILED, err
+    assert summary["counts"] == {"collected": 3, "passed": 2, "failed": 1, "skipped": 0}
+    assert summary["failing_id_count"] == 1
+    assert summary["report_verification"]["status"] == "verified"
+    assert summary["report_verification"]["owner_uid"] == os.geteuid()
+    assert summary["sandbox"] == {"network": "off"}
+    assert _listing(output_root()) == [], "the output directory outlived the run"
+
+
+def test_the_child_gets_the_output_directory_as_its_temp_directory(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, summary, err = _run(capsys, _probe_repo(tmp_path, "tmpdir"))
+
+    assert code == exits.EXIT_OK, err
+    assert summary["counts"]["passed"] == 1
+
+
+def test_writes_to_the_store_the_worktree_and_home_are_refused(
+    tmp_path: Path, reports: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reports.mkdir()
+    (reports / "existing-record").write_text("{}")
+    repo = _probe_repo(tmp_path, "writes", str(reports), str(tmp_path / "repo"), str(home))
+    before = _listing(reports)
+
+    code, summary, err = _run(capsys, repo)
+
+    assert code == exits.EXIT_OK, (err, summary.get("problem"))
+    assert summary["counts"] == {"collected": 3, "passed": 3, "failed": 0, "skipped": 0}
+    assert _listing(reports) == sorted([*before, summary["run_id"]]), "the child changed the store"
+    assert _listing(home) == [] and not (tmp_path / "repo" / "forged").exists()
+
+
+def test_credential_paths_of_the_session_profile_are_masked_from_the_child(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marker = "planted-credential-marker"
+    secret_file = tmp_path / "creds" / "token.env"
+    secret_dir = tmp_path / "creds-dir"
+    secret_file.parent.mkdir()
+    secret_file.write_text(marker)
+    secret_dir.mkdir()
+    (secret_dir / marker).write_text(marker)
+    _write_config(
+        {
+            "session_profile": {
+                "scratch_root": "/srv/scratch/{role}",
+                "credential_paths": [str(secret_file)],
+                "roles": {"role-a": {"credential_paths": [f"{secret_dir}/"]}},
+            }
+        }
+    )
+    assert marker in secret_file.read_text(), "the plant is readable outside the sandbox"
+    repo = _probe_repo(tmp_path, "read", str(secret_file), str(secret_dir), marker)
+
+    code, summary, err = _run(capsys, repo)
+
+    assert code == exits.EXIT_OK, (err, summary.get("problem"))
+    assert summary["counts"] == {"collected": 2, "passed": 2, "failed": 0, "skipped": 0}
+    joined = " ".join(credential_masks())
+    assert f"--ro-bind {os.devnull} {secret_file}" in joined and f"--tmpfs {secret_dir}" in joined
+
+
+@pytest.mark.parametrize(
+    ("declared", "expectation", "named"),
+    [(False, "closed", "off"), (True, "open", "declared by the repository")],
+)
+def test_network_is_off_unless_the_repository_declares_it(
+    tmp_path: Path,
+    reports: Path,
+    capsys: pytest.CaptureFixture[str],
+    declared: bool,
+    expectation: str,
+    named: str,
+) -> None:
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        keys = {"network": True} if declared else {}
+        repo = _probe_repo(tmp_path, "net", str(listener.getsockname()[1]), expectation, **keys)
+
+        code, summary, err = _run(capsys, repo)
+
+    assert code == exits.EXIT_OK, (err, summary.get("problem"))
+    assert summary["sandbox"] == {"network": named}
+
+
+def test_a_report_symlinked_by_the_child_is_refused_and_nothing_is_recorded(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    planted = tmp_path / "planted.xml"
+    planted.write_text(_ONE_CASE_JUNIT)
+    repo = _probe_repo(tmp_path, "symlink", str(planted))
+
+    code, summary, err = _run(capsys, repo)
+
+    assert code == exits.EXIT_UNRUNNABLE, err
+    assert summary["state"] == store.STATE_UNRUNNABLE
+    assert summary["counts"]["collected"] == 0
+    assert not (reports / summary["run_id"] / store.JUNIT_FILE).exists()
+
+
+@pytest.mark.parametrize("replacement", ["empty-dir", "symlink"])
+def test_an_output_dir_that_is_not_the_one_this_run_created_is_rejected(
+    tmp_path: Path, replacement: str
+) -> None:
+    out = OutputDir.create()
+    out.verify()
+    planted_target = tmp_path / "planted"
+    planted_target.mkdir(mode=0o700)
+    (planted_target / "junit.xml").write_text(_ONE_CASE_JUNIT)
+    shutil.rmtree(out.path)
+    if replacement == "symlink":
+        os.symlink(planted_target, out.path)
+    else:
+        out.path.mkdir(mode=0o700)
+        (out.path / "junit.xml").write_text(_ONE_CASE_JUNIT)
+
+    with pytest.raises(OutputRejected):
+        out.verify()
+    out.remove()
+
+
+def test_each_run_gets_a_fresh_private_directory_under_a_root_no_role_layer_grants() -> None:
+    first, second = OutputDir.create(), OutputDir.create()
+    try:
+        assert first.path != second.path and first.path.parent == output_root()
+        assert stat.S_IMODE(first.path.stat().st_mode) == 0o700
+        assert _listing(first.path) == []
+    finally:
+        first.remove()
+        second.remove()
+    from clagentic_loadout.session.state_roots import ROLE_STORE_KINDS, state_roots_for
+
+    for role in ROLE_STORE_KINDS:
+        granted = state_roots_for(role)
+        assert not any(
+            str(output_root()) == root or str(output_root()).startswith(root.rstrip("/") + "/") for root in granted
+        ), f"role {role} is granted the sandbox output root"
+
+
+def _stub(tmp_path: Path, body: str) -> Path:
+    script = tmp_path / "bin" / "stub-sandbox"
+    script.parent.mkdir(exist_ok=True)
+    script.write_text("#!/bin/sh\n" + body)
+    script.chmod(0o755)
+    return script
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("absent", "was not found on PATH"),
+        ("cannot-start", "check start probe failed"),
+        ("does-not-bound", "check read-only probe failed"),
+    ],
+)
+def test_without_a_working_sandbox_the_verb_records_nothing_runs_nothing_and_says_why(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], kind: str, reason: str
+) -> None:
+    ran = tmp_path / "child-ran"
+    if kind == "absent":
+        executable = str(tmp_path / "no-such-sandbox-tool")
+    elif kind == "cannot-start":
+        executable = str(_stub(tmp_path, "echo 'no permission to create a user namespace' >&2\nexit 1\n"))
+    else:
+        # Runs the command with no sandbox at all, which the read-only probe must catch.
+        executable = str(_stub(tmp_path, 'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n'))
+    _write_config({"sandbox": {"executable": executable}})
+    repo = make_repo(
+        tmp_path / "repo",
+        profile=profile_text(full=[sys.executable, "-c", f"open({str(ran)!r}, 'w')", "{junit}"]),
+    )
+
+    code, _, err = _run(capsys, repo)
+
+    assert code == exits.EXIT_UNRUNNABLE
+    assert reason in err and Path(executable).name in err, err
+    assert not ran.exists(), "the child ran without a sandbox"
+    assert _listing(reports) == [], "a record was written"
+    assert _listing(output_root()) == [], "an output directory was left behind"
+    with pytest.raises(SandboxUnavailable, match=reason):
+        require_available()
+
+
+def test_a_lint_run_is_bounded_and_records_only_when_the_sandbox_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    checks_reports = tmp_path / "check-reports"
+    monkeypatch.setenv("CLAGENTIC_LOADOUT_CHECK_REPORTS_DIR", str(checks_reports))
+    repo = make_repo(
+        tmp_path / "repo",
+        profile="class: internal\nlint:\n  bounded:\n    argv: "
+        + json.dumps([sys.executable, "-c", WRITE_REFUSED, str(tmp_path / "repo")])
+        + "\n",
+    )
+
+    code = checks_main(["run", "--repo-root", str(repo)], block="lint")
+    capsys.readouterr()
+
+    assert code == checks_exits.EXIT_OK
+    assert len(_listing(checks_reports)) == 1
+
+    _write_config({"sandbox": {"executable": str(tmp_path / "no-such-sandbox-tool")}})
+    code = checks_main(["run", "--repo-root", str(repo)], block="lint")
+    err = capsys.readouterr().err
+
+    assert code == checks_exits.EXIT_CHECK_FAILED and "was not found on PATH" in err
+    assert len(_listing(checks_reports)) == 1, "a second record was written"
+
+
+def test_push_verification_runs_the_entry_bounded_and_refuses_without_the_sandbox(
+    tmp_path: Path,
+) -> None:
+    entry = VerifyEntry(
+        name="bounded",
+        argv=(sys.executable, "-c", WRITE_REFUSED, str(tmp_path)),
+        timeout_seconds=60,
+    )
+
+    passed = verify_run.run_verify_entry(entry, tmp_path)
+
+    assert passed.passed, (passed.exit_code, passed.start_error, passed.stderr_tail)
+
+    _write_config({"sandbox": {"executable": str(tmp_path / "no-such-sandbox-tool")}})
+    refused = verify_run.run_verify_entry(entry, tmp_path)
+
+    assert not refused.passed and refused.exit_code is None
+    assert "sandbox unavailable" in (refused.start_error or "")
+    assert "was not found on PATH" in (refused.start_error or "")
+    assert _listing(output_root()) == []
+
+
+def test_a_gate_verb_entry_is_not_sandboxed_a_second_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "bin" / "clagentic-loadout"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nexit 0\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+
+    def never(*_args: object, **_kwargs: object) -> list[str]:
+        raise AssertionError("a gate verb entry was wrapped in a second sandbox")
+
+    monkeypatch.setattr(verify_run, "sandboxed_argv", never)
+    entry = VerifyEntry(name="verb", argv=("clagentic-loadout", "test", "run", "full"), timeout_seconds=60)
+
+    assert verify_run.run_verify_entry(entry, tmp_path).passed
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (("clagentic-loadout", "test", "run", "full"), True),
+        (("clagentic-loadout", "lint", "run"), True),
+        (("clagentic-loadout", "build", "run", "--only", "x"), True),
+        (("clagentic-loadout", "push", "--title", "t"), True),
+        (("loadout-push", "--caller", "builder"), True),
+        (("clagentic-loadout", "test", "report", "latest"), False),
+        (("/tmp/elsewhere/clagentic-loadout", "test", "run"), False),
+        (("python3", "-m", "pytest"), False),
+        ((), False),
+    ],
+)
+def test_only_the_declared_gate_store_verbs_are_recognised(argv: tuple[str, ...], expected: bool) -> None:
+    assert gate_verbs.is_gate_verb(argv) is expected
+
+
+def test_the_declared_verbs_are_real_entry_points() -> None:
+    from clagentic_loadout import cli
+
+    scripts = {"loadout-push"}
+    for prefix in gate_verbs.GATE_STORE_VERBS:
+        if prefix[0] == "clagentic-loadout":
+            assert prefix[1] in cli._SIMPLE_VERBS, prefix
+        else:
+            assert prefix[0] in scripts, prefix
+
+
+def test_the_sandbox_adds_no_privilege_to_the_child() -> None:
+    out = OutputDir.create()
+    try:
+        argv = child_sandbox.sandboxed_argv(["true"], cwd=out.path, out=out, network=False)
+    finally:
+        out.remove()
+    flags = {part for part in argv if part.startswith("--")}
+    assert flags >= {"--die-with-parent", "--unshare-pid", "--unshare-net", "--ro-bind", "--bind"}
+    assert not {"--cap-add", "--unshare-user-try", "--share-net"} & flags, flags

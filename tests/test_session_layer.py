@@ -91,11 +91,13 @@ def test_layer_holds_every_emitted_key(tmp_path, capsys):
     assert sandbox["filesystem"]["denyRead"] == ["/etc/example/shared.env", "/etc/example/role-a.env"]
     assert perms["defaultMode"] == "acceptEdits"
     assert perms["additionalDirectories"] == ["/srv/scratch/role-a"]
+    assert sandbox["excludedCommands"] == GATE_EXCLUDED
     assert perms["allow"] == [
         "WebFetch(domain:api.example.test)",
         "WebFetch(domain:git.example.test)",
         "mcp__notes",
         "mcp__tickets",
+        *GATE_ALLOW,
     ]
     assert perms["deny"] == [
         "Read(//etc/example/shared.env)",
@@ -105,11 +107,39 @@ def test_layer_holds_every_emitted_key(tmp_path, capsys):
     ]
 
 
-def test_no_shell_allow_rule_in_any_built_layer(tmp_path, capsys):
-    layer, _ = built(tmp_path, capsys)
-    assert not [r for r in layer["permissions"]["allow"] if r.startswith("Bash")]
-    # The exact-layer assertion above fixes every other string to a key, a config
-    # value or the role, so no name can enter the layer from code.
+GATE_PREFIXES = [
+    "clagentic-loadout test run",
+    "clagentic-loadout lint run",
+    "clagentic-loadout build run",
+    "clagentic-loadout push",
+    "loadout-push",
+]
+GATE_EXCLUDED = [f"{prefix} *" for prefix in GATE_PREFIXES]
+GATE_ALLOW = [f"Bash({prefix} *)" for prefix in GATE_PREFIXES]
+
+
+@pytest.mark.parametrize("role", ["role-a", "builder", "project-orchestrator", "reviewer", "unlisted-role"])
+def test_every_layer_excludes_and_allows_exactly_the_gate_store_verbs(tmp_path, capsys, role):
+    layer, _ = built(tmp_path, capsys, role=role)
+    # Role-independent and exact: the only Bash allow rules are the gate-store verbs,
+    # and no role-keyed or other command is excluded.
+    assert layer["sandbox"]["excludedCommands"] == GATE_EXCLUDED
+    assert [r for r in layer["permissions"]["allow"] if r.startswith("Bash")] == GATE_ALLOW
+
+
+@pytest.mark.parametrize("role", ["builder", "project-orchestrator"])
+def test_no_layer_grants_the_gate_stores_or_the_sandbox_output_root(tmp_path, capsys, role):
+    layer, _ = built(tmp_path, capsys, role=role)
+    cfg = tmp_path / "cfg"
+    forbidden = [
+        cfg / "state" / "test-reports",
+        cfg / "state" / "check-reports",
+        cfg / "state" / "verdict-records",
+        cfg / "state" / "sandbox-runs",
+    ]
+    granted = layer["permissions"]["additionalDirectories"]
+    for root in forbidden:
+        assert not any(d == str(root) or d.startswith(f"{root}/") for d in granted), (root, granted)
 
 
 def _credential_forms(layer):
