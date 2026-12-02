@@ -111,11 +111,10 @@ def engine_access_for(
     role: str, review_profiles: Sequence[str] | None, *, config_root: str | Path | None
 ) -> tuple[list[str], list[str], list[str]]:
     """(hosts, state roots, warnings) the review engines a role's layer carries
-    declare. *review_profiles* None means the profile named after the role, when
-    the deployment configures one; a role with no review profile gets nothing and
-    no warning. An engine that declares no host or no root is named in a warning
+    declare. Only an explicit *review_profiles* list grants anything: None (key
+    unset) or an empty list gives the role no engine access and no warning. An engine that declares no host or no root is named in a warning
     and nothing is guessed for it."""
-    names = [role] if review_profiles is None else list(review_profiles)
+    names = list(review_profiles or ())
     hosts: list[str] = []
     roots: list[str] = []
     warnings: list[str] = []
@@ -125,11 +124,10 @@ def engine_access_for(
         except ReviewProfileError as exc:
             raise SessionConfigError(str(exc)) from exc
         if access is None:
-            if review_profiles is not None:
-                warnings.append(
-                    f"review profile {name!r} listed for role {role!r} is not defined under "
-                    f"review.profiles; no engine host or root was added"
-                )
+            warnings.append(
+                f"review profile {name!r} listed for role {role!r} is not defined under "
+                f"review.profiles; no engine host or root was added"
+            )
             continue
         for engine in access:
             missing = [

@@ -21,8 +21,7 @@ read, so a cloned repository cannot steer a session's sandbox.
           credential_paths: []
           tool_only_paths: []
           mcp_servers: []
-          review_profiles: [reviewer]            # per role only; default: the profile named
-                                                 # after the role, when one is configured
+          review_profiles: [reviewer]            # per role only; unset grants no engine access
 
 Roles are opaque keys: they are never checked against a roster. A malformed
 value raises ``SessionConfigError`` naming the key and the value it resolved to;
@@ -88,8 +87,8 @@ class RoleLists:
     tool_only_paths: tuple[str, ...] = ()
     mcp_servers: tuple[str, ...] = ()
     #: Review profile names whose engines this role's layer carries. None: the
-    #: key is unset and the profile named after the role applies if one exists;
-    #: an empty tuple carries none. Per-role only, never shared.
+    #: key is unset, which carries none, the same as an empty tuple. Only an
+    #: explicit list grants engine access. Per-role only, never shared.
     review_profiles: tuple[str, ...] | None = None
 
 

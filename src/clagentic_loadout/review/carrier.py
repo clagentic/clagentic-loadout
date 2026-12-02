@@ -147,6 +147,11 @@ _HOST_RE = re.compile(
     r"(?:(?<![\w./-])|(?<=://))(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?(?![\w.-])",
     re.IGNORECASE,
 )
+#: A single-label host names itself only with an explicit port (localhost:443);
+#: tried after _HOST_RE so a dotted host anywhere on the line wins.
+_BARE_HOST_RE = re.compile(
+    r"(?:(?<![\w./-])|(?<=://))[a-z0-9][a-z0-9-]*:\d{1,5}(?![\w.-])", re.IGNORECASE
+)
 
 
 def classify_sandbox_refusal(stderr: bytes | str | None) -> tuple[str, str]:
@@ -166,7 +171,7 @@ def classify_sandbox_refusal(stderr: bytes | str | None) -> tuple[str, str]:
         if any(m in lowered for m in _DENIAL_MARKERS) and any(
             word in lowered for word in _CONNECTION_WORDS
         ):
-            match = _HOST_RE.search(line)
+            match = _HOST_RE.search(line) or _BARE_HOST_RE.search(line)
             return REFUSAL_HOST, match.group(0) if match else ""
     return "", ""
 

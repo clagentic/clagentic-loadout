@@ -175,13 +175,13 @@ review:
 session_profile:
   roles:
     lane-role:
-      review_profiles: [reviewer]   # optional
+      review_profiles: [reviewer]   # optional; unset grants no engine access
 ```
 
 - `roles.<role>.review_profiles` lists the review profiles whose engines the role's layer
-  carries. Unset, the profile named after the role applies when the deployment
-  configures one; `[]` carries none. A role with no review profile gets a layer
-  identical to the one built without this feature.
+  carries. Only an explicit list grants engine access: unset or `[]` carries none, with
+  no warning, even when a review profile with the role's name exists. A role with no
+  listed review profile gets a layer identical to the one built without this feature.
 - The declared hosts join `sandbox.network.allowedDomains` and the matching
   `WebFetch(domain:<hostname>)` allow through the same path as `hosts`, including the
   same-host pin. The declared roots join `permissions.additionalDirectories`.

@@ -588,6 +588,7 @@ def test_a_local_setup_failure_is_not_retried_and_blocks_at_once(env, capsys, tm
         ("refused_write", "refused_path", "/srv/my-review-cli/sessions", "refused_host"),
         ("refused_host", "refused_host", "review.example.test:443", "refused_path"),
         ("refused_host_unnamed", "refused_host", "none named", "refused_path"),
+        ("refused_single_label", "refused_host", "modelhost:443", "refused_path"),
         ("refused_url", "refused_host", "api.example.test", "refused_path"),
         ("refused_url_port", "refused_host", "api.example.test:8443", "refused_path"),
         ("exit1", None, None, "refused_host"),

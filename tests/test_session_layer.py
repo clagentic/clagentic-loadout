@@ -423,9 +423,7 @@ def _engine_section(carried):
         ({"rev": ENGINES}, ["rev"],
          ["review.example.test:443", "other.example.test:443"],
          ["/srv/my-review-cli", "/srv/my-other-cli"], None),
-        ({"role-a": ENGINES}, None,
-         ["review.example.test:443", "other.example.test:443"],
-         ["/srv/my-review-cli", "/srv/my-other-cli"], None),
+        ({"role-a": ENGINES}, None, [], [], None),
         ({"rev": ENGINES}, [], [], [], None),
         ({"rev": ENGINES}, None, [], [], None),
         ({"rev": {k: v for k, v in ENGINES.items() if not k.startswith("fallback_")}}, ["rev"],
@@ -436,7 +434,7 @@ def _engine_section(carried):
         ({"rev": {**ENGINES, "carrier_state_roots": ["relative/dir"]}}, ["rev"], [], [],
          "!carrier_state_roots"),
     ],
-    ids=["listed", "default-by-role-name", "opted-out", "not-carried", "fallback-undeclared",
+    ids=["listed", "unset-grants-nothing-even-for-a-role-named-profile", "opted-out", "not-carried", "fallback-undeclared",
          "carrier-no-host", "listed-but-undefined", "malformed-declaration"],
 )
 def test_review_engine_hosts_and_roots_reach_the_layer(tmp_path, capsys, review, carried, hosts, roots, warn):
