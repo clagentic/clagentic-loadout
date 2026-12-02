@@ -95,7 +95,7 @@ CLASS_ROWS = [
     ("reject", "user_reject", "other", None, "person-asked"),
     ("user_reject", "config", "other", None, "person-asked"),
     ("accept", "never_recorded", "other", None, "unclassified"),
-    ("accept", "user_permanent", "other", None, "unclassified"),
+    ("accept", "user_permanent", "other", None, "person-asked"),
     ("accept", None, None, None, "unclassified"),
     ("reject", "user_reject", "rule", None, "unclassified"),
     ("accept", "hook", "hook", None, "rule-or-config"),
@@ -110,6 +110,16 @@ CLASS_ROWS = [
     ("reject", "hook", "hook", None, "unclassified"),
     ("accept", "config", "unrecorded_reason", None, "unclassified"),
     ("accept", KEY_MISSING, KEY_MISSING, None, "unclassified"),
+    ("accept", "user_temporary", KEY_MISSING, None, "person-asked"),
+    ("accept", "user_temporary", None, None, "person-asked"),
+    ("accept", "user_temporary", "other", None, "person-asked"),
+    ("accept", "user_permanent", KEY_MISSING, None, "person-asked"),
+    ("accept", "user_permanent", None, None, "person-asked"),
+    ("accept", "user_permanent", "unrecorded_reason", None, "person-asked"),
+    ("accept", "user_permanent", "rule", "userSettings", "rule-or-config"),
+    ("accept", "user_temporary", "rule", "session", "rule-or-config"),
+    ("reject", "user_reject", None, None, "person-asked"),
+    ("user_reject", "user_temporary", "other", None, "person-asked"),
 ]
 
 
@@ -401,6 +411,23 @@ def test_hook_allowed_session_has_no_unclassified_and_keeps_source_visible(tmp_p
     assert "accept/hook/hook: 3 (rule-or-config)" in out
     assert "accept/config/other: 1 (rule-or-config)" in out
     assert "listed (person-asked and unclassified): 0" in out
+
+
+def test_answered_card_is_person_asked_beside_hook_allows(tmp_path, capsys):
+    lines = []
+    for n in range(3):
+        lines += [_use(f"h{n}", "Bash", {"command": f"find . -name {n}"}), _result(f"h{n}", "hook", "hook")]
+    lines += [_use("c1", "Bash", {"command": "touch card"}), _result("c1", "user_temporary", None)]
+    lead = _lead(tmp_path, lines)
+
+    rc, out, _ = _run(["decisions", str(lead)], capsys)
+
+    assert rc == EXIT_OK
+    assert "person-asked: 1" in out and "unclassified: 0" in out and "rule-or-config: 3" in out
+    assert "accept/hook/hook: 3 (rule-or-config)" in out
+    assert "accept/user_temporary/None: 1 (person-asked)" in out
+    assert "listed (person-asked and unclassified): 1" in out
+    assert '    input: {"command": "touch card"}' in out
 
 
 def test_usage_error_exits_one(capsys):

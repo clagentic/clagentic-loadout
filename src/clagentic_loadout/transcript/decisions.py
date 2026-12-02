@@ -42,15 +42,34 @@ class _Absent:
 
 ABSENT = _Absent()
 
+
+@dataclass(frozen=True)
+class _AnyBut:
+    """Marks a row value that matches every reasonType (missing or null included)
+    except *value*."""
+
+    value: str
+
+    def __repr__(self) -> str:
+        return f"ANY_BUT({self.value!r})"
+
+
+NOT_RULE = _AnyBut("rule")
+
 #: (class, decision, source, reasonType); None matches any value, ABSENT matches only a
-#: missing or null reasonType. A decision is in the one class its matching rows name;
-#: rows of two classes are a conflict.
+#: missing or null reasonType, NOT_RULE matches every reasonType but "rule". A decision
+#: is in the one class its matching rows name; rows of two classes are a conflict.
 #: A saved allow rule (reasonType "rule") matches with no person asked even when its
-#: source reads user_permanent; a shown card that timed out or was rejected records
-#: user_reject. The accept rows for source config and for source hook name each
+#: source reads user_permanent or user_temporary: the card was the earlier answer that
+#: saved the rule. Every other user-sourced decision (user_temporary, user_permanent,
+#: user_reject) is a card a person answered or that timed out. The person-asked rows for
+#: user_temporary and user_permanent therefore use NOT_RULE, so (user_permanent, rule)
+#: is matched by the rule row alone and never by two classes. user_reject keeps its
+#: wildcard rows, so user_reject with reasonType rule stays a two-class conflict.
+#: The accept rows for source config and for source hook name each
 #: recorded combination: an allow decided by configuration the operator approved (the
 #: sandbox auto-allow or the permission mode; a configured hook), with no person asked.
-CLASSIFICATION: tuple[tuple[str, str | None, str | None, str | _Absent | None], ...] = (
+CLASSIFICATION: tuple[tuple[str, str | None, str | None, str | _Absent | _AnyBut | None], ...] = (
     (RULE_OR_CONFIG, None, None, "rule"),
     (RULE_OR_CONFIG, None, "config", "subcommandResults"),
     (RULE_OR_CONFIG, "accept", "config", "other"),
@@ -59,12 +78,16 @@ CLASSIFICATION: tuple[tuple[str, str | None, str | None, str | _Absent | None], 
     (RULE_OR_CONFIG, "accept", "hook", "hook"),
     (PERSON_ASKED, None, "user_reject", None),
     (PERSON_ASKED, "user_reject", None, None),
+    (PERSON_ASKED, None, "user_temporary", NOT_RULE),
+    (PERSON_ASKED, None, "user_permanent", NOT_RULE),
 )
 
 
-def _reason_matches(want: str | _Absent | None, reason_type: str | None) -> bool:
+def _reason_matches(want: str | _Absent | _AnyBut | None, reason_type: str | None) -> bool:
     if want is None:
         return True
+    if isinstance(want, _AnyBut):
+        return reason_type != want.value
     if isinstance(want, _Absent):
         return reason_type is None
     return want == reason_type
