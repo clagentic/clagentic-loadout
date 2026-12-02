@@ -29,7 +29,9 @@ import sys
 from typing import Callable
 
 from clagentic_loadout._source_commit import get_source_commit
+from clagentic_loadout import gate_verbs
 from clagentic_loadout._version import get_version
+from clagentic_loadout.isolate import reexec_isolated
 
 #: Reserved for this module's own usage failures — see module docstring.
 EXIT_UMBRELLA_USAGE = 64
@@ -387,6 +389,11 @@ def main(argv: list[str] | None = None) -> int:
     """
     if argv is None:
         argv = sys.argv[1:]
+
+    if gate_verbs.is_gate_verb([_PROG, *argv]):
+        # A verb that writes a store a gate reads runs outside a role's shell
+        # sandbox: restart it as isolated Python from a cleaned environment.
+        reexec_isolated()
 
     if not argv or argv[0] in ("--help", "-h"):
         _print_help()

@@ -40,7 +40,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -98,16 +98,56 @@ def output_root(config_root: str | Path | None = None) -> Path:
     return root / "state" / "sandbox-runs"
 
 
+#: Where the unsandboxed part looks for its own tools (the sandbox executable, git):
+#: the standard system directories, in this order, never the caller's PATH. The
+#: user-level key ``sandbox.tool_dirs`` (a list of absolute directories) replaces
+#: them.
+TOOL_SEARCH_DIRS = ("/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/sbin")
+KEY_TOOL_DIRS = "tool_dirs"
+
+#: The only caller variables the unsandboxed part's own tools receive. No LD_*
+#: loader variable, no PYTHON* variable, no BASH_ENV or ENV, no caller PATH.
+_TOOL_ENV_ALLOW = ("HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "TMPDIR", "USER")
+
+
+def _tool_dirs(config_root: str | Path | None) -> tuple[str, ...]:
+    configured = load_user_config_section(CONFIG_SECTION, config_root=_root(config_root)).get(KEY_TOOL_DIRS)
+    if isinstance(configured, list) and configured and all(isinstance(d, str) and d for d in configured):
+        return tuple(configured)
+    return TOOL_SEARCH_DIRS
+
+
+def resolve_tool(name: str, config_root: str | Path | None = None) -> str | None:
+    """The executable *name* in the fixed tool search (see ``TOOL_SEARCH_DIRS``), or
+    None. A name with a slash is a path and is checked as written."""
+    if "/" in name:
+        return name if os.path.isfile(name) and os.access(name, os.X_OK) else None
+    for directory in _tool_dirs(config_root):
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def tool_env(config_root: str | Path | None = None) -> dict[str, str]:
+    """The environment of every subprocess the unsandboxed part starts for itself:
+    the allow-listed caller variables and a PATH made of the fixed tool search."""
+    env = {key: os.environ[key] for key in _TOOL_ENV_ALLOW if key in os.environ}
+    env["PATH"] = os.pathsep.join(_tool_dirs(config_root))
+    return env
+
+
 def resolve_primitive(config_root: str | Path | None = None) -> str:
-    """The sandbox executable, resolved now. Raises SandboxUnavailable when it is
-    not found."""
+    """The sandbox executable, resolved now through the fixed tool search. Raises
+    SandboxUnavailable when it is not found."""
     configured = load_user_config_section(CONFIG_SECTION, config_root=_root(config_root)).get(KEY_EXECUTABLE)
     name = configured.strip() if isinstance(configured, str) and configured.strip() else PRIMITIVE_NAME
-    found = shutil.which(name)
+    found = resolve_tool(name, config_root)
     if found is None:
         raise SandboxUnavailable(
-            f"the sandbox executable {name!r} was not found on PATH: install it, or set "
-            f"{CONFIG_SECTION}.{KEY_EXECUTABLE} in the user config to its path; "
+            f"the sandbox executable {name!r} was not found in the tool search "
+            f"({', '.join(_tool_dirs(config_root))}): install it there, or set "
+            f"{CONFIG_SECTION}.{KEY_EXECUTABLE} (a path) or {CONFIG_SECTION}.{KEY_TOOL_DIRS} in the user config; "
             "nothing was run or recorded"
         )
     return found
@@ -236,7 +276,12 @@ def preflight(primitive: str, out: OutputDir, *, network: bool) -> None:
     ]
     try:
         proc = subprocess.run(
-            argv, capture_output=True, text=True, timeout=_PROBE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=_PROBE_TIMEOUT_SECONDS,
+            stdin=subprocess.DEVNULL,
+            env=tool_env(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SandboxUnavailable(
@@ -276,36 +321,58 @@ def sandboxed_argv(
     out: OutputDir,
     network: bool,
     config_root: str | Path | None = None,
+    child_env: Mapping[str, str] | None = None,
 ) -> list[str]:
     """*argv* wrapped to run inside the sandbox: read-only filesystem, *out* as the
     one writable directory (and TMPDIR), credential paths masked, network off
-    unless *network*. Raises SandboxUnavailable (see the module docstring)."""
+    unless *network*. The child's environment is *child_env* (default: the
+    caller's), handed over with ``--clearenv`` and ``--setenv`` so it exists only
+    inside the sandbox; the sandbox executable itself must be started with
+    ``launcher_env(argv)``. Raises SandboxUnavailable (see the module docstring)."""
     primitive = resolve_primitive(config_root)
     preflight(primitive, out, network=network)
+    environment = dict(os.environ if child_env is None else child_env)
+    environment["TMPDIR"] = str(out.path)
+    setenv: list[str] = ["--clearenv"]
+    for key, value in environment.items():
+        setenv += ["--setenv", key, value]
     return [
         primitive,
         *_base_flags(network),
         *credential_masks(config_root),
         "--bind", str(out.path), str(out.path),
-        "--setenv", "TMPDIR", str(out.path),
+        *setenv,
         "--chdir", str(cwd),
         "--",
         *argv,
     ]
 
 
+def launcher_env(argv: Sequence[str]) -> dict[str, str] | None:
+    """The environment to start *argv* with: the tool allow list when *argv* is a
+    sandbox invocation built by ``sandboxed_argv`` (the sandbox executable is
+    unsandboxed code and must not load anything from the caller's environment),
+    else None, meaning the caller's own."""
+    return tool_env() if "--clearenv" in argv else None
+
+
 __all__ = [
     "CONFIG_SECTION",
     "KEY_EXECUTABLE",
     "KEY_OUTPUT_ROOT",
+    "KEY_TOOL_DIRS",
     "PRIMITIVE_NAME",
+    "TOOL_SEARCH_DIRS",
     "OutputDir",
     "OutputRejected",
     "SandboxUnavailable",
     "credential_masks",
+    "launcher_env",
     "output_root",
     "preflight",
     "require_available",
     "resolve_primitive",
+    "resolve_tool",
     "sandboxed_argv",
+    "tool_env",
 ]

@@ -20,6 +20,7 @@ from clagentic_loadout.child_sandbox import (
     OutputDir,
     OutputRejected,
     SandboxUnavailable,
+    launcher_env,
     require_available,
     sandboxed_argv,
 )
@@ -412,7 +413,12 @@ def finish_run(
         problem = None
         if bounded_prepare is not None:
             prepare_outcome = run_command(
-                bounded_prepare, root, run_dir / store.PREPARE_LOG_FILE, timeout_seconds, on_spawn=on_command
+                bounded_prepare,
+                root,
+                run_dir / store.PREPARE_LOG_FILE,
+                timeout_seconds,
+                on_spawn=on_command,
+                env=launcher_env(bounded_prepare),
             )
             prepare_record = {"command": list(prepared.prepare), "exit_code": prepare_outcome.exit_code}
             problem = _prepare_problem(prepared.prepare, prepare_outcome)
@@ -428,6 +434,7 @@ def finish_run(
                 timeout_seconds,
                 stdout_path=stream_path if go_stream else None,
                 on_spawn=on_command,
+                env=launcher_env(bounded_argv),
             )
             problem = outcome.problem
             if outcome.timed_out:

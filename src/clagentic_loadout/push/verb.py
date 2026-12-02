@@ -227,6 +227,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from clagentic_loadout._version import get_version
+from clagentic_loadout.isolate import reexec_isolated
 from clagentic_loadout.merge.commit_subjects import REAL_MERGE_METHOD
 from clagentic_loadout.merge.errors import TitleInvalidError
 from clagentic_loadout.merge.title_gate import check_pr_title
@@ -2008,6 +2009,9 @@ def main(
     and derives `DEFAULT_ROLE` directly -- see that function's own
     docstring for the full policy-gated rule.
     """
+    # Started as the console script, this verb runs outside a role's shell sandbox:
+    # restart it as isolated Python from a cleaned environment (isolate.py).
+    reexec_isolated()
     if argv is None:
         argv = sys.argv[1:]
 

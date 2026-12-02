@@ -12,7 +12,7 @@ import os
 import signal
 import subprocess
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -77,11 +77,13 @@ def run_command(
     timeout_seconds: float | None,
     stdout_path: Path | None = None,
     on_spawn: Callable[[int], None] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> CommandOutcome:
     """Run *argv*. Its combined output goes to *log_path*; when *stdout_path* is
     given, its standard output goes there instead and only its standard error is
     left in the log. *on_spawn* is called with the command's pid (also its process
-    group and session id) once it has started."""
+    group and session id) once it has started. *env* is the process environment
+    (default: the caller's)."""
     try:
         with open(log_path, "wb") as log, (
             open(stdout_path, "wb") if stdout_path is not None else nullcontext(None)
@@ -89,6 +91,7 @@ def run_command(
             proc = subprocess.Popen(
                 list(argv),
                 cwd=cwd,
+                env=None if env is None else dict(env),
                 stdin=subprocess.DEVNULL,
                 stdout=log if stdout_file is None else stdout_file,
                 stderr=subprocess.STDOUT if stdout_file is None else log,

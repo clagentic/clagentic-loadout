@@ -162,8 +162,8 @@ def _run(capsys: pytest.CaptureFixture[str], repo: Path) -> tuple[int, dict, str
     return code, (json.loads(out.out) if out.out.strip() else {}), out.err
 
 
-def test_the_sandbox_executable_is_present_and_absent_from_path_names_the_reason(
-    monkeypatch: pytest.MonkeyPatch,
+def test_the_sandbox_executable_is_present_and_the_callers_path_cannot_replace_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     try:
         primitive = resolve_primitive()
@@ -172,8 +172,16 @@ def test_the_sandbox_executable_is_present_and_absent_from_path_names_the_reason
     version = subprocess.run([primitive, "--version"], capture_output=True, text=True)
     assert os.access(primitive, os.X_OK) and version.returncode == 0, (primitive, version.stderr)
 
+    # A look-alike earlier on the caller's PATH, or an empty PATH, changes nothing.
+    fake = _stub(tmp_path, "exit 0\n")
+    fake.rename(fake.with_name("bwrap"))
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    assert resolve_primitive() == primitive
     monkeypatch.setenv("PATH", "")
-    with pytest.raises(SandboxUnavailable, match="was not found on PATH"):
+    assert resolve_primitive() == primitive
+
+    _write_config({"sandbox": {"executable": "no-such-sandbox-tool"}})
+    with pytest.raises(SandboxUnavailable, match="was not found in the tool search"):
         resolve_primitive()
 
 
@@ -337,7 +345,7 @@ def _stub(tmp_path: Path, body: str) -> Path:
 @pytest.mark.parametrize(
     ("kind", "reason"),
     [
-        ("absent", "was not found on PATH"),
+        ("absent", "was not found in the tool search"),
         ("cannot-start", "check start probe failed"),
         ("does-not-bound", "check read-only probe failed"),
     ],
@@ -392,7 +400,7 @@ def test_a_lint_run_is_bounded_and_records_only_when_the_sandbox_works(
     code = checks_main(["run", "--repo-root", str(repo)], block="lint")
     err = capsys.readouterr().err
 
-    assert code == checks_exits.EXIT_CHECK_FAILED and "was not found on PATH" in err
+    assert code == checks_exits.EXIT_CHECK_FAILED and "was not found in the tool search" in err
     assert len(_listing(checks_reports)) == 1, "a second record was written"
 
 
@@ -414,7 +422,7 @@ def test_push_verification_runs_the_entry_bounded_and_refuses_without_the_sandbo
 
     assert not refused.passed and refused.exit_code is None
     assert "sandbox unavailable" in (refused.start_error or "")
-    assert "was not found on PATH" in (refused.start_error or "")
+    assert "was not found in the tool search" in (refused.start_error or "")
     assert _listing(output_root()) == []
 
 

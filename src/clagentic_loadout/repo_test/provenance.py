@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from clagentic_loadout.child_sandbox import resolve_tool, tool_env
 from clagentic_loadout.git_origin import parse_origin_url
 from clagentic_loadout.sha import FULL_SHA_RE
 
@@ -25,13 +26,21 @@ _GIT_TIMEOUT_SECONDS = 30
 
 
 def _git(root: Path, *args: str) -> str | None:
+    """Run git for provenance as unsandboxed code: git comes from the fixed tool
+    search with the tool allow list as its environment (never the caller's PATH or
+    loader variables), and the repository's own ``core.fsmonitor`` command, which
+    the repository can set, is switched off."""
+    git = resolve_tool("git")
+    if git is None:
+        return None
     try:
         done = subprocess.run(
-            ["git", "-C", str(root), *args],
+            [git, "-c", "core.fsmonitor=false", "-C", str(root), *args],
             capture_output=True,
             text=True,
             timeout=_GIT_TIMEOUT_SECONDS,
             check=False,
+            env=tool_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

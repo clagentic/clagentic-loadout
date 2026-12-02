@@ -30,7 +30,7 @@ from clagentic_loadout.bounded_capture import (
     join_capture,
     start_tail_capture,
 )
-from clagentic_loadout.child_sandbox import OutputDir, SandboxUnavailable, sandboxed_argv
+from clagentic_loadout.child_sandbox import OutputDir, SandboxUnavailable, launcher_env, sandboxed_argv
 from clagentic_loadout.gate_verbs import is_gate_verb
 from clagentic_loadout.process_tree import end_process_tree, raise_on_termination
 from clagentic_loadout.push.push_redaction import redact_then_bound
@@ -195,7 +195,14 @@ def run_verify_entry(
     out: OutputDir | None = None
     try:
         out = OutputDir.create(config_root)
-        argv = sandboxed_argv(entry.argv, cwd=cwd, out=out, network=entry.network, config_root=config_root)
+        argv = sandboxed_argv(
+            entry.argv,
+            cwd=cwd,
+            out=out,
+            network=entry.network,
+            config_root=config_root,
+            child_env=build_child_env(os.environ, entry.env_passthrough),
+        )
     except SandboxUnavailable as exc:
         if out is not None:
             out.remove()
@@ -219,7 +226,7 @@ def _run_argv(entry: VerifyEntry, cwd: Path, argv: list[str], started: str, *, n
             argv,
             cwd=str(cwd),
             stdin=subprocess.DEVNULL,
-            env=build_child_env(os.environ, entry.env_passthrough),
+            env=launcher_env(argv) or build_child_env(os.environ, entry.env_passthrough),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
