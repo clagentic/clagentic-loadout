@@ -197,9 +197,10 @@ sandbox executable: the filesystem read-only, one fresh output directory as the 
 place (also its `TMPDIR`; the `{junit}` report lives there), a private process namespace, no
 network unless `test.network` is `true`, and the credential paths of the session profile hidden.
 Loadout, outside the sandbox, then reads the report from that directory with `O_NOFOLLOW`,
-parses it itself and writes the record; the directory is removed afterwards. A command that
-switches to another user cannot write its report, because the directory is private to the
-caller. Requirements, the failure reasons and what the sandbox does not bound:
+parses it itself and writes the record; the directory is removed afterwards. Host-visible
+change: a command that switches to another user cannot write its report, because the output
+directory is private to the caller (mode 0700); earlier releases wrote the report into a
+directory other users could enter. Requirements, the failure reasons and what the sandbox does not bound:
 [session-profile.md](session-profile.md#gate-store-verbs-and-the-child-sandbox).
 
 ### Run timeout

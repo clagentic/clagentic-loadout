@@ -324,3 +324,25 @@ def test_a_run_whose_report_name_holds_a_fifo_is_refused_in_bounded_time(
     assert time.monotonic() - started < 30
     assert code != exits.EXIT_OK
     assert "not a regular file" in json.dumps(summary)
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="giving a file to another user needs a root caller")
+def test_a_report_given_to_another_user_by_the_command_is_refused_not_trusted(
+    tmp_path: Path, reports: Path, scratch_base: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Replaces the old stranger-creates-the-report test: the output directory is now
+    # private to the caller, so the foreign-owner refusal is reached through a command
+    # that hands its own report to a user it never ran as. No part of the check is stubbed.
+    code_text = (
+        "import os, sys; "
+        "open(sys.argv[1], 'w').write(\"<testsuite><testcase classname='c' name='t'/></testsuite>\"); "
+        "os.chown(sys.argv[1], 65534, 65534)"
+    )
+    repo = make_repo(tmp_path / "repo", profile=profile_text(full=[sys.executable, "-c", code_text, "{junit}"]))
+
+    code, summary = _run(capsys, repo)
+
+    assert code == exits.EXIT_UNRUNNABLE
+    assert "owned by user id 65534" in summary["problem"]
+    assert summary["report_verification"]["status"] == "refused"
+    assert not (reports / summary["run_id"] / store.JUNIT_FILE).exists()
