@@ -2095,6 +2095,12 @@ verb. Platform is auto-detected from the git remote
 injection uses `GIT_ASKPASS` with an isolated `HOME`; no token ever
 appears in an argv, a log line, or a shell string.
 
+**`--identity-dir PATH`** gives the identity delivery directory as an argument,
+an alternative to the `CLAGENTIC_IDENTITY_DIR` environment variable (see
+[identity.md](identity.md)). It is folded in before any identity resolution or
+credential mint; a value that differs from a set variable refuses before any
+mint, and the directory is checked exactly as the variable's is.
+
 **Supplying the PR body:** two mutually-exclusive paths,
 exactly one required to create a PR:
 

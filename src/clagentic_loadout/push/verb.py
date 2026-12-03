@@ -218,6 +218,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import urllib.parse
@@ -351,11 +352,17 @@ from clagentic_loadout.transport.caller_binding import (
     resolve_for_binding as _resolve_for_binding,
 )
 from clagentic_loadout.transport.seam_binding import (
+    configured_actor as _configured_actor,
     provider_fields,
     staging_kwargs,
     staging_temp_parent,
     temp_parent_kwargs,
 )
+from clagentic_loadout.identity.delivery import (
+    add_identity_dir_argument,
+    env_with_identity_dir,
+)
+from clagentic_loadout.identity.errors import IdentityError
 from clagentic_loadout.transport.credential_provider import (
     CredentialProviderError,
     DEFAULT_ROLE,
@@ -609,6 +616,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         f"fail-closed before any I/O (transport.caller_binding.bind_caller). "
         f"{_describe_omitted_caller()}",
     )
+    add_identity_dir_argument(parser)
     parser.add_argument(
         "--title",
         default=None,
@@ -2160,11 +2168,24 @@ def _run(
     # all is refused here exactly like an explicit mismatched --caller
     # always was.
     resolve_identity_fn = identity_provider if identity_provider is not None else _resolve_identity
+    seam_kwargs: dict[str, object] = {}
+    if args.identity_dir is not None:
+        # Folded once, before any resolution or mint, and the folded mapping is
+        # the one every identity read below sees: a conflict with the variable
+        # refuses here, naming both sources.
+        try:
+            identity_env = dict(env_with_identity_dir(os.environ, args.identity_dir))
+        except IdentityError as exc:
+            _fail(f"attested-identity resolution FAILED -- {exc}", code=EXIT_CALLER_INVOKER_MISMATCH)
+        if identity_provider is None:
+            resolve_identity_fn = lambda: _resolve_identity(env=identity_env)  # noqa: E731
+        seam_kwargs["seam_actor_fn"] = lambda: _configured_actor(env=identity_env)
     try:
         attested_identity = _resolve_for_binding(
             caller_explicit=args.caller is not None,
             caller=args.caller or DEFAULT_ROLE,
             resolve_identity_fn=resolve_identity_fn,
+            **seam_kwargs,
         )
         temp_parent = staging_temp_parent(attested_identity)
     except AttestationError as exc:
