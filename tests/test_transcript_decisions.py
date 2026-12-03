@@ -107,7 +107,7 @@ CLASS_ROWS = [
     ("accept", "hook", KEY_MISSING, None, "unclassified"),
     ("accept", "hook", None, None, "unclassified"),
     ("deny", "hook", "hook", None, "unclassified"),
-    ("reject", "hook", "hook", None, "unclassified"),
+    ("reject", "hook", "hook", None, "rule-or-config"),
     ("accept", "config", "unrecorded_reason", None, "unclassified"),
     ("accept", KEY_MISSING, KEY_MISSING, None, "unclassified"),
     ("accept", "user_temporary", KEY_MISSING, None, "person-asked"),
