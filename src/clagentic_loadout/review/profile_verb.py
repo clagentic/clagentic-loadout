@@ -64,6 +64,7 @@ from pathlib import Path
 from clagentic_loadout._version import get_version
 from clagentic_loadout.artifact_store import StoreError
 from clagentic_loadout.new_file_out import NewFileError, emit_new_file
+from clagentic_loadout.push.verify_config import InvalidVerifyConfigError, load_verify_entries
 from clagentic_loadout.review import repo_profile as rp
 from clagentic_loadout.review.atomic_io import write_bytes_atomic
 from clagentic_loadout.review.policy_reader import (
@@ -84,6 +85,7 @@ from clagentic_loadout.review.profile_role_brief import role_brief
 from clagentic_loadout.review.profile_rules import classes_in_effect, rule_statements
 from clagentic_loadout.review.profile_spec_section import FORM_DOCUMENT, SPEC_FORMS, spec_section
 from clagentic_loadout.role_vocabulary import (
+    CLASS_BUILD,
     CLASS_GATE,
     CLASS_SCOPE,
     SOURCE_UNDECLARED,
@@ -433,6 +435,25 @@ def _emit_brief(args: argparse.Namespace, payload: dict[str, object]) -> int:
     return EXIT_OK
 
 
+def _push_verify_summary(repo_path: str) -> dict[str, object]:
+    """What a push's verification may take, read from the repo config the push
+    itself reads. Entries run in order and stop at the first failure, so the
+    bound is the sum of their timeouts. A malformed block is reported, never
+    refused: the brief is not a gate."""
+    source = "repo config at the --repo-path working tree"
+    try:
+        entries = load_verify_entries(repo_path)
+    except InvalidVerifyConfigError as exc:
+        return {"timeout_seconds": None, "entries": [], "problem": str(exc), "source": source}
+    if not entries:
+        return {"timeout_seconds": None, "entries": [], "note": "none configured", "source": source}
+    return {
+        "timeout_seconds": sum(e.timeout_seconds for e in entries),
+        "entries": [{"name": e.name, "timeout_seconds": e.timeout_seconds} for e in entries],
+        "source": source,
+    }
+
+
 def _brief(args: argparse.Namespace, config_root: str | Path | None) -> int:
     if args.spec_form is not None and args.spec is None:
         raise ProfileVerbError("--spec-form needs --spec", EXIT_USAGE)
@@ -487,6 +508,7 @@ def _brief(args: argparse.Namespace, config_root: str | Path | None) -> int:
         group_rules=rules if resolution.role_class == CLASS_SCOPE else (),
         group_note=note,
         rules=section,
+        push_verify=_push_verify_summary(args.repo_path) if resolution.role_class == CLASS_BUILD else None,
     )
     return _emit_brief(
         args, {"result": "brief", "path": PROFILE_PATH, "at": base, **result, **spec_extra}

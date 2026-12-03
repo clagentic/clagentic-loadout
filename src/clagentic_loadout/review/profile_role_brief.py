@@ -122,13 +122,15 @@ def role_brief(
     group_rules: Sequence[dict[str, Any]] = (),
     group_note: str | None = None,
     rules: dict[str, Any] | None = None,
+    push_verify: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The brief for the role *resolution* names. *profile* may be None only
     for a gate role, which is not shown the profile. *group_rules* are the
     group rules that apply to the repository, in the verb-output shape of
     rules.verb. *rules* is the ``rules`` section (review.brief_rules), emitted
     for every class; a role in no vocabulary has no class and is shaped as
-    context."""
+    context. *push_verify* is the push verification summary, emitted for the
+    build class only."""
     out: dict[str, Any] = {
         "role": resolution.role,
         "role_word": resolution.word,
@@ -175,6 +177,8 @@ def role_brief(
                 "guidance": builder_guidance(),
             }
         )
+        if push_verify is not None:
+            out["push_verify"] = push_verify
     else:
         out.update({"shaped_for": "context", **context})
     return without_posture(out)
