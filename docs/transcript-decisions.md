@@ -22,6 +22,7 @@ input whatever the counts; nothing in it checks, gates or refuses on a count.
 | Decision | the `permissionDecision` object (`decision`, `source`, `reasonType`, optionally `ruleSource`) on a record whose `type` is `user` and whose `message.content[]` holds a `tool_result` block |
 | Tool and input | the `tool_use` block (`id`, `name`, `input`) of an assistant record whose `id` equals the result's `tool_use_id`, in the same file |
 | Subagent transcripts | `<directory of TRANSCRIPT>/<session id>/subagents/agent-<id>.jsonl`, where `<session id>` is the transcript file's stem |
+| Network denial | a line `deny network-outbound <host>:<port> (<reason>)` inside a `<sandbox_violations>` block of the result text of a `Bash` call: a record whose `type` is `user`, whose `message.content[]` holds exactly one `tool_result` block, and whose `tool_use_id` is the `id` of a `tool_use` block named `Bash` in the same file. The result `content` is a string or a list of `text` blocks. The block opens on a line that is exactly `<sandbox_violations>` and closes on `</sandbox_violations>` (or runs to the end of the text); lines of other shapes inside it, such as filesystem denials, are not network denials. Host, port and reason are kept as raw strings |
 | Attribution | the `agentId` each subagent record carries (the file name's `<id>` when a record has none); decisions in TRANSCRIPT itself are attributed to `main` |
 
 One decision is counted per record whose `message.content[]` holds exactly one
@@ -31,6 +32,23 @@ counted in `ambiguous records`. A decision whose `tool_use` block is
 not in the file is still counted; its tool and input print as `null`. A call that
 has a `tool_use` and no result (a prompt unanswered when the session ended) is not
 counted. The subagents' `meta.json` files are not read.
+
+## Network denials, and why network prompts are not counted
+
+A sandbox network-access prompt and its answer leave no `permissionDecision` and no
+other structured record in a transcript. An allowed prompt leaves nothing at all. A
+denied one leaves only text: one `deny network-outbound` line per refused connection
+in the `<sandbox_violations>` block of the Bash result that ran under the prompt. Lines
+are per connection, so they do not map one to one to prompts (a session with five
+answered prompts can hold many more lines).
+
+The verb therefore reports the denials it sees, never a prompt or card count, and says
+so in its output. Network denials never enter `counts_by_class`, `counts_by_combination`
+or the listed decisions, and a `user denied` reason is not read as a person-asked
+decision. Text outside such a block is never read: backtick-quoted mentions of the tag in
+system or attachment records or user prompts, and quoted blocks in the result of any
+tool other than `Bash`, yield no denial. A count of network prompts needs a source other
+than the transcript; this verb reads none.
 
 ## Classes
 
@@ -71,13 +89,19 @@ listed (person-asked and unclassified): <n>
     timestamp: <timestamp>
 ambiguous records: <n>
 skipped lines: <n>
+network denials seen: <n>
+  <host>:<port> (<reason>): <n>
+network prompts: not countable from a transcript (an allowed prompt leaves no record; a denied one leaves one line per connection, not per prompt)
 ```
 
 `--json` prints one object: `transcript`, `decisions`, `counts_by_class`,
 `counts_by_combination` (a list of `class`, `decision`, `source`, `reasonType`,
 `count`), `listed_decisions` (the person-asked and unclassified decisions, each with
 `class`, `agent`, `tool`, `input`, `decision`, `source`, `reasonType`, `timestamp`,
-plus `ruleSource` when present), `subagent_transcripts`, `skipped_lines` and
+plus `ruleSource` when present), `network_denials` (`total`, `by_host`: a sorted list
+of `host`, `port`, `reason`, `count`, and `listed`: each denial with `agent`,
+`tool_use_id`, `host`, `port`, `reason`, `timestamp`), `network_prompts` (the fixed
+value `not countable from a transcript`), `subagent_transcripts`, `skipped_lines` and
 `ambiguous_records`. Inputs are never truncated in either form.
 
 A line that is not a JSON object is skipped and counted in `skipped lines`. Blank

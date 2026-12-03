@@ -6,7 +6,8 @@
 (person-asked, rule-or-config, unclassified) and per raw decision/source/reasonType
 combination, and for every person-asked or unclassified decision: the agent that
 raised it, the tool and the tool's full input. The transcript's subagent transcripts
-are read with it. The verb reports and changes nothing: it exits 0 on readable input
+are read with it. It also reports the sandbox network denials the Bash results record,
+apart from the counts; network prompts cannot be counted from a transcript. The verb reports and changes nothing: it exits 0 on readable input
 whatever the counts.
 
 Exit codes:
@@ -25,7 +26,7 @@ import sys
 from pathlib import Path
 
 from clagentic_loadout._version import get_version
-from clagentic_loadout.transcript.decisions import Report, read_decisions
+from clagentic_loadout.transcript.decisions import NETWORK_PROMPTS_TEXT_LINE, Report, read_decisions
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -75,6 +76,10 @@ def render_text(report: Report) -> str:
         lines.append(f"    timestamp: {item.timestamp}")
     lines.append(f"ambiguous records: {report.ambiguous_records}")
     lines.append(f"skipped lines: {report.skipped_lines}")
+    lines.append(f"network denials seen: {len(report.network_denials)}")
+    for row in report.network_denials_by_host:
+        lines.append(f"  {row['host']}:{row['port']} ({row['reason']}): {row['count']}")
+    lines.append(NETWORK_PROMPTS_TEXT_LINE)
     return "\n".join(lines)
 
 
