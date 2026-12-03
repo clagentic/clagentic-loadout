@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from _install_support import CHECKOUT
+from _install_support import CHECKOUT, installable_source
 from test_install_script import _run as run_install_sh  # noqa: F401  (shared installer runner)
 from test_install_script import shared_venv_data_dir  # noqa: F401  (fixture)
 
@@ -158,7 +158,7 @@ def _install(tmp_path: Path, data_dir: Path, *extra: str) -> tuple[int, Path]:
         env.pop(var, None)
     result = run_install_sh(
         "--installer", "venv",
-        "--source", str(CHECKOUT),
+        "--source", str(installable_source()),
         "--data-dir", str(data_dir),
         "--bin-dir", str(tmp_path / "bin"),
         "--skills-dir", str(tmp_path / "skills"),

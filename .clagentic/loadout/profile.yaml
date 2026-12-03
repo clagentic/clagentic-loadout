@@ -40,3 +40,6 @@ paths:
 test:
   full: [python3, -m, pytest, "--junitxml={junit}"]
   files: [python3, -m, pytest, "--junitxml={junit}"]
+  # The installer tests build and install the package with pip, which resolves
+  # build requirements from the package index.
+  network: true
