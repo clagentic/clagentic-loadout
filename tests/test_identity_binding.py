@@ -950,16 +950,22 @@ def test_identity_dir_argument_gives_the_result_the_variable_gives(
         assert DIR_VAR in via_arg[1]
 
 
+@pytest.mark.parametrize(
+    "arg_which,arg_suffix",
+    [("other", ""), ("good", " ")],
+    ids=["different-dir", "same-dir-trailing-space"],
+)
 def test_identity_dir_argument_conflicting_with_the_variable_refuses_naming_both(
-    monkeypatch, tmp_path, git_tree, capsys, gatekeeper_dirs
+    monkeypatch, tmp_path, git_tree, capsys, gatekeeper_dirs, arg_which, arg_suffix
 ) -> None:
     from clagentic_loadout.push import verb
 
+    arg_dir = gatekeeper_dirs[arg_which] + arg_suffix
     rc, err = _push_with_dir(
-        monkeypatch, tmp_path, git_tree, capsys, env_dir=gatekeeper_dirs["good"], arg_dir=gatekeeper_dirs["other"]
+        monkeypatch, tmp_path, git_tree, capsys, env_dir=gatekeeper_dirs["good"], arg_dir=arg_dir
     )
     assert rc == verb.EXIT_CALLER_INVOKER_MISMATCH
-    for fragment in ("--identity-dir", DIR_VAR, gatekeeper_dirs["good"], gatekeeper_dirs["other"]):
+    for fragment in ("--identity-dir", DIR_VAR, repr(gatekeeper_dirs["good"]), repr(arg_dir)):
         assert fragment in err
 
 

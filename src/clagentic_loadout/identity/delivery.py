@@ -42,20 +42,20 @@ def env_with_identity_dir(env: Mapping[str, str], value: str | None) -> Mapping[
 
     Returns *env* itself when *value* is None. A copy carrying *value* when the
     variable is unset or blank. Raises `IdentityError` when the variable holds a
-    different value (compared as given, after strip): two sources that disagree
-    are never resolved by picking one. The value is not normalised here;
-    `read_delivery` checks it exactly as it checks the variable's."""
+    different value (compared exactly as given, whitespace included): two
+    sources that disagree are never resolved by picking one. The value is not
+    normalised here; `read_delivery` checks it exactly as it checks the
+    variable's."""
     if value is None:
         return env
-    from_env = (env.get(IDENTITY_DIR_ENV) or "").strip()
-    given = value.strip()
-    if from_env and from_env != given:
-        raise errors.IdentityError(
-            errors.CONFIG_INVALID,
-            f"--identity-dir {value!r} conflicts with {IDENTITY_DIR_ENV} {from_env!r}; "
-            "set one, or the same value in both",
-        )
-    if from_env:
+    raw_env = env.get(IDENTITY_DIR_ENV) or ""
+    if raw_env.strip():
+        if raw_env != value:
+            raise errors.IdentityError(
+                errors.CONFIG_INVALID,
+                f"--identity-dir {value!r} conflicts with {IDENTITY_DIR_ENV} {raw_env!r}; "
+                "set one, or the same value in both",
+            )
         return env
     folded = dict(env)
     folded[IDENTITY_DIR_ENV] = value
