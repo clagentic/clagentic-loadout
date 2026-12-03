@@ -29,7 +29,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from _install_support import git_source
+from _install_support import git_source, installable_source
 
 INSTALL_SH = Path(__file__).resolve().parent.parent / "scripts" / "install.sh"
 
@@ -108,7 +108,7 @@ def shared_venv_data_dir(
             home.mkdir(exist_ok=True)
             result = _run(
                 "--installer", "venv",
-                "--source", str(CHECKOUT),
+                "--source", str(installable_source()),
                 "--data-dir", str(data_dir),
                 "--bin-dir", str(shared_root / "bin"),
                 "--skills-dir", str(shared_root / "skills"),
@@ -650,7 +650,7 @@ def test_install_sh_bin_dir_flag_overrides_venv_symlink_target(tmp_path: Path, s
     --bin-dir target, not the HOME-derived default, proving the override is
     actually wired into DEFAULT_BIN_DIR (not just accepted by argument
     parsing)."""
-    checkout = CHECKOUT
+    checkout = installable_source()
     data_dir = shared_venv_data_dir
     bin_dir = tmp_path / "custom-bin"
     fake_home = tmp_path / "home"
@@ -696,7 +696,7 @@ def _run_venv_install(
     PEP-668-externally-managed with neither pipx nor uv present), mirroring
     how the pre-existing real-install tests in this file already install.
     `data_dir` is passed in so callers can share one session-built venv."""
-    checkout = CHECKOUT
+    checkout = installable_source()
     bin_dir = tmp_path / "bin"
     env = {**os.environ, "HOME": str(fake_home)}
     return _run(
@@ -789,7 +789,7 @@ def test_install_sh_explicit_flag_replaces_existing_real_value(tmp_path: Path, s
 def test_install_sh_git_host_base_url_env_var_override(tmp_path: Path, shared_venv_data_dir: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
-    checkout = CHECKOUT
+    checkout = installable_source()
     data_dir = shared_venv_data_dir
     bin_dir = tmp_path / "bin"
     env = {
@@ -1032,7 +1032,7 @@ def test_install_sh_skills_dir_flag_overrides_home_default(tmp_path: Path, share
 def test_install_sh_skills_dir_env_var_override(tmp_path: Path, shared_venv_data_dir: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
-    checkout = CHECKOUT
+    checkout = installable_source()
     data_dir = shared_venv_data_dir
     bin_dir = tmp_path / "bin"
     custom_skills_dir = tmp_path / "env-skills"
@@ -1113,7 +1113,7 @@ def test_install_sh_skill_install_skipped_when_home_empty_and_no_override(tmp_pa
     env.pop("PIPX_BIN_DIR", None)
     env.pop("UV_TOOL_BIN_DIR", None)
 
-    checkout = CHECKOUT
+    checkout = installable_source()
     data_dir = shared_venv_data_dir
     bin_dir = tmp_path / "bin"
 
@@ -1156,7 +1156,7 @@ def test_install_sh_no_seed_config_leaves_home_untouched(
         env.pop(var, None)
     args = [
         "--installer", "venv",
-        "--source", str(CHECKOUT),
+        "--source", str(installable_source()),
         "--data-dir", str(shared_venv_data_dir),
         "--bin-dir", str(bin_dir),
         "--skills-dir", str(skills_dir),
@@ -1194,7 +1194,7 @@ def test_install_sh_no_seed_config_ignores_pip_no_cache_dir(
 
     result = _run(
         "--installer", "venv",
-        "--source", str(CHECKOUT),
+        "--source", str(installable_source()),
         "--data-dir", str(shared_venv_data_dir),
         "--bin-dir", str(tmp_path / "bin"),
         "--skills-dir", str(tmp_path / "skills"),
@@ -1215,7 +1215,7 @@ def test_install_sh_default_still_seeds_config(tmp_path: Path, shared_venv_data_
 
     result = _run(
         "--installer", "venv",
-        "--source", str(CHECKOUT),
+        "--source", str(installable_source()),
         "--data-dir", str(shared_venv_data_dir),
         "--bin-dir", str(tmp_path / "bin"),
         "--skills-dir", str(tmp_path / "skills"),

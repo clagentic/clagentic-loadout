@@ -8,6 +8,7 @@ import json
 import os
 import stat
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -72,9 +73,10 @@ def test_the_command_gets_a_report_path_in_its_output_directory_outside_the_run_
 
     assert code == exits.EXIT_OK
     seen = json.loads((repo / "seen.json").read_text())
-    assert Path(seen["junit"]).parent.parent == scratch_base
+    assert Path(seen["junit"]).parent.parent == child_sandbox.scratch_base()
+    assert Path(seen["junit"]).parent.name.startswith(child_sandbox.WORK_DIR_PREFIX)
     assert not Path(seen["junit"]).is_relative_to(reports)
-    assert seen["dir_mode"] == 0o700
+    assert seen["dir_mode"] == child_sandbox.WORK_DIR_MODE
     assert seen["existed_before"] is False
     assert summary["counts"]["collected"] == 1
     assert summary["report_verification"]["status"] == "verified"
@@ -95,7 +97,7 @@ def test_the_scratch_is_removed_when_the_command_fails_without_a_report(
 
     assert code == exits.EXIT_UNRUNNABLE
     assert "never wrote its report" in summary["problem"]
-    assert str(scratch_base) in summary["problem"]
+    assert str(child_sandbox.scratch_base()) in summary["problem"]
     assert "exited 3" in summary["problem"]
     assert list(scratch_base.iterdir()) == []
 
@@ -162,6 +164,29 @@ def test_a_parent_without_the_search_bit_for_others_is_not_traversable(tmp_path:
     try:
         assert report_scratch._others_can_traverse(child) is False
         assert report_scratch._others_can_traverse(Path("/")) is True
+    finally:
+        private.chmod(0o755)
+
+
+def test_a_symlinked_temp_dir_under_a_private_parent_is_skipped_by_scratch_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "open-target"
+    target.mkdir()
+    private = tmp_path / "private"
+    private.mkdir()
+    link = private / "tmp-link"
+    link.symlink_to(target)
+    private.chmod(0o700)
+    monkeypatch.setenv("TMPDIR", str(link))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    # A fallback that is reachable by everyone, so the choice does not depend on the
+    # host's own temp directories or on who runs the suite.
+    monkeypatch.setattr(child_sandbox, "_FALLBACK_BASES", ("/",))
+    monkeypatch.setattr(child_sandbox.os, "access", lambda *_args: True)
+    try:
+        assert child_sandbox.others_can_traverse(link) is False
+        assert child_sandbox.scratch_base() == Path("/")
     finally:
         private.chmod(0o755)
 

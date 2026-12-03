@@ -40,9 +40,11 @@ test:
 - Under `junit`, every command must contain the `{junit}` placeholder. Loadout replaces it with the path the
   command has to write its JUnit XML report to, and reads the counts and failing test ids
   from that file. A command that writes no readable report leaves an `unrunnable` run.
-- The report path is in a per-run scratch directory outside the run record, mode `1733`
-  (others can enter and create files but not list them; the sticky bit stops anyone but a
-  file's owner removing it). Loadout does not create the report: the command does, so the file
+- The report path is in a per-run shared directory outside the run record (see
+  [the sandbox](#the-command-runs-in-a-sandbox)): an unlisted directory with a random name at a
+  host-visible path under `TMPDIR` (else `/tmp`), mode `1733`. Other local users can create entries
+  in it but cannot list it, and the sticky bit stops anyone but a file's owner removing a file; what
+  protects the report is the refusals below, not the directory's privacy. Loadout does not create the report: the command does, so the file
   belongs to whichever user the command wrote it as, which lets a command that switches to
   another unprivileged user still produce one. After the command ends, the report is refused
   (the run is `unrunnable`, `problem` says why, nothing is stored) when it is not a regular
@@ -193,14 +195,20 @@ The command's own exit code is recorded in the run and is never this verb's exit
 ### The command runs in a sandbox
 
 The prepare step and the command run inside a sandbox that loadout builds with the host's
-sandbox executable: the filesystem read-only, one fresh output directory as the only writable
-place (also its `TMPDIR`; the `{junit}` report lives there), a private process namespace, no
+sandbox executable: the filesystem read-only, one writable place, a private process namespace, no
 network unless `test.network` is `true`, and the credential paths of the session profile hidden.
-Loadout, outside the sandbox, then reads the report from that directory with `O_NOFOLLOW`,
-parses it itself and writes the record; the directory is removed afterwards. Host-visible
-change: a command that switches to another user cannot write its report, because the output
-directory is private to the caller (mode 0700); earlier releases wrote the report into a
-directory other users could enter. Requirements, the failure reasons and what the sandbox does not bound:
+The writable place is a fresh per-run directory loadout creates under the host `TMPDIR` (else
+`/tmp`), with a random, unlisted name and mode `1733` (others may create files in it but not list
+it; sticky). It is bound read-write at its own host path and is the child's `TMPDIR`; the
+`{junit}` report lives there. A sandboxed test writes its temp files through `TMPDIR` (Python's
+`tempfile` does this by default); a write to any other absolute `/tmp` path fails read-only. Nothing
+under the host `/tmp` is hidden: a checkout, interpreter or script there is readable as usual. A
+command that switches to another user can still write its temp files and its report. The run record
+directory stays private to the caller (mode 0700) and is never reachable from inside the sandbox. Loadout, outside the sandbox, then reads only that
+one report with `O_NOFOLLOW`, after checking that the shared directory is still the one it made;
+it refuses a report that is not a regular file with one link, is writable by anyone, or is owned
+by a user the command was not seen running as, parses it itself and writes the record; the
+directory is removed afterwards. Requirements, the failure reasons and what the sandbox does not bound:
 [session-profile.md](session-profile.md#gate-store-verbs-and-the-child-sandbox).
 
 ### Run timeout

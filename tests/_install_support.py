@@ -8,8 +8,11 @@ reuse install from a committed copy built here instead."""
 
 from __future__ import annotations
 
+import atexit
+import functools
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 CHECKOUT = Path(__file__).resolve().parent.parent
@@ -23,6 +26,21 @@ def source_copy(tmp_path: Path, name: str = "src-copy") -> Path:
     """A copy of this checkout with no .git, so each install gets a fresh
     timestamp-pid release id."""
     dst = tmp_path / name
+    shutil.copytree(CHECKOUT, dst, ignore=_COPY_IGNORE)
+    return dst
+
+
+@functools.cache
+def installable_source() -> Path:
+    """One writable copy of this checkout per test process, for a real pip install.
+
+    pip builds a local directory in place and setuptools writes its metadata into
+    that directory, so a run whose filesystem is read-only outside its temp
+    directory (the sandbox of `test run`) cannot install straight from the live
+    checkout. The copy lives under the temp directory and is removed at exit."""
+    root = Path(tempfile.mkdtemp(prefix="loadout-src-"))
+    atexit.register(shutil.rmtree, root, ignore_errors=True)
+    dst = root / "checkout"
     shutil.copytree(CHECKOUT, dst, ignore=_COPY_IGNORE)
     return dst
 

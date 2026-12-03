@@ -108,13 +108,17 @@ declared command, which an agent can edit, so loadout splits the work:
 - the verb itself runs outside the shell sandbox (`sandbox.excludedCommands` plus an exact-prefix
   `Bash` allow rule, the same for every role) and writes the record from fixed code;
 - the repository's command runs inside a sandbox that loadout builds with the host's sandbox
-  executable: the whole filesystem read-only, one fresh output directory as the only writable
-  place (and `TMPDIR`), a private process namespace, no network, and every `credential_paths`
-  entry of this profile (shared and every role) hidden. The record step reads only that
-  directory, with `O_NOFOLLOW`, after the command has ended, and parses the report itself.
+  executable: the whole filesystem read-only (the host `/tmp` included, nothing hidden), one
+  writable place (a fresh unlisted per-run directory, sticky mode `1733`, created under the host
+  `TMPDIR` else `/tmp`, bound at its own host path and set as `TMPDIR`, so a command that drops to
+  another user can still write; a write to any other absolute `/tmp` path fails read-only), a
+  private process namespace, no network,
+  and every `credential_paths` entry of this profile (shared and every role) hidden. The record
+  step reads only the report in that subdirectory, with `O_NOFOLLOW`, after the command has
+  ended, and parses the report itself.
   A role gets no write root on the gate stores or on the output root.
 
-What this does not do: the command can still write anything it likes into its output
+What this does not do: the command can still write anything it likes into its temp
 directory, read every file the caller can read except the masked paths, and, where the
 repository declares it, use the network. A command that writes into the worktree, or needs a
 tool installed at a path it cannot write, has to write under `TMPDIR` instead.
