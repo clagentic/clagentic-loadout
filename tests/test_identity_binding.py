@@ -899,3 +899,75 @@ def test_the_staging_root_is_created_0700_for_stage_and_acquire_scratch(monkeypa
     )
     assert rc == 0
     assert json.loads(capsys.readouterr().out)["scratch_root"].startswith(str(root / "clagentic-loadout-acquire"))
+
+
+# --- --identity-dir: the argument form of the delivery directory, through push -------------
+
+
+def _push_with_dir(monkeypatch, tmp_path, git_tree, capsys, *, env_dir, arg_dir):
+    """Run the real push entry with a gatekeeper identity; returns (rc, roles, stderr)."""
+    from clagentic_loadout.push import verb
+
+    if env_dir is None:
+        monkeypatch.delenv(DIR_VAR, raising=False)
+    else:
+        monkeypatch.setenv(DIR_VAR, env_dir)
+    argv = ["--caller", "builder", "--repo-path", str(git_tree), "--title", "feat: x", "--body-stdin"]
+    if arg_dir is not None:
+        argv += ["--identity-dir", arg_dir]
+    capsys.readouterr()
+    tokens = _RefusingTokens()
+    rc = _run_verb(verb, argv, tokens, monkeypatch)
+    return rc, capsys.readouterr().err
+
+
+@pytest.fixture
+def gatekeeper_dirs(monkeypatch, tmp_path) -> dict[str, str]:
+    issuer = Issuer()
+    jwks = issuer.write_jwks(tmp_path / "jwks.json")
+    _use_config(monkeypatch, tmp_path, {"provider": "gatekeeper", "gatekeeper": {"jwks": jwks, "issuer": ISSUER}})
+    good = make_delivery(tmp_path, issuer.sign(issuer.claims(str(tmp_path / "good"), sub="agent:builder")), name="good")
+    other = make_delivery(tmp_path, issuer.sign(issuer.claims(str(tmp_path / "other"), sub="agent:other")), name="other")
+    loose = make_delivery(tmp_path, "x", name="loose")
+    Path(loose).chmod(0o755)
+    return {"good": good, "other": other, "loose": loose, "relative": "good"}
+
+
+@pytest.mark.parametrize("which", ["good", "relative", "loose"])
+def test_identity_dir_argument_gives_the_result_the_variable_gives(
+    monkeypatch, tmp_path, git_tree, capsys, gatekeeper_dirs, which
+) -> None:
+    value = gatekeeper_dirs[which]
+    via_env = _push_with_dir(monkeypatch, tmp_path, git_tree, capsys, env_dir=value, arg_dir=None)
+    via_arg = _push_with_dir(monkeypatch, tmp_path, git_tree, capsys, env_dir=None, arg_dir=value)
+    both_same = _push_with_dir(monkeypatch, tmp_path, git_tree, capsys, env_dir=value, arg_dir=value)
+    assert via_arg == via_env == both_same
+    from clagentic_loadout.push import verb
+
+    # AC1 and AC2: a valid dir binds (no mismatch), an invalid one refuses with the variable's text.
+    assert (via_arg[0] == verb.EXIT_CALLER_INVOKER_MISMATCH) is (which != "good"), via_arg
+    if which != "good":
+        assert DIR_VAR in via_arg[1]
+
+
+def test_identity_dir_argument_conflicting_with_the_variable_refuses_naming_both(
+    monkeypatch, tmp_path, git_tree, capsys, gatekeeper_dirs
+) -> None:
+    from clagentic_loadout.push import verb
+
+    rc, err = _push_with_dir(
+        monkeypatch, tmp_path, git_tree, capsys, env_dir=gatekeeper_dirs["good"], arg_dir=gatekeeper_dirs["other"]
+    )
+    assert rc == verb.EXIT_CALLER_INVOKER_MISMATCH
+    for fragment in ("--identity-dir", DIR_VAR, gatekeeper_dirs["good"], gatekeeper_dirs["other"]):
+        assert fragment in err
+
+
+def test_identity_dir_is_listed_by_both_push_entry_points(capsys) -> None:
+    from clagentic_loadout import cli
+    from clagentic_loadout.push import verb
+
+    assert verb.main(["--help"]) == 0
+    direct = capsys.readouterr().out
+    assert cli.main(["push", "--help"]) == 0
+    assert "--identity-dir" in direct and "--identity-dir" in capsys.readouterr().out

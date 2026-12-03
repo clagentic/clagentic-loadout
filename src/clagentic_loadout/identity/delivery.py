@@ -8,6 +8,7 @@ a symlink and every check runs on the open handle.
 
 from __future__ import annotations
 
+import argparse
 import errno
 import os
 import stat
@@ -18,6 +19,47 @@ from clagentic_loadout.identity import errors
 IDENTITY_DIR_ENV = "CLAGENTIC_IDENTITY_DIR"
 IDENTITY_FILE = "identity.jwt"
 MAX_FILE_BYTES = 16384
+
+
+def add_identity_dir_argument(parser: argparse.ArgumentParser) -> None:
+    """Add `--identity-dir PATH`, an alternative source for the value
+    `CLAGENTIC_IDENTITY_DIR` gives. For a command the runtime rewrites with a
+    shell prefix, which would stop the command matching a sandbox exclusion,
+    an argument keeps the match where an exported variable cannot."""
+    parser.add_argument(
+        "--identity-dir",
+        default=None,
+        metavar="PATH",
+        help=f"Identity delivery directory, an alternative to the {IDENTITY_DIR_ENV} "
+        f"environment variable. When both are set they must be the same value, "
+        f"otherwise the command is refused before any credential is minted. The "
+        f"same checks apply to the directory either way.",
+    )
+
+
+def env_with_identity_dir(env: Mapping[str, str], value: str | None) -> Mapping[str, str]:
+    """*env* with `CLAGENTIC_IDENTITY_DIR` taken from *value*.
+
+    Returns *env* itself when *value* is None. A copy carrying *value* when the
+    variable is unset or blank. Raises `IdentityError` when the variable holds a
+    different value (compared as given, after strip): two sources that disagree
+    are never resolved by picking one. The value is not normalised here;
+    `read_delivery` checks it exactly as it checks the variable's."""
+    if value is None:
+        return env
+    from_env = (env.get(IDENTITY_DIR_ENV) or "").strip()
+    given = value.strip()
+    if from_env and from_env != given:
+        raise errors.IdentityError(
+            errors.CONFIG_INVALID,
+            f"--identity-dir {value!r} conflicts with {IDENTITY_DIR_ENV} {from_env!r}; "
+            "set one, or the same value in both",
+        )
+    if from_env:
+        return env
+    folded = dict(env)
+    folded[IDENTITY_DIR_ENV] = value
+    return folded
 
 
 def _missing(message: str) -> errors.IdentityError:

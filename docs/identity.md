@@ -54,6 +54,15 @@ unreadable or invalid `CLAGENTIC_IDENTITY_DIR`, or an invalid `identity.jwt`,
 refuses with an error naming the variable (delivery failures) or the failure code
 (verification failures).
 
+**`--identity-dir PATH`** (`loadout-push` and `clagentic-loadout push`) is an
+alternative source for the value `CLAGENTIC_IDENTITY_DIR` gives, for a command a
+runtime rewrites with a shell prefix: an exported variable can stop the command
+matching a sandbox exclusion where an appended argument does not. The directory
+goes through the same checks (absolute, not a symlink, owned by the reading user,
+mode 0700, assertion present) as the variable's. When both are set to different
+values the verb refuses before any credential is minted, naming both; the same
+value in both is accepted. With neither set, nothing changes.
+
 ## The provider interface
 
 ```python
