@@ -82,6 +82,19 @@ test:
   and the commands need the network. They run in a sandbox with the filesystem read-only and no
   network (see [`test run`](#test-run)); `true` turns the network on for the block, and the run
   record's `sandbox.network` reads `declared by the repository`.
+- `cache_env` is optional (a list of environment variable names, default none) for a toolchain
+  that keeps a cache outside `TMPDIR`, such as Go's `GOCACHE`. The launcher sets each named
+  variable to a fresh directory under the run's writable directory, overriding any value the
+  caller has, so the prepare step and the command write their cache inside the one writable place
+  and nowhere else. The cache is cold on every run and is removed with the run. There is no
+  persistent cache on purpose: a run of a change under test could write into a cache that outlives
+  it and make a later gate run of another head read what the earlier run planted (a Go action
+  cache that serves a poisoned compile is the example). A name is upper-case letters, digits and
+  `_`; a path, a value with `=`, a lowercase name, `TMPDIR`, `PATH`, `HOME` and any `LD_*` name
+  are refused naming `test.cache_env` and the value. The run record's `sandbox.cache_env` lists
+  the names declared (never paths). A repository that declares none sees the caller's own values,
+  and a write to them outside the writable directory fails read-only. Example for Go:
+  `cache_env: [GOCACHE]`.
 - `report_format` is optional and applies to every mode and tier of the block: `junit` (the
   default, and what a block without the key means) or `go-test-json`. Any other value makes the
   profile invalid, naming `test.report_format`. Under `go-test-json` the command writes an event

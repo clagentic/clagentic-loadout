@@ -20,6 +20,7 @@ from clagentic_loadout.push.verify_config import (
     VerifyEntry,
     load_verify_entries,
 )
+from clagentic_loadout.repo_checks.spec import ChecksBlockError, parse_checks_block
 from clagentic_loadout.repo_test.verb import _describe_start
 from clagentic_loadout.push.verify_run import (
     FORWARDED_LINE_RE,
@@ -1047,6 +1048,35 @@ class TestChildEnvironment:
         _write_verify(tmp_path, [{"name": "x", "argv": ["a"], "env_passthrough": bad}])
         with pytest.raises(InvalidVerifyConfigError):
             load_verify_entries(tmp_path)
+
+    def test_cache_env_is_loaded(self, tmp_path):
+        _write_verify(tmp_path, [{"name": "x", "argv": ["a"], "cache_env": ["GOCACHE"]}])
+        (entry,) = load_verify_entries(tmp_path)
+        assert entry.cache_env == ("GOCACHE",)
+
+    @pytest.mark.parametrize(
+        ("bad", "shown"),
+        [
+            ("GOCACHE", "'GOCACHE'"),
+            (["/p/go"], "'/p/go'"),
+            (["gocache"], "'gocache'"),
+            (["A=B"], "'A=B'"),
+            (["TMPDIR"], "'TMPDIR'"),
+            (["PATH"], "'PATH'"),
+            (["HOME"], "'HOME'"),
+            (["LD_PRELOAD"], "'LD_PRELOAD'"),
+        ],
+    )
+    def test_malformed_cache_env_names_the_key_and_value(self, tmp_path, bad, shown):
+        _write_verify(tmp_path, [{"name": "x", "argv": ["a"], "cache_env": bad}])
+        with pytest.raises(InvalidVerifyConfigError, match=r"push\.verify\[0\]\.cache_env") as caught:
+            load_verify_entries(tmp_path)
+        assert shown in str(caught.value)
+
+    @pytest.mark.parametrize("bad", [["A=B"], ["PATH"]])
+    def test_a_check_block_refuses_the_same_cache_env_values(self, bad):
+        with pytest.raises(ChecksBlockError, match=r"lint\.x\.cache_env"):
+            parse_checks_block({"x": {"argv": ["a"], "cache_env": bad}}, "lint")
 
 
 class TestArgvRedaction:

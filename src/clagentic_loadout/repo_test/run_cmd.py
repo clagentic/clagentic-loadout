@@ -182,6 +182,8 @@ class PreparedRun:
     timeout_source: str = TIMEOUT_FROM_DEFAULT
     # The repository declared that its commands need the network (test.network).
     network: bool = False
+    # Toolchain cache variables the repository declared (test.cache_env), by name.
+    cache_env: tuple[str, ...] = ()
 
 
 def prepare_run(
@@ -279,6 +281,7 @@ def prepare_run(
         report_format=declared.format,
         timeout_source=timeout.source,
         network=bool(declared.network),
+        cache_env=declared.cache_env,
     )
 
 
@@ -390,11 +393,21 @@ def finish_run(
     ] + files
     try:
         bounded_argv = sandboxed_argv(
-            argv, cwd=root, out=out, network=prepared.network, config_root=config_root
+            argv,
+            cwd=root,
+            out=out,
+            network=prepared.network,
+            config_root=config_root,
+            cache_env=prepared.cache_env,
         )
         bounded_prepare = (
             sandboxed_argv(
-                list(prepared.prepare), cwd=root, out=out, network=prepared.network, config_root=config_root
+                list(prepared.prepare),
+                cwd=root,
+                out=out,
+                network=prepared.network,
+                config_root=config_root,
+                cache_env=prepared.cache_env,
             )
             if prepared.prepare
             else None
@@ -502,6 +515,10 @@ def finish_run(
     if go_stream and not tail and state == store.STATE_UNRUNNABLE and not prepare_failed:
         # A command that wrote no event may have written its complaint to standard output.
         tail = log_tail(stream_path, _FAILURE_LOG_LINES)
+    sandbox_record: dict[str, Any] = {"network": "declared by the repository" if prepared.network else "off"}
+    if prepared.cache_env:
+        # Optional: names only, and only when declared, so a record without it reads as before.
+        sandbox_record["cache_env"] = list(prepared.cache_env)
     record: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "run_id": run_id,
@@ -513,7 +530,7 @@ def finish_run(
         "command_exit_code": outcome.exit_code,
         "report_verification": report_verification,
         # What the sandbox allowed the command; a widening is named, never silent.
-        "sandbox": {"network": "declared by the repository" if prepared.network else "off"},
+        "sandbox": sandbox_record,
         "counts": _result_counts(junit),
         "id_scheme": ID_SCHEME,
         "failing_ids": list(junit.failing_ids) if junit else [],

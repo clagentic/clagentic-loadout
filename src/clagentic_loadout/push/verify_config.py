@@ -34,6 +34,7 @@ from pathlib import Path
 
 import yaml
 
+from clagentic_loadout.child_sandbox import parse_cache_env
 from clagentic_loadout.numeric_validation import is_finite_positive_number
 from clagentic_loadout.repo_config import (
     DEFAULT_CONFIG_RELATIVE_PATH,
@@ -66,6 +67,9 @@ class VerifyEntry:
     #: True when the repository declares that this command needs the network. The
     #: sandboxed child has none otherwise (see ``child_sandbox``).
     network: bool = False
+    #: Names of toolchain cache variables the launcher points at fresh per-run
+    #: directories inside the sandbox's writable directory (``child_sandbox``).
+    cache_env: tuple[str, ...] = ()
 
 
 _ENV_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -73,7 +77,7 @@ _ENV_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 
 def parse_command_fields(raw: Mapping[str, object], name: str, where: str) -> VerifyEntry:
     """The command of one declared entry: its `argv`, `timeout_seconds`,
-    `env_passthrough` and `network`, validated. *name* is the entry's already-checked name and
+    `env_passthrough`, `network` and `cache_env`, validated. *name* is the entry's already-checked name and
     *where* the key path every error message leads with. Shared by every block
     that declares commands in this entry shape (`push.verify`, and the profile's
     `lint` and `build` blocks), so they cannot drift apart."""
@@ -108,9 +112,14 @@ def parse_command_fields(raw: Mapping[str, object], name: str, where: str) -> Ve
     if not isinstance(network, bool):
         raise InvalidVerifyConfigError(f"{where}.network must be true or false, got {network!r}.")
 
+    try:
+        cache_env = parse_cache_env(raw.get("cache_env"), f"{where}.cache_env")
+    except ValueError as exc:
+        raise InvalidVerifyConfigError(f"{exc}.") from exc
+
     return VerifyEntry(
         name=name.strip(), argv=tuple(argv), timeout_seconds=float(timeout),
-        env_passthrough=tuple(passthrough), network=network,
+        env_passthrough=tuple(passthrough), network=network, cache_env=cache_env,
     )
 
 

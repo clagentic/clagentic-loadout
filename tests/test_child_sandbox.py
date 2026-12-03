@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import stat
@@ -117,6 +118,24 @@ elif mode in ("dropped", "abs-tmp"):
         case("tmpdir_usable", os.path.isdir(scratch))
     # Only TMPDIR is writable: any other absolute /tmp path is read-only.
     case("absolute_tmp_outside_tmpdir_read_only", create_refused("/tmp"))
+elif mode == "cache":
+    expectation, caller = args
+    value = os.environ.get("GOCACHE", "")
+    if expectation == "declared":
+        case("under_the_run_work_dir", value.startswith(os.environ["TMPDIR"] + "/cache/"))
+        case("not_the_callers_value", value != caller)
+        try:
+            with open(os.path.join(value, "entry"), "w") as handle:
+                handle.write("x")
+            wrote = True
+        except OSError:
+            wrote = False
+        case("write_succeeds", wrote)
+        # The report carries the value, so the verb's test can check the directory is gone afterwards.
+        case("path=" + value, True)
+    else:
+        case("callers_value_unchanged", value == caller)
+        case("write_outside_the_work_dir_refused", create_refused(value))
 elif mode == "foreign":
     with open(junit, "w") as handle:
         handle.write("<testsuites><testsuite><testcase classname='probe' name='x'/></testsuite></testsuites>")
@@ -371,6 +390,62 @@ def test_network_is_off_unless_the_repository_declares_it(
 
     assert code == exits.EXIT_OK, (err, summary.get("problem"))
     assert summary["sandbox"] == {"network": named}
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_a_declared_cache_variable_is_a_cold_per_run_directory_and_an_undeclared_one_is_untouched(
+    tmp_path: Path,
+    reports: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    declared: bool,
+) -> None:
+    host_cache = tmp_path / "host-cache"
+    host_cache.mkdir()
+    monkeypatch.setenv("GOCACHE", str(host_cache))
+    keys = {"cache_env": ["GOCACHE"]} if declared else {}
+    repo = _probe_repo(tmp_path, "cache", "declared" if declared else "undeclared", str(host_cache), **keys)
+
+    code, summary, err = _run(capsys, repo)
+
+    assert code == exits.EXIT_OK, (err, summary.get("problem"))
+    assert summary["report_verification"]["status"] == "verified"
+    assert summary["counts"]["failed"] == 0
+    if not declared:
+        assert summary["sandbox"] == {"network": "off"}
+        return
+    assert summary["counts"]["passed"] == 4
+    assert summary["sandbox"] == {"network": "off", "cache_env": ["GOCACHE"]}
+    report = (reports / summary["run_id"] / store.JUNIT_FILE).read_text()
+    match = re.search(r"name='path=([^']+)'", report)
+    assert match is not None, report
+    assert not Path(match.group(1)).exists(), "the cache directory outlived the run"
+    assert _listing(output_root()) == []
+
+
+def test_a_declared_cache_variable_overrides_a_passed_through_value_in_push_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GOCACHE", str(tmp_path))
+    code = (
+        "import os\n"
+        "value = os.environ['GOCACHE']\n"
+        "open(os.path.join(value, 'entry'), 'w').write('x')\n"
+        "print(value.startswith(os.environ['TMPDIR'] + '/cache/'))\n"
+    )
+    entry = VerifyEntry(
+        name="cached",
+        argv=(sys.executable, "-c", code),
+        timeout_seconds=60,
+        env_passthrough=("GOCACHE",),
+        cache_env=("GOCACHE",),
+    )
+
+    result = verify_run.run_verify_entry(entry, tmp_path)
+
+    assert result.passed, (result.exit_code, result.start_error, result.stderr_tail)
+    assert result.stdout_tail.strip() == "True"
+    assert _listing(output_root()) == []
 
 
 def test_a_report_symlinked_by_the_child_is_refused_and_nothing_is_recorded(

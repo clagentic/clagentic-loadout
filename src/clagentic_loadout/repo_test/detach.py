@@ -51,6 +51,7 @@ def _job_of(prepared: PreparedRun) -> str:
             "timeout_source": prepared.timeout_source,
             "report_format": prepared.report_format,
             "network": prepared.network,
+            "cache_env": list(prepared.cache_env),
         }
     )
 
@@ -71,6 +72,7 @@ def _prepared_of(job: str) -> PreparedRun:
         timeout_source=data.get("timeout_source") or TIMEOUT_FROM_DEFAULT,
         report_format=data.get("report_format") or REPORT_JUNIT,
         network=bool(data.get("network")),
+        cache_env=tuple(data.get("cache_env") or ()),
         # The supervisor prints no summary, so it has no use for the provenance.
         recorded={},
     )
