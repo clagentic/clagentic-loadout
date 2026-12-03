@@ -72,9 +72,10 @@ def test_the_command_gets_a_report_path_in_its_output_directory_outside_the_run_
 
     assert code == exits.EXIT_OK
     seen = json.loads((repo / "seen.json").read_text())
-    assert Path(seen["junit"]).parent.parent == scratch_base
+    assert Path(seen["junit"]).parent.parent.parent == scratch_base
+    assert Path(seen["junit"]).parent.name == child_sandbox.WORK_DIR_NAME
     assert not Path(seen["junit"]).is_relative_to(reports)
-    assert seen["dir_mode"] == 0o700
+    assert seen["dir_mode"] == 0o1777
     assert seen["existed_before"] is False
     assert summary["counts"]["collected"] == 1
     assert summary["report_verification"]["status"] == "verified"

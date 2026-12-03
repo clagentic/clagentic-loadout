@@ -44,7 +44,7 @@ pytestmark = pytest.mark.real_child_sandbox
 # tried, so the verb's own parsed counts are the evidence; a case that did not go the
 # way the sandbox promises is written as a failure.
 PROBE = r'''
-import errno, os, socket, sys
+import errno, os, socket, sys, time
 
 junit, mode, *args = sys.argv[1:]
 cases = []
@@ -105,6 +105,22 @@ elif mode == "symlink":
     sys.exit(0)
 elif mode == "tmpdir":
     case("tmpdir_is_output_dir", os.environ.get("TMPDIR") == os.path.dirname(junit))
+elif mode in ("dropped", "abs-tmp"):
+    import tempfile
+    if mode == "dropped":
+        os.setgid(65534)
+        os.setuid(65534)
+        # The runner samples process owners at intervals; a real test run outlives one.
+        time.sleep(0.5)
+    with tempfile.TemporaryDirectory() as scratch:
+        case("tmpdir_usable", os.path.isdir(scratch))
+    with tempfile.TemporaryDirectory(dir="/tmp") as scratch:
+        case("absolute_tmp_usable", os.path.isdir(scratch))
+elif mode == "foreign":
+    with open(junit, "w") as handle:
+        handle.write("<testsuites><testsuite><testcase classname='probe' name='x'/></testsuite></testsuites>")
+    os.chown(junit, 65534, 65534)
+    sys.exit(0)
 write_report()
 '''
 
@@ -208,6 +224,41 @@ def test_the_child_gets_the_output_directory_as_its_temp_directory(
 
     assert code == exits.EXIT_OK, err
     assert summary["counts"]["passed"] == 1
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        pytest.param(
+            "dropped",
+            marks=pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller"),
+        ),
+        "abs-tmp",
+    ],
+)
+def test_a_command_that_drops_to_an_unprivileged_user_still_yields_a_report(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    code, summary, err = _run(capsys, _probe_repo(tmp_path, mode))
+
+    assert code == exits.EXIT_OK, (err, summary.get("problem"))
+    assert summary["counts"] == {"collected": 2, "passed": 2, "failed": 0, "skipped": 0}
+    assert summary["report_verification"]["status"] == "verified"
+    if mode == "dropped":
+        assert 65534 in summary["report_verification"]["command_uids"]
+    assert _listing(output_root()) == []
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="giving a file to another user needs a root caller")
+def test_a_report_handed_to_a_user_the_command_never_ran_as_is_refused_in_the_sandbox(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, summary, err = _run(capsys, _probe_repo(tmp_path, "foreign"))
+
+    assert code == exits.EXIT_UNRUNNABLE, err
+    assert "owned by user id 65534" in summary["problem"]
+    assert summary["report_verification"]["status"] == "refused"
+    assert not (reports / summary["run_id"] / store.JUNIT_FILE).exists()
 
 
 def test_writes_to_the_store_the_worktree_and_home_are_refused(
@@ -316,12 +367,30 @@ def test_an_output_dir_that_is_not_the_one_this_run_created_is_rejected(
     out.remove()
 
 
+@pytest.mark.parametrize("change", ["mode", "replaced"])
+def test_a_shared_directory_that_is_not_the_one_this_run_created_is_rejected(change: str) -> None:
+    out = OutputDir.create()
+    try:
+        out.verify()
+        if change == "mode":
+            out.work.chmod(0o755)
+        else:
+            out.work.rmdir()
+            out.work.mkdir(mode=0o700)
+            out.work.chmod(child_sandbox.WORK_DIR_MODE)
+        with pytest.raises(OutputRejected):
+            out.verify()
+    finally:
+        out.remove()
+
+
 def test_each_run_gets_a_fresh_private_directory_under_a_root_no_role_layer_grants() -> None:
     first, second = OutputDir.create(), OutputDir.create()
     try:
         assert first.path != second.path and first.path.parent == output_root()
         assert stat.S_IMODE(first.path.stat().st_mode) == 0o700
-        assert _listing(first.path) == []
+        assert _listing(first.path) == [child_sandbox.WORK_DIR_NAME]
+        assert stat.S_IMODE(first.work.stat().st_mode) == child_sandbox.WORK_DIR_MODE
     finally:
         first.remove()
         second.remove()

@@ -8,8 +8,9 @@ agent may have edited. That child must never run with the caller's full reach, a
 the code that writes the record must never run inside the child's reach. This module
 is the one place that draws that line:
 
-* the child gets the whole filesystem read-only, exactly one writable output
-  directory that this module created fresh for the run, no network unless the
+* the child gets the whole filesystem read-only, exactly one writable directory
+  (the sticky, shared ``work`` subdirectory of an output directory that this
+  module created fresh for the run, seen at ``/tmp`` and as TMPDIR), no network unless the
   repository declares that its command needs one, a private process namespace,
   and every credential path of the session profile masked;
 * the record is written afterwards by fixed code outside the sandbox, which reads
@@ -53,6 +54,12 @@ PRIMITIVE_NAME = "bwrap"
 CONFIG_SECTION = "sandbox"
 KEY_EXECUTABLE = "executable"
 KEY_OUTPUT_ROOT = "output_root"
+
+#: The shared subdirectory of an output directory, its mode (sticky, open to every
+#: user) and where the child sees it. Both TMPDIR and an absolute /tmp resolve there.
+WORK_DIR_NAME = "work"
+WORK_DIR_MODE = 0o1777
+SANDBOX_TMP = "/tmp"
 
 _PROBE_TIMEOUT_SECONDS = 30
 _PROBE_NOT_READ_ONLY = 3
@@ -167,21 +174,42 @@ class OutputDir:
     inode: int
     handle: int
     closed: bool = False
+    work_inode: int = 0
+
+    @property
+    def work(self) -> Path:
+        """The shared subdirectory: the only part of the run directory the child
+        can reach, and the only place the record step reads from."""
+        return self.path / WORK_DIR_NAME
 
     @classmethod
     def create(cls, config_root: str | Path | None = None) -> OutputDir:
         root = output_root(config_root)
+        path: Path | None = None
         try:
             ensure_private_dir(root)
             path = Path(tempfile.mkdtemp(prefix="run-", dir=root))
             handle = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            # The run directory stays owner-only on the host, so the path to it
+            # needs no search bit for anyone else. Only this subdirectory is handed
+            # to the child (bound at SANDBOX_TMP), and it is open to every user
+            # with the sticky bit: a command that drops to another uid can create
+            # its temp files and its report there, and cannot remove or rename
+            # another user's file. Created and chmod'd by name, then checked by
+            # inode at every verify().
+            work = path / WORK_DIR_NAME
+            work.mkdir(mode=WORK_DIR_MODE)
+            os.chmod(work, WORK_DIR_MODE)
+            work_inode = os.lstat(work).st_ino
         except OSError as exc:
+            if path is not None:
+                shutil.rmtree(path, ignore_errors=True)
             raise SandboxUnavailable(
                 f"cannot create a sandbox output directory under {str(root)!r}: {exc}; "
                 "nothing was run or recorded"
             ) from exc
         info = os.fstat(handle)
-        return cls(path, info.st_dev, info.st_ino, handle)
+        return cls(path, info.st_dev, info.st_ino, handle, work_inode=work_inode)
 
     def verify(self) -> None:
         try:
@@ -197,6 +225,21 @@ class OutputDir:
             raise OutputRejected(
                 f"the output directory {str(self.path)!r} changed owner or mode "
                 f"(owner {info.st_uid}, mode {stat.S_IMODE(info.st_mode):04o}); nothing in it is read"
+            )
+        try:
+            work = os.lstat(self.work)
+        except OSError as exc:
+            raise OutputRejected(f"the shared directory {str(self.work)!r} is gone: {exc}") from exc
+        if (
+            not stat.S_ISDIR(work.st_mode)
+            or work.st_ino != self.work_inode
+            or work.st_uid != os.geteuid()
+            or stat.S_IMODE(work.st_mode) != WORK_DIR_MODE
+        ):
+            raise OutputRejected(
+                f"the shared directory {str(self.work)!r} is not the one this run created, or its owner "
+                f"or mode changed (owner {work.st_uid}, mode {stat.S_IMODE(work.st_mode):04o}); "
+                "nothing in it is read"
             )
 
     def remove(self) -> str | None:
@@ -250,9 +293,14 @@ def credential_masks(config_root: str | Path | None = None) -> list[str]:
 
 
 def _base_flags(network: bool) -> list[str]:
+    # No --new-session: every caller starts the sandbox in a session of its own with
+    # no controlling terminal and stdin on /dev/null, so the terminal-injection
+    # protection it adds is already in place, and a second session would hide the
+    # child's processes from the runner's session-based user-id sampling (which is
+    # how a report written by a command that dropped to another user is verified)
+    # and from its process-tree teardown.
     flags = [
         "--die-with-parent",
-        "--new-session",
         "--unshare-pid",
         "--unshare-ipc",
         "--ro-bind", "/", "/",
@@ -270,9 +318,9 @@ def preflight(primitive: str, out: OutputDir, *, network: bool) -> None:
     argv = [
         primitive,
         *_base_flags(network),
-        "--bind", str(out.path), str(out.path),
+        "--bind", str(out.work), SANDBOX_TMP,
         "--",
-        sys.executable, "-I", "-c", _PROBE_SOURCE, str(out.path.parent), str(out.path),
+        sys.executable, "-I", "-c", _PROBE_SOURCE, str(out.path.parent), SANDBOX_TMP,
     ]
     try:
         proc = subprocess.run(
@@ -323,16 +371,21 @@ def sandboxed_argv(
     config_root: str | Path | None = None,
     child_env: Mapping[str, str] | None = None,
 ) -> list[str]:
-    """*argv* wrapped to run inside the sandbox: read-only filesystem, *out* as the
-    one writable directory (and TMPDIR), credential paths masked, network off
-    unless *network*. The child's environment is *child_env* (default: the
+    """*argv* wrapped to run inside the sandbox: read-only filesystem, the shared
+    subdirectory of *out* as the one writable directory, seen at ``/tmp`` and set as
+    TMPDIR (so a command that drops to another uid, or one that names an absolute
+    /tmp, can write), credential paths masked, network off unless *network*. An
+    argument that names a path under ``out.work`` on the host is rewritten to the
+    path the child sees. The child's environment is *child_env* (default: the
     caller's), handed over with ``--clearenv`` and ``--setenv`` so it exists only
     inside the sandbox; the sandbox executable itself must be started with
     ``launcher_env(argv)``. Raises SandboxUnavailable (see the module docstring)."""
     primitive = resolve_primitive(config_root)
     preflight(primitive, out, network=network)
     environment = dict(os.environ if child_env is None else child_env)
-    environment["TMPDIR"] = str(out.path)
+    environment["TMPDIR"] = SANDBOX_TMP
+    host_work = str(out.work)
+    argv = [part.replace(host_work, SANDBOX_TMP) for part in argv]
     setenv: list[str] = ["--clearenv"]
     for key, value in environment.items():
         setenv += ["--setenv", key, value]
@@ -340,7 +393,7 @@ def sandboxed_argv(
         primitive,
         *_base_flags(network),
         *credential_masks(config_root),
-        "--bind", str(out.path), str(out.path),
+        "--bind", host_work, SANDBOX_TMP,
         *setenv,
         "--chdir", str(cwd),
         "--",
@@ -362,7 +415,9 @@ __all__ = [
     "KEY_OUTPUT_ROOT",
     "KEY_TOOL_DIRS",
     "PRIMITIVE_NAME",
+    "SANDBOX_TMP",
     "TOOL_SEARCH_DIRS",
+    "WORK_DIR_NAME",
     "OutputDir",
     "OutputRejected",
     "SandboxUnavailable",
