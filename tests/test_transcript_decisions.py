@@ -17,6 +17,10 @@ from clagentic_loadout.transcript.verb import EXIT_OK, EXIT_UNREADABLE_INPUT, ma
 
 SESSION = "sess-0001"
 AGENT = "a1b2c3"
+NETWORK_LINE = (
+    "network prompts: not countable from a transcript (an allowed prompt leaves no record; "
+    "a denied one leaves one line per connection, not per prompt)"
+)
 
 
 #: Passed as source or reason to write the record without that key at all.
@@ -385,6 +389,8 @@ def test_text_and_json_output_on_a_mixed_session(tmp_path, capsys):
             f"    timestamp: {stamp}",
             "ambiguous records: 0",
             "skipped lines: 0",
+            "network denials seen: 0",
+            NETWORK_LINE,
             "",
         ]
     )
@@ -428,6 +434,98 @@ def test_answered_card_is_person_asked_beside_hook_allows(tmp_path, capsys):
     assert "accept/user_temporary/None: 1 (person-asked)" in out
     assert "listed (person-asked and unclassified): 1" in out
     assert '    input: {"command": "touch card"}' in out
+
+
+API = "api.example.test"
+SIDE = "side.example.test"
+
+
+def _deny(host: str, reason: str = "user denied") -> str:
+    return f"deny network-outbound {host}:443 ({reason})"
+
+
+def _block(*lines: str) -> str:
+    return "\n".join(["output", "<sandbox_violations>", *lines, "</sandbox_violations>"])
+
+
+def _tool_result_record(use_id: str, content: Any, agent: str | None = None) -> str:
+    rec = {
+        "type": "user",
+        "timestamp": "2026-01-02T03:04:05Z",
+        "sandboxed": True,
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": use_id, "content": content}]},
+    }
+    if agent:
+        rec["agentId"] = agent
+    return json.dumps(rec)
+
+
+def _plain_record(rtype: str, text: str) -> str:
+    return json.dumps({"type": rtype, "message": {"content": [{"type": "text", "text": text}]}})
+
+
+QUOTED = "see `<sandbox_violations>` then " + _deny(API)
+
+#: (label, tool the call used, result content, total, by_host as (host, reason, count))
+NETWORK_ROWS = [
+    ("string content", "Bash", _block(_deny(API), _deny(API), _deny(SIDE)), 3,
+     [(API, "user denied", 2), (SIDE, "user denied", 1)]),
+    ("list of text blocks", "Bash",
+     [{"type": "text", "text": _block(_deny(API), _deny(API), _deny(SIDE))}], 3,
+     [(API, "user denied", 2), (SIDE, "user denied", 1)]),
+    ("non-Bash result quoting a block", "Read", _block(_deny(API)), 0, []),
+    ("backtick-quoted tag in a Bash result", "Bash", QUOTED, 0, []),
+    ("denial line outside any block", "Bash", _deny(API), 0, []),
+    ("filesystem line beside a network line", "Bash",
+     _block("deny file-write-create /x/y", _deny(API, "policy")), 1, [(API, "policy", 1)]),
+    ("block without a close tag", "Bash", "<sandbox_violations>\n" + _deny(API), 1, [(API, "user denied", 1)]),
+]
+
+
+@pytest.mark.parametrize(
+    "label,tool,content,total,by_host", NETWORK_ROWS, ids=[r[0] for r in NETWORK_ROWS]
+)
+def test_network_denials_are_read_from_bash_results_only(tmp_path, capsys, label, tool, content, total, by_host):
+    lead = _lead(
+        tmp_path,
+        [
+            _plain_record("attachment", QUOTED),
+            _plain_record("user", QUOTED),
+            _use("t1", "Bash", {"command": "ls"}),
+            _result("t1", "config", "rule"),
+        ],
+    )
+    _sub(
+        tmp_path,
+        [_use("s1", tool, {}, AGENT), _tool_result_record("s1", content, AGENT)],
+    )
+    plain = _lead(tmp_path / "plain", [_use("t1", "Bash", {"command": "ls"}), _result("t1", "config", "rule")])
+
+    rc, out, _ = _run(["decisions", str(lead), "--json"], capsys)
+    _, base, _ = _run(["decisions", str(plain), "--json"], capsys)
+
+    data = json.loads(out)
+    assert rc == EXIT_OK
+    assert data["network_prompts"] == "not countable from a transcript"
+    assert data["network_denials"]["total"] == total
+    assert [(r["host"], r["reason"], r["count"]) for r in data["network_denials"]["by_host"]] == by_host
+    assert all(r["port"] == "443" for r in data["network_denials"]["by_host"])
+    assert [(d["agent"], d["tool_use_id"]) for d in data["network_denials"]["listed"]] == [(AGENT, "s1")] * total
+    assert data["counts_by_class"] == json.loads(base)["counts_by_class"]
+
+
+def test_text_output_ends_with_denials_and_the_not_countable_line(tmp_path, capsys):
+    lead = _lead(tmp_path, [_use("t1", "Bash", {}), _tool_result_record("t1", _block(_deny(API), _deny(API)))])
+
+    rc, out, _ = _run(["decisions", str(lead)], capsys)
+
+    assert rc == EXIT_OK
+    assert out.splitlines()[-4:] == [
+        "skipped lines: 0",
+        "network denials seen: 2",
+        f"  {API}:443 (user denied): 2",
+        NETWORK_LINE,
+    ]
 
 
 def test_usage_error_exits_one(capsys):

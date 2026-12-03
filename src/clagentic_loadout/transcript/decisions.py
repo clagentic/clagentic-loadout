@@ -22,6 +22,7 @@ writes, and nothing here refuses on a count.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -145,10 +146,47 @@ class Decision:
         return out
 
 
+#: Said in the text and JSON output and in the docs: a sandbox network-access prompt and
+#: its answer leave no structured record, so prompts cannot be counted from a transcript.
+NETWORK_PROMPTS_STATEMENT = "not countable from a transcript"
+NETWORK_PROMPTS_TEXT_LINE = (
+    "network prompts: not countable from a transcript (an allowed prompt leaves no record; "
+    "a denied one leaves one line per connection, not per prompt)"
+)
+
+_VIOLATIONS_OPEN = "<sandbox_violations>"
+_VIOLATIONS_CLOSE = "</sandbox_violations>"
+_NETWORK_DENIAL = re.compile(r"deny network-outbound (?P<host>.+):(?P<port>\d+) \((?P<reason>.*)\)")
+
+
+@dataclass(frozen=True)
+class NetworkDenial:
+    """One ``deny network-outbound <host>:<port> (<reason>)`` line of a sandbox
+    violations block in a Bash tool result. Per connection, not per prompt."""
+
+    agent: str
+    tool_use_id: str | None
+    host: str
+    port: str
+    reason: str
+    timestamp: str | None
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "agent": self.agent,
+            "tool_use_id": self.tool_use_id,
+            "host": self.host,
+            "port": self.port,
+            "reason": self.reason,
+            "timestamp": self.timestamp,
+        }
+
+
 @dataclass
 class Report:
     transcript: str
     decisions: list[Decision] = field(default_factory=list)
+    network_denials: list[NetworkDenial] = field(default_factory=list)
     subagent_transcripts: int = 0
     skipped_lines: int = 0
     ambiguous_records: int = 0
@@ -178,6 +216,17 @@ class Report:
         """Decisions a reader must see: person-asked and unclassified."""
         return [d for d in self.decisions if d.cls != RULE_OR_CONFIG]
 
+    @property
+    def network_denials_by_host(self) -> list[dict[str, Any]]:
+        counts: dict[tuple[str, str, str], int] = {}
+        for item in self.network_denials:
+            key = (item.host, item.port, item.reason)
+            counts[key] = counts.get(key, 0) + 1
+        return [
+            {"host": host, "port": port, "reason": reason, "count": count}
+            for (host, port, reason), count in sorted(counts.items())
+        ]
+
     def to_json_dict(self) -> dict[str, Any]:
         return {
             "transcript": self.transcript,
@@ -185,6 +234,12 @@ class Report:
             "counts_by_class": self.counts_by_class,
             "counts_by_combination": self.counts_by_combination,
             "listed_decisions": [d.to_json_dict() for d in self.listed],
+            "network_denials": {
+                "total": len(self.network_denials),
+                "by_host": self.network_denials_by_host,
+                "listed": [d.to_json_dict() for d in self.network_denials],
+            },
+            "network_prompts": NETWORK_PROMPTS_STATEMENT,
             "subagent_transcripts": self.subagent_transcripts,
             "skipped_lines": self.skipped_lines,
             "ambiguous_records": self.ambiguous_records,
@@ -279,6 +334,73 @@ def _decisions_of(records: list[dict[str, Any]], agent_for: Any) -> tuple[list[D
     return found, ambiguous
 
 
+def _result_text(content: Any) -> str:
+    """The text of a tool_result's content: a string, or a list of text blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            b["text"] for b in content
+            if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
+        )
+    return ""
+
+
+def _denial_lines(text: str) -> list[re.Match[str]]:
+    """Network denial lines inside ``<sandbox_violations>`` blocks of *text*. A block
+    opens on a line that is exactly the open tag and closes on the close tag (or runs
+    to the end of the text). Text outside a block is never read."""
+    found: list[re.Match[str]] = []
+    inside = False
+    for line in text.splitlines():
+        if inside:
+            if line == _VIOLATIONS_CLOSE:
+                inside = False
+                continue
+            match = _NETWORK_DENIAL.fullmatch(line)
+            if match:
+                found.append(match)
+        elif line == _VIOLATIONS_OPEN:
+            inside = True
+    return found
+
+
+def _network_denials_of(records: list[dict[str, Any]], agent_for: Any) -> list[NetworkDenial]:
+    """Network denials in the Bash tool results of *records*. Only a user record with
+    exactly one ``tool_result`` whose call is a ``Bash`` tool_use in the same file is
+    read: a quoted block in any other record or tool's result is not a denial."""
+    bash_ids: set[str] = set()
+    for record in records:
+        if record.get("type") != "assistant":
+            continue
+        for block in _blocks(record):
+            if (
+                block.get("type") == "tool_use"
+                and block.get("name") == "Bash"
+                and isinstance(block.get("id"), str)
+            ):
+                bash_ids.add(block["id"])
+    found: list[NetworkDenial] = []
+    for record in records:
+        if record.get("type") != "user":
+            continue
+        results = [b for b in _blocks(record) if b.get("type") == "tool_result"]
+        if len(results) != 1 or results[0].get("tool_use_id") not in bash_ids:
+            continue
+        for match in _denial_lines(_result_text(results[0].get("content"))):
+            found.append(
+                NetworkDenial(
+                    agent=agent_for(record),
+                    tool_use_id=results[0]["tool_use_id"],
+                    host=match["host"],
+                    port=match["port"],
+                    reason=match["reason"],
+                    timestamp=_str_or_none(record.get("timestamp")),
+                )
+            )
+    return found
+
+
 def read_decisions(transcript: Path) -> Report:
     """Read *transcript* and its subagent transcripts. Every path that could not be
     read is listed in ``Report.unreadable``; the decisions are then incomplete and a
@@ -305,4 +427,5 @@ def read_decisions(transcript: Path) -> Report:
         decisions, ambiguous = _decisions_of(records, agent_for)
         report.decisions.extend(decisions)
         report.ambiguous_records += ambiguous
+        report.network_denials.extend(_network_denials_of(records, agent_for))
     return report
