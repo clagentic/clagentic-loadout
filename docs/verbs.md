@@ -2528,6 +2528,15 @@ push:
   group is killed and the check fails as a timeout.
 - `env_passthrough` (list of environment variable names, optional) — variables copied from
   the pushing process into this check's environment on top of the built-in allowlist.
+- `network` (boolean, optional, default `false`) — declares that the command needs the network.
+
+Each entry runs inside the child sandbox
+([session-profile.md](session-profile.md#gate-store-verbs-and-the-child-sandbox)): filesystem
+read-only, a fresh private `TMPDIR`, no network unless `network: true` (the Verification section
+then says so). A host that cannot build the sandbox gives a check that could not start, so the
+push is refused with the reason. An entry that is itself a gate-store verb
+(`clagentic-loadout test run`, `lint run`, `build run`, `push`, `loadout-push`, written with the
+bare command name) sandboxes its own command and runs as written.
 
 **When it runs.** On the create-PR path, in the pushing checkout at the head being
 pushed (after bot-identity re-authoring settles it), before any ref moves and before the
@@ -4217,12 +4226,21 @@ clagentic-loadout build report RUN_ID
 
 Two verbs, one code path: the block name (`lint` or `build`) is the only difference. `run` reads
 the repo profile's `lint:` or `build:` block ([repo-profile.md](repo-profile.md)), an ordered
-mapping of a check name to `{argv, timeout_seconds, env_passthrough}`, and runs the entries in
+mapping of a check name to `{argv, timeout_seconds, env_passthrough, network}`, and runs the entries in
 the order written through the runner `loadout-push` uses for `push.verify`: each `argv` is run
 with no shell, stdin closed, in the repository root, under the same environment allowlist plus
 the entry's `env_passthrough`, and its whole process tree is ended on a timeout. The run is in
 the foreground and stops at the first entry that fails, times out or cannot start. There is no
 per-language logic: only the declared argv runs.
+
+Each entry runs inside the child sandbox described in [session-profile.md](session-profile.md#gate-store-verbs-and-the-child-sandbox):
+filesystem read-only, a fresh private `TMPDIR`, no network unless the entry sets `network: true`
+(the report then records `network: true` for it). A host without the sandbox executable, or where
+it cannot start, exits `120` before any run is recorded and names the reason. The verb's own tools
+(the sandbox executable, `git`) come from a fixed tool search with an allow-listed environment, and
+started as its console script it restarts as `python -I` from a cleaned environment; see
+[the cleaned environment and its measured residuals](session-profile.md#the-unsandboxed-part-starts-from-a-cleaned-environment).
+The same applies to `test run` and to the verification inside `loadout-push`.
 
 ```
 $ clagentic-loadout lint run

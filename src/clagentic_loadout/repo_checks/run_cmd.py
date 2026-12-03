@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from clagentic_loadout.child_sandbox import SandboxUnavailable, require_available
 from clagentic_loadout.process_tree import raise_on_termination
 from clagentic_loadout.push.verify_config import VerifyEntry
 from clagentic_loadout.push.verify_run import VerifyResult, run_verify_entry
@@ -104,6 +105,7 @@ def _entry_record(result: VerifyResult) -> dict[str, Any]:
         "start_error": result.start_error,
         "started": result.started,
         "finished": result.finished,
+        "network": result.network,
         "stdout_tail": result.stdout_tail,
         "stderr_tail": result.stderr_tail,
     }
@@ -117,11 +119,14 @@ def execute_run(
     env: Mapping[str, str] | None = None,
     on_start: Callable[[str, Mapping[str, Any]], None] | None = None,
     on_result: Callable[[VerifyResult], None] | None = None,
+    config_root: str | Path | None = None,
 ) -> RunOutcome:
     """Run the declared entries of *block* in *repo_root* and record the run.
+    Every entry runs inside the sandbox of ``child_sandbox``.
 
-    Raises RunRefused for a usage error, an invalid or empty profile block, or a
-    run that cannot be recorded. A command-level failure is an outcome, not an
+    Raises RunRefused for a usage error, an invalid or empty profile block, a
+    host that cannot build the sandbox (nothing is run or recorded), or a run that
+    cannot be recorded. A command-level failure is an outcome, not an
     exception."""
     root = Path(repo_root).resolve()
     if not root.is_dir():
@@ -130,6 +135,11 @@ def execute_run(
         )
     declared = load_entries(root, block)
     selected = _select(declared, block, only)
+    try:
+        # Before any run directory exists, so a host without the sandbox leaves no record.
+        require_available(config_root, network=any(entry.network for entry in selected))
+    except SandboxUnavailable as exc:
+        raise RunRefused(str(exc), exits.EXIT_CHECK_FAILED) from exc
     recorded = provenance.collect(root)
 
     reports = store.reports_root(env)
@@ -174,7 +184,7 @@ def execute_run(
     try:
         with raise_on_termination():
             for entry in selected:
-                result = run_verify_entry(entry, root)
+                result = run_verify_entry(entry, root, config_root=config_root)
                 results.append(result)
                 if on_result is not None:
                     on_result(result)

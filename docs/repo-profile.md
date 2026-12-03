@@ -85,12 +85,15 @@ least one `internal` path. Both are valid in a profile whose classes are mixed.
   base. A value that is not a positive integer falls back to its default with a warning naming
   the key; it does not invalidate the profile. `test.timeout_seconds` (positive number, default
   14400) is how long a test run may take before it is ended and reads `timed_out`; it is
-  handled the same way (see [repo-test.md](repo-test.md#run-timeout)).
+  handled the same way (see [repo-test.md](repo-test.md#run-timeout)). `test.network` (`true` or
+  `false`, default `false`) declares that the test commands need the network; they run in a
+  sandbox with no network otherwise ([repo-test.md](repo-test.md#the-command-runs-in-a-sandbox)).
 
 - **`lint`** and **`build`** each declare an ordered mapping of a check name to a command, in the
   entry shape of `push.verify`: `argv` (a list of strings, run with no shell), `timeout_seconds`
-  (positive number, default 600) and `env_passthrough` (names of environment variables to hand
-  the command on top of the built-in allowlist). `clagentic-loadout lint run` and
+  (positive number, default 600), `env_passthrough` (names of environment variables to hand
+  the command on top of the built-in allowlist) and `network` (`true` when the command needs the
+  network; it runs in a sandbox with none otherwise). `clagentic-loadout lint run` and
   `clagentic-loadout build run` run the entries in the order written, in the repository root, and
   stop at the first one that fails ([verbs.md](verbs.md#clagentic-loadout-lint-and-build--run-the-declared-lint-and-build-commands)).
   A step a build needs first, such as `npm ci`, is simply the first entry. Only the declared

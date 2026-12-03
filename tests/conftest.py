@@ -127,6 +127,7 @@ own module namespace, never `provider_config`'s.
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 
@@ -381,6 +382,67 @@ def _isolate_detached_pre_checks_root(monkeypatch, tmp_path):
     )
 
 
+# Imported by every interpreter that has the shim directory on PYTHONPATH. It
+# applies the in-process substitutions below to a test verb run as a separate
+# process (a detached run's supervisor, a foreground run started with -m), and
+# only to those: the cheap argv test keeps every other interpreter untouched.
+_UNSANDBOXED_VERB_SITECUSTOMIZE = """\
+import os
+import sys
+
+if os.environ.get("LOADOUT_TEST_SANDBOX_CONFIG_ROOT") and any(
+    "clagentic_loadout.repo_test" in arg for arg in sys.orig_argv
+):
+    from pathlib import Path
+
+    from clagentic_loadout import child_sandbox
+    from clagentic_loadout.repo_test import run_cmd
+
+    child_sandbox.DEFAULT_USER_CONFIG_ROOT = Path(os.environ["LOADOUT_TEST_SANDBOX_CONFIG_ROOT"])
+    run_cmd.require_available = lambda *args, **kwargs: None
+    run_cmd.sandboxed_argv = lambda argv, **kwargs: list(argv)
+"""
+
+
+@pytest.fixture(autouse=True)
+def _children_run_unsandboxed_unless_asked(request, monkeypatch, tmp_path):
+    """Autouse repo-wide: the verbs that run a repository's declared command
+    (test, lint and build run, push verification) start that command directly,
+    without the sandbox of `child_sandbox`.
+
+    Their tests drive the runner with throwaway commands that write marker files
+    into the repository they run in, which the read-only sandbox filesystem would
+    refuse; none of them is about the sandbox. The sandbox itself, its masks, its
+    fail-closed reasons and the verbs' use of it are covered by
+    `tests/test_child_sandbox.py`, which opts out with
+    `@pytest.mark.real_child_sandbox` and so gets the real functions.
+
+    Every test, opted out or not, gets a user config root and an output root of
+    its own: no test reads the host's session profile or writes its runs."""
+    from clagentic_loadout import child_sandbox
+    from clagentic_loadout.push import verify_run
+    from clagentic_loadout.repo_checks import run_cmd as checks_run_cmd
+    from clagentic_loadout.repo_test import run_cmd as test_run_cmd
+
+    config_root = tmp_path.parent / f"{tmp_path.name}-sandbox-config"
+    monkeypatch.setattr(child_sandbox, "DEFAULT_USER_CONFIG_ROOT", config_root)
+    if "real_child_sandbox" in request.node.keywords:
+        return
+    monkeypatch.setattr(test_run_cmd, "require_available", lambda *args, **kwargs: None)
+    monkeypatch.setattr(checks_run_cmd, "require_available", lambda *args, **kwargs: None)
+    monkeypatch.setattr(test_run_cmd, "sandboxed_argv", lambda argv, **kwargs: list(argv))
+    monkeypatch.setattr(verify_run, "sandboxed_argv", lambda argv, **kwargs: list(argv))
+    # A detached run's supervisor, or a verb a test starts with -m, is a separate
+    # process the patches above cannot reach.
+    shim_dir = tmp_path.parent / f"{tmp_path.name}-sandbox-shim"
+    shim_dir.mkdir()
+    (shim_dir / "sitecustomize.py").write_text(_UNSANDBOXED_VERB_SITECUSTOMIZE)
+    monkeypatch.setenv("LOADOUT_TEST_SANDBOX_CONFIG_ROOT", str(config_root))
+    monkeypatch.setenv(
+        "PYTHONPATH", os.pathsep.join(filter(None, [str(shim_dir), os.environ.get("PYTHONPATH", "")]))
+    )
+
+
 @pytest.fixture(autouse=True)
 def _confine_git_discovery_to_tmp(monkeypatch, tmp_path):
     """Autouse repo-wide: git's upward repo discovery never leaves the
@@ -496,4 +558,10 @@ def pytest_configure(config: "pytest.Config") -> None:
         "identity-matches-caller default wrapper around every "
         "bind_caller-calling verb's main() (lr-82c385, extended lr-c75c9a) "
         "-- use the REAL, unwrapped resolve_identity chain instead.",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_child_sandbox: opt this test out of the autouse default that runs "
+        "a verb's declared command without the child sandbox -- use the real "
+        "sandbox functions and the host's sandbox executable.",
     )

@@ -13,13 +13,19 @@ Schema (strict: an unknown key makes the whole profile invalid)::
       ratio_warn: 2                                        # changeset ratio budget
       ratio_floor_lines: 100                               # changeset ratio floor
       timeout_seconds: 7200                                # run timeout, default 14400
-      tiers:                                              # named runs, one argv each
+      network: true                                        # the commands need the network
+      tiers:                                             # named runs, one argv each
         integration: [python3, -m, pytest, "-m", integration, "--junitxml={junit}"]
 
 ``prepare`` is an optional argv, run once in the repository root before the
 command of any run mode or tier. It is an argv like the others but carries no
 ``{junit}`` placeholder: it writes no report. A prepare that fails ends the run
 as unrunnable without running the tests.
+
+``network`` (default false) declares that the prepare step and the commands need the
+network. They run in a sandbox (``child_sandbox``) with the filesystem read-only and
+no network; ``true`` turns the network on for the block, and the run record names
+that widening.
 
 ``paths`` lists globs of files that count as tests in addition to the built-in
 rule (review.test_files); it extends that rule and never replaces it.
@@ -84,9 +90,11 @@ KEY_RATIO_FLOOR_LINES = "ratio_floor_lines"
 KEY_PREPARE = "prepare"
 KEY_REPORT_FORMAT = "report_format"
 KEY_TIMEOUT_SECONDS = "timeout_seconds"
+KEY_NETWORK = "network"
 _ALLOWED_KEYS = (
     *MODES,
     KEY_PREPARE,
+    KEY_NETWORK,
     KEY_REPORT_FORMAT,
     KEY_BASE,
     KEY_TIERS,
@@ -143,6 +151,9 @@ class DeclaredTests:
     timeout_seconds: Any = None
     # None is the default format, junit; a value is one of REPORT_FORMATS.
     report_format: str | None = None
+    # True when the repository declares that its commands need the network; the
+    # sandbox the commands run in has none otherwise. None: not declared.
+    network: bool | None = None
 
     @property
     def format(self) -> str:
@@ -267,7 +278,11 @@ def parse_test_block(block: Any, where: str = "test") -> DeclaredTests:
             raise TestBlockError(f"{where}.{KEY_BASE} must be a revision name, not an option")
         base = base.strip()
     prepare = block.get(KEY_PREPARE)
+    network = block.get(KEY_NETWORK)
+    if network is not None and not isinstance(network, bool):
+        raise TestBlockError(f"{where}.{KEY_NETWORK} must be true or false")
     return DeclaredTests(
+        network=network,
         prepare=_argv_items(prepare, f"{where}.{KEY_PREPARE}") if prepare is not None else None,
         base=base,
         tiers=_tiers(block.get(KEY_TIERS), f"{where}.{KEY_TIERS}", report_format or REPORT_JUNIT),
@@ -339,6 +354,7 @@ __all__ = [
     "KEY_PREPARE",
     "KEY_RATIO_FLOOR_LINES",
     "KEY_RATIO_WARN",
+    "KEY_NETWORK",
     "KEY_REPORT_FORMAT",
     "KEY_TIERS",
     "MODES",

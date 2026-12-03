@@ -63,14 +63,17 @@ class VerifyEntry:
     #: Names of extra environment variables copied into the child's
     #: environment on top of the built-in allowlist (see push.verify_run).
     env_passthrough: tuple[str, ...] = ()
+    #: True when the repository declares that this command needs the network. The
+    #: sandboxed child has none otherwise (see ``child_sandbox``).
+    network: bool = False
 
 
 _ENV_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 def parse_command_fields(raw: Mapping[str, object], name: str, where: str) -> VerifyEntry:
-    """The command of one declared entry: its `argv`, `timeout_seconds` and
-    `env_passthrough`, validated. *name* is the entry's already-checked name and
+    """The command of one declared entry: its `argv`, `timeout_seconds`,
+    `env_passthrough` and `network`, validated. *name* is the entry's already-checked name and
     *where* the key path every error message leads with. Shared by every block
     that declares commands in this entry shape (`push.verify`, and the profile's
     `lint` and `build` blocks), so they cannot drift apart."""
@@ -101,9 +104,13 @@ def parse_command_fields(raw: Mapping[str, object], name: str, where: str) -> Ve
             f"names, got {passthrough!r}."
         )
 
+    network = raw.get("network", False)
+    if not isinstance(network, bool):
+        raise InvalidVerifyConfigError(f"{where}.network must be true or false, got {network!r}.")
+
     return VerifyEntry(
         name=name.strip(), argv=tuple(argv), timeout_seconds=float(timeout),
-        env_passthrough=tuple(passthrough),
+        env_passthrough=tuple(passthrough), network=network,
     )
 
 

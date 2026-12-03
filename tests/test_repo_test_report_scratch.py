@@ -1,12 +1,12 @@
-"""The JUnit report is written to a per-run scratch path a differently-privileged
-test process can reach, then copied into the private run record."""
+"""The JUnit report is written to the per-run output directory of the command's
+sandbox, then verified and copied into the private run record. (Sandbox behaviour
+itself is in test_child_sandbox.py; here the command runs directly, see conftest.)"""
 
 from __future__ import annotations
 
 import json
 import os
 import stat
-import subprocess
 import sys
 import threading
 import time
@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from _repo_test_support import make_repo, profile_text
 
+from clagentic_loadout import child_sandbox
 from clagentic_loadout.repo_test import exits, report_scratch, store
 from clagentic_loadout.repo_test.verb import main
 
@@ -36,13 +37,6 @@ with open(junit, "w") as handle:
     handle.write("<testsuite><testcase classname='c' name='t'/></testsuite>")
 """
 
-# Drops to an unprivileged uid (as a repo's own test bootstrap may) before writing.
-_DROP_THEN_WRITE = (
-    "import os, sys; os.setgid(65534); os.setuid(65534); "
-    "open(sys.argv[1], 'w').write('<testsuite><testcase classname=\"c\" name=\"t\"/></testsuite>')"
-)
-
-
 @pytest.fixture
 def reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "reports"
@@ -51,11 +45,10 @@ def reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def scratch_base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    base = tmp_path / "scratch-base"
-    base.mkdir()
-    monkeypatch.setattr(report_scratch, "_scratch_base", lambda: base)
-    return base
+def scratch_base() -> Path:
+    # The report's directory is made under the sandbox output root, which the
+    # autouse fixture in conftest points at a root of the test's own.
+    return child_sandbox.output_root()
 
 
 def _probe_repo(root: Path) -> Path:
@@ -70,7 +63,7 @@ def _run(capsys: pytest.CaptureFixture[str], repo: Path, *extra: str) -> tuple[i
     return code, json.loads(capsys.readouterr().out)
 
 
-def test_the_command_gets_a_scratch_report_path_outside_the_private_run_record(
+def test_the_command_gets_a_report_path_in_its_output_directory_outside_the_run_record(
     tmp_path: Path, reports: Path, scratch_base: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     repo = _probe_repo(tmp_path / "repo")
@@ -81,7 +74,7 @@ def test_the_command_gets_a_scratch_report_path_outside_the_private_run_record(
     seen = json.loads((repo / "seen.json").read_text())
     assert Path(seen["junit"]).parent.parent == scratch_base
     assert not Path(seen["junit"]).is_relative_to(reports)
-    assert seen["dir_mode"] == 0o1733
+    assert seen["dir_mode"] == 0o700
     assert seen["existed_before"] is False
     assert summary["counts"]["collected"] == 1
     assert summary["report_verification"]["status"] == "verified"
@@ -156,7 +149,7 @@ def test_a_scratch_directory_that_cannot_be_removed_is_stated_in_the_problem(
     code, summary = _run(capsys, repo)
 
     assert code == exits.EXIT_OK
-    assert "could not remove the report scratch directory" in summary["problem"]
+    assert "could not remove the sandbox output directory" in summary["problem"]
 
 
 def test_a_parent_without_the_search_bit_for_others_is_not_traversable(tmp_path: Path) -> None:
@@ -171,21 +164,6 @@ def test_a_parent_without_the_search_bit_for_others_is_not_traversable(tmp_path:
         assert report_scratch._others_can_traverse(Path("/")) is True
     finally:
         private.chmod(0o755)
-
-
-@pytest.mark.skipif(os.geteuid() != 0, reason="switching user needs a root caller")
-def test_a_command_that_drops_to_an_unprivileged_user_still_yields_a_report(
-    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # The real base selection is used: it must land somewhere the dropped user reaches.
-    if not report_scratch._others_can_traverse(report_scratch._scratch_base()):
-        pytest.skip("no temp location reachable by an unprivileged user on this host")
-    repo = make_repo(tmp_path / "repo", profile=profile_text(full=[sys.executable, "-c", _DROP_THEN_WRITE, "{junit}"]))
-
-    code, summary = _run(capsys, repo)
-
-    assert code == exits.EXIT_OK, summary.get("problem")
-    assert summary["counts"] == {"collected": 1, "passed": 1, "failed": 0, "skipped": 0}
 
 
 def test_a_report_that_grows_past_the_cap_after_the_size_check_is_refused(
@@ -280,54 +258,6 @@ def test_a_group_writable_report_from_the_command_is_accepted(tmp_path: Path) ->
     assert verified["status"] == "verified"
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="creating a file as another user needs a root caller")
-def test_a_report_created_by_another_user_during_the_run_is_refused_not_trusted(
-    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # The stranger runs outside the command's session, as a user the command never
-    # becomes, and creates the report name first; the command then writes into it.
-    base = report_scratch._scratch_base()
-    if not report_scratch._others_can_traverse(base):
-        pytest.skip("no temp location reachable by an unprivileged user on this host")
-    existing = set(base.glob("loadout-junit-*"))
-    go = tmp_path / "go"
-    script = (
-        "import os, sys, time\n"
-        "while not os.path.exists(sys.argv[2]): time.sleep(0.01)\n"
-        "open(sys.argv[1], 'w').write(\"<testsuite><testcase classname='c' name='t'/></testsuite>\")\n"
-    )
-    repo = make_repo(tmp_path / "repo", profile=profile_text(full=[sys.executable, "run.py", "{junit}", str(go)]))
-    (repo / "run.py").write_text(script)
-    forge = (
-        "import os, sys; os.setgid(65534); os.setuid(65534); "
-        "open(sys.argv[1], 'w').write(\"<testsuite><testcase classname='c' name='forged'/></testsuite>\"); "
-        "os.chmod(sys.argv[1], 0o644)"
-    )
-
-    def stranger() -> None:
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            found = list(set(base.glob("loadout-junit-*")) - existing)
-            if found:
-                subprocess.run([sys.executable, "-c", forge, str(found[0] / "junit.xml")], check=True)
-                go.write_text("go")
-                return
-            time.sleep(0.005)
-
-    thread = threading.Thread(target=stranger)
-    thread.start()
-    try:
-        code, summary = _run(capsys, repo)
-    finally:
-        go.write_text("go")
-        thread.join()
-
-    assert code == exits.EXIT_UNRUNNABLE
-    assert "owned by user id 65534" in summary["problem"]
-    assert summary["report_verification"]["status"] == "refused"
-    assert not (reports / summary["run_id"] / store.JUNIT_FILE).exists()
-
-
 @pytest.mark.skipif(os.geteuid() != 0, reason="switching user needs a root caller")
 def test_a_report_rewritten_in_place_by_a_stranger_is_refused(
     tmp_path: Path, reports: Path, scratch_base: Path, capsys: pytest.CaptureFixture[str]
@@ -394,3 +324,25 @@ def test_a_run_whose_report_name_holds_a_fifo_is_refused_in_bounded_time(
     assert time.monotonic() - started < 30
     assert code != exits.EXIT_OK
     assert "not a regular file" in json.dumps(summary)
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="giving a file to another user needs a root caller")
+def test_a_report_given_to_another_user_by_the_command_is_refused_not_trusted(
+    tmp_path: Path, reports: Path, scratch_base: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Replaces the old stranger-creates-the-report test: the output directory is now
+    # private to the caller, so the foreign-owner refusal is reached through a command
+    # that hands its own report to a user it never ran as. No part of the check is stubbed.
+    code_text = (
+        "import os, sys; "
+        "open(sys.argv[1], 'w').write(\"<testsuite><testcase classname='c' name='t'/></testsuite>\"); "
+        "os.chown(sys.argv[1], 65534, 65534)"
+    )
+    repo = make_repo(tmp_path / "repo", profile=profile_text(full=[sys.executable, "-c", code_text, "{junit}"]))
+
+    code, summary = _run(capsys, repo)
+
+    assert code == exits.EXIT_UNRUNNABLE
+    assert "owned by user id 65534" in summary["problem"]
+    assert summary["report_verification"]["status"] == "refused"
+    assert not (reports / summary["run_id"] / store.JUNIT_FILE).exists()

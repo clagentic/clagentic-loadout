@@ -81,14 +81,15 @@ runtime; the right-hand column is what was observed.
 | Key | Value | Measured |
 |---|---|---|
 | `sandbox.enabled` | `true` | Turns the native sandbox on for shell commands. |
-| `sandbox.autoAllowBashIfSandboxed` | `true` | A sandboxed shell command runs without a prompt. There is no shell-command allow rule in the layer; no `permissions.allow` entry starts with `Bash`. The sandbox is the bound. |
+| `sandbox.autoAllowBashIfSandboxed` | `true` | A sandboxed shell command runs without a prompt. The sandbox is the bound; there is no command allow list as a bound. The only `Bash` allow rules are the gate-store verbs below. |
+| `sandbox.excludedCommands` | the gate-store verbs, each as `<command prefix> *`: `clagentic-loadout test run *`, `clagentic-loadout lint run *`, `clagentic-loadout build run *`, `clagentic-loadout push *`, `loadout-push *` | The same list for every role. Measured: the `<prefix> *` and `<prefix>:*` spellings exclude the command; a bare prefix, or the first word alone, matched nothing and the verb ran inside the shell sandbox. These verbs run outside the shell sandbox and run the repository's own command inside a sandbox of their own ([below](#gate-store-verbs-and-the-child-sandbox)). |
 | `sandbox.failIfUnavailable` | `true` | See [failIfUnavailable](#failifunavailable-as-measured). |
 | `sandbox.enableWeakerNestedSandbox` | from config, default `false` | Needed on hosts where the sandbox itself runs inside a container; accepted as a documented setting. |
 | `sandbox.network.allowedDomains` | every listed host exactly as written, then pinned address entries | The proxy admits only listed `host` or `host:port` targets. |
 | `sandbox.filesystem.denyRead` | every credential path | Shell commands cannot read the path. |
 | `permissions.defaultMode` | from `session_profile.default_mode`, default `acceptEdits` | With the default, the native file tools auto-accept edits inside the working directories and the additional directories. |
 | `permissions.additionalDirectories` | `[<scratch_root with {role} replaced>]` | Clears the runtime's write wall around the role scratch root. `sandbox.filesystem.allowWrite` is not needed for it. |
-| `permissions.allow` | `WebFetch(domain:<hostname>)` per host, `mcp__<server>` per server | The server-level form `mcp__<server>` allows every tool of that server without a prompt. |
+| `permissions.allow` | `WebFetch(domain:<hostname>)` per host, `mcp__<server>` per server, then one `Bash(<verb> *)` rule per gate-store verb | The server-level form `mcp__<server>` allows every tool of that server without a prompt. An excluded verb is not auto-allowed by the sandbox, so each carries an exact-prefix rule. |
 | `permissions.deny` | `Read(//<path>)` and `Edit(//<path>)` per credential path and per tool-only path | An absolute path takes the runtime's `//` form, for example `Read(//etc/example/shared.env)`. |
 
 The sandbox bounds shell commands only. The native file and web tools are bounded by
@@ -97,6 +98,83 @@ one list, by one function each, so the sandbox key and the rule cannot differ:
 
 - a credential path becomes a `denyRead` entry, a `Read(//path)` deny and an `Edit(//path)` deny;
 - a host becomes an `allowedDomains` entry (as written) and a `WebFetch(domain:hostname)` allow (the hostname without its port).
+
+### Gate-store verbs and the child sandbox
+
+`test run`, `lint run`, `build run` and the verification inside `push` write a store a gate
+reads (test reports, check reports, the push verdict record). Each runs the repository's own
+declared command, which an agent can edit, so loadout splits the work:
+
+- the verb itself runs outside the shell sandbox (`sandbox.excludedCommands` plus an exact-prefix
+  `Bash` allow rule, the same for every role) and writes the record from fixed code;
+- the repository's command runs inside a sandbox that loadout builds with the host's sandbox
+  executable: the whole filesystem read-only, one fresh output directory as the only writable
+  place (and `TMPDIR`), a private process namespace, no network, and every `credential_paths`
+  entry of this profile (shared and every role) hidden. The record step reads only that
+  directory, with `O_NOFOLLOW`, after the command has ended, and parses the report itself.
+  A role gets no write root on the gate stores or on the output root.
+
+What this does not do: the command can still write anything it likes into its output
+directory, read every file the caller can read except the masked paths, and, where the
+repository declares it, use the network. A command that writes into the worktree, or needs a
+tool installed at a path it cannot write, has to write under `TMPDIR` instead.
+
+Host requirements. The sandbox executable is optional for a host that never runs these
+verbs; where they run it is required, and they fail closed. It is looked up as `bwrap` in the
+fixed tool search below, or as the name or path in the user-level config key
+`sandbox.executable`; the caller's `PATH` is never consulted. Where it is not setuid it needs unprivileged
+user namespaces. Before each run the verb starts a probe sandbox with the real flags and
+checks that a write outside the output directory is refused. If the executable is absent, cannot
+start a sandbox, or does not bound writes, the verb exits non-zero, writes no record, never
+runs the command, and names the executable and the failed check (`test run` exit 73,
+`lint run` and `build run` exit 120, push verification refuses the push). Output directories
+live under `sandbox.output_root`, default `<user config root>/state/sandbox-runs`. Running
+the verbs from inside another sandbox needs a host that lets the executable nest.
+
+#### The unsandboxed part starts from a cleaned environment
+
+The verb itself runs outside the shell sandbox, so what the caller's environment could make it
+load is cut where loadout can cut it:
+
+- **Fixed tool search.** The verb's own tools (the sandbox executable, `git`) are resolved from
+  `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/local/sbin`, `/usr/sbin`, `/sbin`, in that order, or
+  from the user-level key `sandbox.tool_dirs` (a list of absolute directories) when it is set.
+  The caller's `PATH` is not used for these lookups.
+- **Tool environment allow list.** Every subprocess the verb starts for itself (the sandbox
+  executable, its start probe, `git`) gets only `HOME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `LOGNAME`,
+  `TMPDIR` and `USER` from the caller, and a `PATH` made of the tool search. No `LD_*`, `PYTHON*`,
+  `BASH_ENV` or `ENV`. The repository command's own environment is the caller's (or the entry's
+  allow list for push verification); it reaches the command only inside the sandbox, handed over
+  with `--clearenv` and `--setenv`. Provenance `git` also runs with `core.fsmonitor=false`, since
+  a repository can set a command there.
+- **Isolated restart.** Started as its console script (`clagentic-loadout test|lint|build run`,
+  `clagentic-loadout push`, `loadout-push`), the verb replaces itself with `python -I` on the same
+  script, from the caller's environment without `LD_*`, `PYTHON*`, `GIT_*`, `BASH_ENV` and `ENV`:
+  no user site, no `PYTHON*` variable honoured, no current directory on `sys.path`.
+
+Residuals, measured on a real role-layer session (`claude -p --settings <layer>`), stated plainly:
+
+- The restart runs after the first interpreter has started, so it cannot undo what that start
+  already did: a `sitecustomize` found through `PYTHONPATH`, and a loader variable such as
+  `LD_PRELOAD`, act before any loadout code runs. A console script whose installer writes `-I` into
+  its shebang would close the first of these; the installers do not.
+- **(a) Committed repository settings loaded by a later lane.** The runtime applies the `env` key
+  of a project settings file, and a `SessionStart` hook that writes the runtime's env file, to the
+  excluded verb's environment. With `PYTHONPATH` and `LD_PRELOAD` set that way in a fresh session,
+  a planted `sitecustomize.py` and a library constructor both ran inside the unsandboxed verb. So a
+  lane that loads a repository's committed settings can load whatever the repository's earlier
+  author put there. Loadout does not block this.
+- **(b) The card is the bound.** From inside a session, a Write or Edit to
+  `<repo>/.claude/settings.json` or `settings.local.json` is a permission card (denied
+  automatically with no approval surface), a shell redirect to them is refused read-only, and the
+  runtime's env-file variable is not set in an agent shell command. The layer carries no deny
+  rule for these files; the card is what stands between the agent and them.
+- A command that starts with a variable assignment (`PYTHONPATH=… clagentic-loadout test run`)
+  does not match the excluded-command or allow rules; the runtime denied it, and an `export` in an
+  earlier call did not reach the verb.
+
+The network is off unless the repository declares `network: true` (the `test` block, or a
+`lint`, `build` or `push.verify` entry); the run record then names the widening.
 
 ### Tool-only paths
 

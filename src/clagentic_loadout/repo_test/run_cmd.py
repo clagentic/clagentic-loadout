@@ -16,6 +16,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from clagentic_loadout.child_sandbox import (
+    OutputDir,
+    OutputRejected,
+    SandboxUnavailable,
+    launcher_env,
+    require_available,
+    sandboxed_argv,
+)
 from clagentic_loadout.repo_test import exits, liveness, provenance, store
 from clagentic_loadout.repo_test.go_test_json import GoStreamError, parse_go_stream
 from clagentic_loadout.repo_test.junit import ID_SCHEME, JunitError, JunitSummary, parse_junit
@@ -24,8 +32,7 @@ from clagentic_loadout.repo_test.report_scratch import (
     REFUSED,
     ReportUntrusted,
     collect_report,
-    create_scratch,
-    remove_scratch,
+    scratch_in,
 )
 from clagentic_loadout.repo_test.runner import CommandOutcome, describe_exit, log_tail, run_command
 from clagentic_loadout.repo_test.spec import (
@@ -173,6 +180,8 @@ class PreparedRun:
     report_format: str = REPORT_JUNIT
     # Where timeout_seconds came from (spec.TIMEOUT_FROM_*), for the timed-out problem text.
     timeout_source: str = TIMEOUT_FROM_DEFAULT
+    # The repository declared that its commands need the network (test.network).
+    network: bool = False
 
 
 def prepare_run(
@@ -186,9 +195,11 @@ def prepare_run(
     tier: str | None = None,
     expect_repo: str | None = None,
     expect_head: str | None = None,
+    config_root: str | Path | None = None,
 ) -> PreparedRun:
     """Every check that happens before a run starts, then the run's directory and
-    provenance. Raises RunRefused (usage, profile, expectation mismatch, store setup)."""
+    provenance. Raises RunRefused (usage, profile, expectation mismatch, a host that
+    cannot build the sandbox, store setup)."""
     root = Path(repo_root).resolve()
     if not root.is_dir():
         raise RunRefused(f"repo root {str(repo_root)!r} (resolved {str(root)!r}) is not a directory", exits.EXIT_USAGE)
@@ -238,6 +249,11 @@ def prepare_run(
     timeout = resolve_timeout(timeout_seconds, declared.timeout_seconds)
     recorded = {**provenance.collect(root, base_sha), "timeout": timeout.as_record()}
     check_expectation(recorded, expect_repo, expect_head)
+    try:
+        # Before the run directory exists, so a host without the sandbox leaves no record.
+        require_available(config_root, network=bool(declared.network))
+    except SandboxUnavailable as exc:
+        raise RunRefused(str(exc), exits.EXIT_UNRUNNABLE) from exc
 
     reports = store.reports_root(env)
     run_id = store.new_run_id()
@@ -262,6 +278,7 @@ def prepare_run(
         prepare=declared.prepare,
         report_format=declared.format,
         timeout_source=timeout.source,
+        network=bool(declared.network),
     )
 
 
@@ -319,16 +336,39 @@ def record_process(prepared: PreparedRun, pid: int) -> dict[str, Any]:
     return process
 
 
+def _unrunnable(prepared: PreparedRun, started: datetime, problem: str) -> RunRefused:
+    """End a prepared run whose sandbox could not be built, after its directory
+    exists: the record says unrunnable with the reason (a gate never accepts it) and
+    the command never ran. Returns the refusal to raise."""
+    with contextlib.suppress(OSError, store.StoreError):
+        store.record_end(
+            prepared.run_dir,
+            prepared.run_id,
+            {
+                "mode": prepared.mode,
+                "tier": prepared.tier,
+                "command": [*prepared.template, *prepared.files],
+                "started_at": started.isoformat(),
+            },
+            store.STATE_UNRUNNABLE,
+            problem,
+        )
+    return RunRefused(problem, exits.EXIT_UNRUNNABLE)
+
+
 def finish_run(
     prepared: PreparedRun,
     on_start: Callable[[str, Mapping[str, Any]], None] | None = None,
     on_command: Callable[[int], None] | None = None,
+    config_root: str | Path | None = None,
 ) -> RunOutcome:
     """Run the command of a prepared run and record its result. *on_start* is called
     with the run id and its provenance just before the command starts; *on_command*
-    with the pid of each command (prepare step or tests) as it starts. Raises
-    RunRefused when the scratch directory or the result cannot be recorded; the
-    caller still reports the run as finished in that case."""
+    with the pid of each command (prepare step or tests) as it starts. The prepare
+    step and the command run inside the sandbox of ``child_sandbox``; the report is
+    read from its output directory by this code, after the command has ended. Raises
+    RunRefused when the sandbox, the output directory or the result cannot be
+    recorded; the caller still reports the run as finished in that case."""
     run_id, run_dir, root = prepared.run_id, prepared.run_dir, prepared.root
     mode, tier, template, files = prepared.mode, prepared.tier, list(prepared.template), list(prepared.files)
     recorded, timeout_seconds = prepared.recorded, prepared.timeout_seconds
@@ -336,15 +376,30 @@ def finish_run(
     log_path = run_dir / store.LOG_FILE
     go_stream = prepared.report_format == REPORT_GO_TEST_JSON
     stream_path = run_dir / store.STREAM_FILE
+    started = datetime.now(timezone.utc)
     try:
-        scratch = create_scratch()
-    except OSError as exc:
-        raise RunRefused(f"cannot make a report directory for run {run_id}: {exc}", exits.EXIT_STORE_WRITE) from exc
+        out = OutputDir.create(config_root)
+    except SandboxUnavailable as exc:
+        raise _unrunnable(prepared, started, str(exc)) from exc
+    scratch = scratch_in(out.path)
     argv = [
         part.replace(JUNIT_PLACEHOLDER, str(scratch.junit_path)).replace(BASE_PLACEHOLDER, prepared.base_sha or "")
         for part in template
     ] + files
-    started = datetime.now(timezone.utc)
+    try:
+        bounded_argv = sandboxed_argv(
+            argv, cwd=root, out=out, network=prepared.network, config_root=config_root
+        )
+        bounded_prepare = (
+            sandboxed_argv(
+                list(prepared.prepare), cwd=root, out=out, network=prepared.network, config_root=config_root
+            )
+            if prepared.prepare
+            else None
+        )
+    except SandboxUnavailable as exc:
+        out.remove()
+        raise _unrunnable(prepared, started, str(exc)) from exc
     if on_start is not None:
         on_start(run_id, recorded)
     junit: JunitSummary | None = None
@@ -356,9 +411,14 @@ def finish_run(
     outcome = CommandOutcome(None, None)
     try:
         problem = None
-        if prepared.prepare:
+        if bounded_prepare is not None:
             prepare_outcome = run_command(
-                list(prepared.prepare), root, run_dir / store.PREPARE_LOG_FILE, timeout_seconds, on_spawn=on_command
+                bounded_prepare,
+                root,
+                run_dir / store.PREPARE_LOG_FILE,
+                timeout_seconds,
+                on_spawn=on_command,
+                env=launcher_env(bounded_prepare),
             )
             prepare_record = {"command": list(prepared.prepare), "exit_code": prepare_outcome.exit_code}
             problem = _prepare_problem(prepared.prepare, prepare_outcome)
@@ -368,12 +428,13 @@ def finish_run(
                 problem = f"{_timed_out_problem('the prepare step', prepared)}; the tests were not run"
         if not prepare_failed:
             outcome = run_command(
-                argv,
+                bounded_argv,
                 root,
                 log_path,
                 timeout_seconds,
                 stdout_path=stream_path if go_stream else None,
                 on_spawn=on_command,
+                env=launcher_env(bounded_argv),
             )
             problem = outcome.problem
             if outcome.timed_out:
@@ -391,8 +452,12 @@ def finish_run(
             # them never switched user.
             allowed = outcome.process_uids | {os.getuid(), os.geteuid()}
             try:
+                out.verify()
                 report_verification = collect_report(scratch, junit_path, allowed)
                 junit = parse_junit(junit_path)
+            except OutputRejected as exc:
+                report_verification = {"status": REFUSED, "reason": str(exc)}
+                problem = f"{exc} (the command {describe_exit(outcome.exit_code)})"
             except ReportUntrusted as exc:
                 report_verification = {"status": REFUSED, "reason": str(exc)}
                 problem = f"{exc} (the command {describe_exit(outcome.exit_code)})"
@@ -412,7 +477,7 @@ def finish_run(
             )
         raise
     finally:
-        cleanup_problem = remove_scratch(scratch)
+        cleanup_problem = out.remove()
     if cleanup_problem is not None:
         problem = f"{problem}; {cleanup_problem}" if problem else cleanup_problem
 
@@ -445,6 +510,8 @@ def finish_run(
         "command": [*template, *files],
         "command_exit_code": outcome.exit_code,
         "report_verification": report_verification,
+        # What the sandbox allowed the command; a widening is named, never silent.
+        "sandbox": {"network": "declared by the repository" if prepared.network else "off"},
         "counts": _result_counts(junit),
         "id_scheme": ID_SCHEME,
         "failing_ids": list(junit.failing_ids) if junit else [],
@@ -491,6 +558,7 @@ def execute_run(
     expect_repo: str | None = None,
     expect_head: str | None = None,
     on_start: Callable[[str, Mapping[str, Any]], None] | None = None,
+    config_root: str | Path | None = None,
 ) -> RunOutcome:
     """Run the declared tests for *mode* and record the run. Mode ``tier`` runs
     the tier named by *tier*. *expect_repo* and *expect_head* refuse the run when the
@@ -509,9 +577,10 @@ def execute_run(
         tier=tier,
         expect_repo=expect_repo,
         expect_head=expect_head,
+        config_root=config_root,
     )
     record_process(prepared, os.getpid())
-    return finish_run(prepared, on_start)
+    return finish_run(prepared, on_start, config_root=config_root)
 
 
 __all__ = [

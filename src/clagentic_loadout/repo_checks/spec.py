@@ -1,13 +1,16 @@
 """repo_checks.spec — the ``lint`` and ``build`` blocks of a repo profile.
 
 Each block is an ordered mapping of a check name to the entry shape of
-``push.verify`` (``argv``, ``timeout_seconds``, ``env_passthrough``)::
+``push.verify`` (``argv``, ``timeout_seconds``, ``env_passthrough``, ``network``)::
 
     lint:
       ruff: {argv: [ruff, check, .]}
     build:
-      install: {argv: [npm, ci], timeout_seconds: 900}
+      install: {argv: [npm, ci], timeout_seconds: 900, network: true}
       compile: {argv: [npm, run, build], env_passthrough: [CI]}
+
+Every entry runs in a sandbox with the filesystem read-only and no network;
+``network: true`` declares that the command needs one, and the run report says so.
 
 The entries run in the order written. The entry fields are parsed by
 ``push.verify_config.parse_command_fields``, the same code ``push.verify`` uses.
@@ -25,7 +28,7 @@ KEY_LINT = "lint"
 KEY_BUILD = "build"
 CHECK_BLOCKS = (KEY_LINT, KEY_BUILD)
 
-_ENTRY_KEYS = ("argv", "timeout_seconds", "env_passthrough")
+_ENTRY_KEYS = ("argv", "timeout_seconds", "env_passthrough", "network")
 
 
 class ChecksBlockError(ValueError):

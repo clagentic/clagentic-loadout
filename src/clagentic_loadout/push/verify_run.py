@@ -30,6 +30,8 @@ from clagentic_loadout.bounded_capture import (
     join_capture,
     start_tail_capture,
 )
+from clagentic_loadout.child_sandbox import OutputDir, SandboxUnavailable, launcher_env, sandboxed_argv
+from clagentic_loadout.gate_verbs import is_gate_verb
 from clagentic_loadout.process_tree import end_process_tree, raise_on_termination
 from clagentic_loadout.push.push_redaction import redact_then_bound
 from clagentic_loadout.push.verify_config import VerifyEntry
@@ -107,6 +109,8 @@ class VerifyResult:
     #: None on a result built without running the command.
     started: str | None = None
     finished: str | None = None
+    #: True when the command ran with the network on because its entry declared it.
+    network: bool = False
 
     @property
     def passed(self) -> bool:
@@ -174,16 +178,55 @@ def _tail(buffer: TailBuffer) -> str:
     )
 
 
-def run_verify_entry(entry: VerifyEntry, cwd: Path) -> VerifyResult:
+def run_verify_entry(
+    entry: VerifyEntry, cwd: Path, *, config_root: str | Path | None = None
+) -> VerifyResult:
     """Run one entry in *cwd* and return its result. Never raises for a
-    command-level failure; those are reported in the result."""
+    command-level failure; those are reported in the result.
+
+    The command runs inside the sandbox of ``child_sandbox``: filesystem
+    read-only, one fresh output directory, no network unless the entry declares
+    it. A host that cannot build the sandbox gives a result that never started,
+    with the reason. An entry that is itself a gate verb (``gate_verbs``) sandboxes
+    its own child and runs as written."""
     started = utc_timestamp()
+    if is_gate_verb(entry.argv):
+        return _run_argv(entry, cwd, list(entry.argv), started, network=False)
+    out: OutputDir | None = None
+    try:
+        out = OutputDir.create(config_root)
+        argv = sandboxed_argv(
+            entry.argv,
+            cwd=cwd,
+            out=out,
+            network=entry.network,
+            config_root=config_root,
+            child_env=build_child_env(os.environ, entry.env_passthrough),
+        )
+    except SandboxUnavailable as exc:
+        if out is not None:
+            out.remove()
+        return VerifyResult(
+            name=entry.name, argv=entry.argv, exit_code=None, timed_out=False,
+            timeout_seconds=entry.timeout_seconds, stdout_tail="", stderr_tail="",
+            start_error=f"sandbox unavailable: {exc}",
+            started=started, finished=utc_timestamp(),
+        )
+    try:
+        return _run_argv(entry, cwd, argv, started, network=entry.network)
+    finally:
+        out.remove()
+
+
+def _run_argv(entry: VerifyEntry, cwd: Path, argv: list[str], started: str, *, network: bool) -> VerifyResult:
+    """Start *argv* for *entry*, wait for it within the entry's timeout, and
+    return its result."""
     try:
         proc = subprocess.Popen(
-            list(entry.argv),
+            argv,
             cwd=str(cwd),
             stdin=subprocess.DEVNULL,
-            env=build_child_env(os.environ, entry.env_passthrough),
+            env=launcher_env(argv) or build_child_env(os.environ, entry.env_passthrough),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
@@ -193,7 +236,7 @@ def run_verify_entry(entry: VerifyEntry, cwd: Path) -> VerifyResult:
             name=entry.name, argv=entry.argv, exit_code=None, timed_out=False,
             timeout_seconds=entry.timeout_seconds, stdout_tail="", stderr_tail="",
             start_error=f"{type(exc).__name__}: {exc}",
-            started=started, finished=utc_timestamp(),
+            started=started, finished=utc_timestamp(), network=network,
         )
 
     out_buf, err_buf, readers = start_tail_capture(
@@ -227,7 +270,7 @@ def run_verify_entry(entry: VerifyEntry, cwd: Path) -> VerifyResult:
         exit_code=None if timed_out else proc.returncode, timed_out=timed_out,
         timeout_seconds=entry.timeout_seconds,
         stdout_tail=_tail(out_buf), stderr_tail=stderr_tail,
-        started=started, finished=utc_timestamp(),
+        started=started, finished=utc_timestamp(), network=network,
     )
 
 
@@ -295,7 +338,8 @@ def render_verification_section(
         mark = "PASS" if result.passed else "FAIL"
         name = _inert(result.name, single_line=True)
         status = _inert(result.status_label, single_line=True)
-        lines.append(f"- **{name}**: {mark} ({status})")
+        widened = "; network on, declared by the repository" if result.network else ""
+        lines.append(f"- **{name}**: {mark} ({status}{widened})")
         tails = _inert(format_output_tails(result))
         if tails:
             fence = _fence_for(tails)
