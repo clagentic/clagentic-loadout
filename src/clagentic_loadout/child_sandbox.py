@@ -107,17 +107,21 @@ def _root(config_root: str | Path | None) -> Path:
 
 def others_can_traverse(path: Path) -> bool:
     """True when every directory from the root down to *path* has the search bit
-    for others."""
-    current = path.resolve()
-    while True:
-        try:
-            if not current.stat().st_mode & stat.S_IXOTH:
+    for others, along both the lexical chain (the path as written, which is how
+    the sandbox binds it and how another user reaches it) and the resolved chain
+    (where a symlink leads)."""
+    for start in (Path(os.path.abspath(path)), path.resolve()):
+        current = start
+        while True:
+            try:
+                if not current.stat().st_mode & stat.S_IXOTH:
+                    return False
+            except OSError:
                 return False
-        except OSError:
-            return False
-        if current.parent == current:
-            return True
-        current = current.parent
+            if current.parent == current:
+                break
+            current = current.parent
+    return True
 
 
 def scratch_base() -> Path:

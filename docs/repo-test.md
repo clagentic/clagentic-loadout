@@ -41,8 +41,10 @@ test:
   command has to write its JUnit XML report to, and reads the counts and failing test ids
   from that file. A command that writes no readable report leaves an `unrunnable` run.
 - The report path is in a per-run shared directory outside the run record (see
-  [the sandbox](#the-command-runs-in-a-sandbox)): mode `1777`, reachable only from inside the
-  command's sandbox, where the sticky bit stops anyone but a file's owner removing it. Loadout does not create the report: the command does, so the file
+  [the sandbox](#the-command-runs-in-a-sandbox)): an unlisted directory with a random name at a
+  host-visible path under `TMPDIR` (else `/tmp`), mode `1733`. Other local users can create entries
+  in it but cannot list it, and the sticky bit stops anyone but a file's owner removing a file; what
+  protects the report is the refusals below, not the directory's privacy. Loadout does not create the report: the command does, so the file
   belongs to whichever user the command wrote it as, which lets a command that switches to
   another unprivileged user still produce one. After the command ends, the report is refused
   (the run is `unrunnable`, `problem` says why, nothing is stored) when it is not a regular
