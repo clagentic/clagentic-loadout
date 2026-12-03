@@ -69,6 +69,8 @@ NOT_RULE = _AnyBut("rule")
 #: The accept rows for source config and for source hook name each
 #: recorded combination: an allow decided by configuration the operator approved (the
 #: sandbox auto-allow or the permission mode; a configured hook), with no person asked.
+#: The reject row for source hook is the same basis: a configured hook's denial asks
+#: no person; the verb still prints source and reasonType in its combination output.
 CLASSIFICATION: tuple[tuple[str, str | None, str | None, str | _Absent | _AnyBut | None], ...] = (
     (RULE_OR_CONFIG, None, None, "rule"),
     (RULE_OR_CONFIG, None, "config", "subcommandResults"),
@@ -76,6 +78,7 @@ CLASSIFICATION: tuple[tuple[str, str | None, str | None, str | _Absent | _AnyBut
     (RULE_OR_CONFIG, "accept", "config", "mode"),
     (RULE_OR_CONFIG, "accept", "config", ABSENT),
     (RULE_OR_CONFIG, "accept", "hook", "hook"),
+    (RULE_OR_CONFIG, "reject", "hook", "hook"),
     (PERSON_ASKED, None, "user_reject", None),
     (PERSON_ASKED, "user_reject", None, None),
     (PERSON_ASKED, None, "user_temporary", NOT_RULE),
