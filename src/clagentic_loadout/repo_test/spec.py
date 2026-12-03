@@ -15,7 +15,8 @@ Schema (strict: an unknown key makes the whole profile invalid)::
       timeout_seconds: 7200                                # run timeout, default 14400
       network: true                                        # the commands need the network
       cache_env: [GOCACHE]                                 # toolchain cache variables
-      tiers:                                            # named runs, one argv each
+      env_passthrough: [REGISTRY_TOKEN]                    # caller variables kept under network
+      tiers:                                           # named runs, one argv each
         integration: [python3, -m, pytest, "-m", integration, "--junitxml={junit}"]
 
 ``prepare`` is an optional argv, run once in the repository root before the
@@ -34,6 +35,15 @@ inside the run's one writable directory, overriding the caller's value; the cach
 cold on every run and removed with it. A name is upper-case letters, digits and ``_``:
 a path, a value with ``=``, a lowercase name, ``TMPDIR``, ``PATH``, ``HOME`` and any
 ``LD_*`` name are refused. The run record's ``sandbox.cache_env`` lists the names.
+
+``env_passthrough`` (default none) names caller environment variables that stay in the
+commands' environment when ``network`` is declared. With the network on, test code a PR
+can change could send any inherited secret out, so the commands then get only the allow
+list (``child_sandbox.CHILD_ENV_ALLOWLIST``: PATH, HOME, TMPDIR and the named locale variables) plus these names; ``cache_env``
+still overrides its own names. Without ``network`` the commands see the caller's whole
+environment, as before, and nothing passed here changes that. A name is upper-case
+letters, digits and ``_``; a non-list, a lowercase name or a value with ``=`` is refused.
+The run record's ``sandbox.env_passthrough`` lists the names (never values).
 
 ``paths`` lists globs of files that count as tests in addition to the built-in
 rule (review.test_files); it extends that rule and never replaces it.
@@ -76,7 +86,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from clagentic_loadout.child_sandbox import parse_cache_env
+from clagentic_loadout.child_sandbox import parse_cache_env, parse_env_passthrough
 
 JUNIT_PLACEHOLDER = "{junit}"
 BASE_PLACEHOLDER = "{base}"
@@ -102,11 +112,13 @@ KEY_REPORT_FORMAT = "report_format"
 KEY_TIMEOUT_SECONDS = "timeout_seconds"
 KEY_NETWORK = "network"
 KEY_CACHE_ENV = "cache_env"
+KEY_ENV_PASSTHROUGH = "env_passthrough"
 _ALLOWED_KEYS = (
     *MODES,
     KEY_PREPARE,
     KEY_NETWORK,
     KEY_CACHE_ENV,
+    KEY_ENV_PASSTHROUGH,
     KEY_REPORT_FORMAT,
     KEY_BASE,
     KEY_TIERS,
@@ -168,6 +180,9 @@ class DeclaredTests:
     network: bool | None = None
     # Names of toolchain cache variables the launcher points at fresh per-run directories.
     cache_env: tuple[str, ...] = ()
+    # Names of caller variables handed to the commands on top of the allow list, when
+    # network is declared.
+    env_passthrough: tuple[str, ...] = ()
 
     @property
     def format(self) -> str:
@@ -297,11 +312,15 @@ def parse_test_block(block: Any, where: str = "test") -> DeclaredTests:
         raise TestBlockError(f"{where}.{KEY_NETWORK} must be true or false")
     try:
         cache_env = parse_cache_env(block.get(KEY_CACHE_ENV), f"{where}.{KEY_CACHE_ENV}")
+        env_passthrough = parse_env_passthrough(
+            block.get(KEY_ENV_PASSTHROUGH, []), f"{where}.{KEY_ENV_PASSTHROUGH}", upper_case_only=True
+        )
     except ValueError as exc:
         raise TestBlockError(str(exc)) from exc
     return DeclaredTests(
         network=network,
         cache_env=cache_env,
+        env_passthrough=env_passthrough,
         prepare=_argv_items(prepare, f"{where}.{KEY_PREPARE}") if prepare is not None else None,
         base=base,
         tiers=_tiers(block.get(KEY_TIERS), f"{where}.{KEY_TIERS}", report_format or REPORT_JUNIT),
@@ -369,6 +388,7 @@ __all__ = [
     "JUNIT_PLACEHOLDER",
     "KEY_BASE",
     "KEY_CACHE_ENV",
+    "KEY_ENV_PASSTHROUGH",
     "KEY_TIMEOUT_SECONDS",
     "KEY_PATHS",
     "KEY_PREPARE",

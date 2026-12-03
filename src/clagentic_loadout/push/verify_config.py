@@ -27,14 +27,13 @@ through with `env_passthrough`.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
-from clagentic_loadout.child_sandbox import parse_cache_env
+from clagentic_loadout.child_sandbox import ENV_NAME_RE, parse_cache_env, parse_env_passthrough
 from clagentic_loadout.numeric_validation import is_finite_positive_number
 from clagentic_loadout.repo_config import (
     DEFAULT_CONFIG_RELATIVE_PATH,
@@ -72,7 +71,7 @@ class VerifyEntry:
     cache_env: tuple[str, ...] = ()
 
 
-_ENV_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
+_ENV_NAME_RE = ENV_NAME_RE
 
 
 def parse_command_fields(raw: Mapping[str, object], name: str, where: str) -> VerifyEntry:
@@ -99,14 +98,10 @@ def parse_command_fields(raw: Mapping[str, object], name: str, where: str) -> Ve
             f"{where}.timeout_seconds must be a positive number, got {timeout!r}."
         )
 
-    passthrough = raw.get("env_passthrough", [])
-    if not isinstance(passthrough, list) or not all(
-        isinstance(n, str) and _ENV_NAME_RE.match(n) for n in passthrough
-    ):
-        raise InvalidVerifyConfigError(
-            f"{where}.env_passthrough must be a list of environment variable "
-            f"names, got {passthrough!r}."
-        )
+    try:
+        passthrough = parse_env_passthrough(raw.get("env_passthrough", []), f"{where}.env_passthrough")
+    except ValueError as exc:
+        raise InvalidVerifyConfigError(f"{exc}.") from exc
 
     network = raw.get("network", False)
     if not isinstance(network, bool):

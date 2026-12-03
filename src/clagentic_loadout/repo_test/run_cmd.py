@@ -20,6 +20,7 @@ from clagentic_loadout.child_sandbox import (
     OutputDir,
     OutputRejected,
     SandboxUnavailable,
+    build_child_env,
     launcher_env,
     require_available,
     sandboxed_argv,
@@ -184,6 +185,8 @@ class PreparedRun:
     network: bool = False
     # Toolchain cache variables the repository declared (test.cache_env), by name.
     cache_env: tuple[str, ...] = ()
+    # Caller variables kept under the allow list when network is declared (test.env_passthrough).
+    env_passthrough: tuple[str, ...] = ()
 
 
 def prepare_run(
@@ -282,6 +285,7 @@ def prepare_run(
         timeout_source=timeout.source,
         network=bool(declared.network),
         cache_env=declared.cache_env,
+        env_passthrough=declared.env_passthrough,
     )
 
 
@@ -391,6 +395,10 @@ def finish_run(
         part.replace(JUNIT_PLACEHOLDER, str(scratch.junit_path)).replace(BASE_PLACEHOLDER, prepared.base_sha or "")
         for part in template
     ] + files
+    # With the network on, test code a PR can change could send an inherited secret out,
+    # so the children get the allow list plus the declared names; with it off they keep
+    # the caller's environment, as before.
+    child_env = build_child_env(os.environ, prepared.env_passthrough) if prepared.network else None
     try:
         bounded_argv = sandboxed_argv(
             argv,
@@ -398,6 +406,7 @@ def finish_run(
             out=out,
             network=prepared.network,
             config_root=config_root,
+            child_env=child_env,
             cache_env=prepared.cache_env,
         )
         bounded_prepare = (
@@ -407,6 +416,7 @@ def finish_run(
                 out=out,
                 network=prepared.network,
                 config_root=config_root,
+                child_env=child_env,
                 cache_env=prepared.cache_env,
             )
             if prepared.prepare
@@ -519,6 +529,10 @@ def finish_run(
     if prepared.cache_env:
         # Optional: names only, and only when declared, so a record without it reads as before.
         sandbox_record["cache_env"] = list(prepared.cache_env)
+    if prepared.network and prepared.env_passthrough:
+        # Names only; the allow list applies whenever network is declared, so only a
+        # declared widening of it is worth naming.
+        sandbox_record["env_passthrough"] = list(prepared.env_passthrough)
     record: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
         "run_id": run_id,

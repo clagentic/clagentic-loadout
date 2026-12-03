@@ -44,7 +44,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -366,6 +366,45 @@ def parse_cache_env(value: object, where: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(value))
 
 
+#: Environment variables a sandboxed child inherits from the calling process when its
+#: block restricts the environment. Everything else (tokens, API keys, cloud
+#: credentials) is dropped unless the block names it in ``env_passthrough``.
+#: Locale variables are named one by one: a prefix match on ``LC_`` would also pass a
+#: caller's ``LC_API_TOKEN``.
+CHILD_ENV_ALLOWLIST = (
+    "PATH", "HOME", "TMPDIR",
+    "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY",
+    "LC_NUMERIC", "LC_TIME", "LC_ADDRESS", "LC_IDENTIFICATION", "LC_MEASUREMENT", "LC_NAME",
+    "LC_PAPER", "LC_TELEPHONE",
+)
+
+ENV_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def build_child_env(source: Mapping[str, str], passthrough: Iterable[str] = ()) -> dict[str, str]:
+    """The environment a restricted child runs under: the allowlisted variables of
+    *source* plus any explicitly named in *passthrough*."""
+    extra = frozenset(passthrough)
+    return {
+        key: value
+        for key, value in source.items()
+        if key in CHILD_ENV_ALLOWLIST or key in extra
+    }
+
+
+def parse_env_passthrough(value: object, where: str, *, upper_case_only: bool = False) -> tuple[str, ...]:
+    """The variable names a block hands through to its child (``env_passthrough``) at
+    key path *where*: a list of environment variable names (the caller passes ``[]``
+    for an absent key, so an explicit null is refused). Raises ValueError naming
+    *where* and the value for a non-list, a path, a value with '=' or any other
+    non-name; with *upper_case_only* a lowercase name is refused too. The one
+    validator every block that declares ``env_passthrough`` calls."""
+    pattern = _CACHE_ENV_NAME_RE if upper_case_only else ENV_NAME_RE
+    if not isinstance(value, list) or not all(isinstance(n, str) and pattern.match(n) for n in value):
+        raise ValueError(f"{where} must be a list of environment variable names, got {value!r}")
+    return tuple(value)
+
+
 def _cache_env_setup(out: OutputDir, names: Sequence[str]) -> dict[str, str]:
     """Create ``<out.work>/cache/<NAME>`` for each declared name and return the
     variable-to-path map. Fresh for the run (the writable directory is), and inside
@@ -526,14 +565,18 @@ __all__ = [
     "WORK_DIR_MODE",
     "WORK_DIR_PREFIX",
     "CACHE_SUBDIR",
+    "CHILD_ENV_ALLOWLIST",
+    "ENV_NAME_RE",
     "OutputDir",
     "OutputRejected",
     "SandboxUnavailable",
+    "build_child_env",
     "credential_masks",
     "launcher_env",
     "others_can_traverse",
     "output_root",
     "parse_cache_env",
+    "parse_env_passthrough",
     "preflight",
     "require_available",
     "resolve_primitive",

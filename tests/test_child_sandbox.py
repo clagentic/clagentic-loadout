@@ -102,6 +102,16 @@ elif mode == "net":
     except OSError:
         reached = False
     case("net_" + expectation, reached == (expectation == "open"))
+elif mode == "env":
+    expectation, secret, needed = args
+    case("secret_" + ("absent" if expectation == "restricted" else "present"),
+         (secret in os.environ) == (expectation != "restricted"))
+    case("declared_variable_present", os.environ.get(needed) == "kept")
+    case("lc_token_" + ("absent" if expectation == "restricted" else "present"),
+         ("LC_API_TOKEN" in os.environ) == (expectation != "restricted"))
+    case("lc_all_present", "LC_ALL" in os.environ)
+    for name in ("PATH", "HOME", "LANG", "TMPDIR"):
+        case(name + "_present", name in os.environ)
 elif mode == "symlink":
     os.symlink(args[0], junit)
     sys.exit(0)
@@ -390,6 +400,38 @@ def test_network_is_off_unless_the_repository_declares_it(
 
     assert code == exits.EXIT_OK, (err, summary.get("problem"))
     assert summary["sandbox"] == {"network": named}
+
+
+@pytest.mark.parametrize(
+    ("declared", "expectation", "named"),
+    [
+        (True, "restricted", {"network": "declared by the repository", "env_passthrough": ["EXAMPLE_NEEDED"]}),
+        (False, "inherited", {"network": "off"}),
+    ],
+)
+def test_a_command_with_network_gets_the_allow_list_and_one_without_keeps_the_callers_environment(
+    tmp_path: Path,
+    reports: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    declared: bool,
+    expectation: str,
+    named: dict,
+) -> None:
+    monkeypatch.setenv("SECRET_TOKEN_EXAMPLE", "leak-me")
+    monkeypatch.setenv("EXAMPLE_NEEDED", "kept")
+    monkeypatch.setenv("LANG", "C.UTF-8")
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
+    monkeypatch.setenv("LC_API_TOKEN", "leak-me")
+    keys = {"network": True, "env_passthrough": ["EXAMPLE_NEEDED"]} if declared else {}
+    repo = _probe_repo(tmp_path, "env", expectation, "SECRET_TOKEN_EXAMPLE", "EXAMPLE_NEEDED", **keys)
+
+    code, summary, err = _run(capsys, repo)
+
+    assert code == exits.EXIT_OK, (err, summary.get("problem"))
+    assert summary["report_verification"]["status"] == "verified"
+    assert summary["counts"] == {"collected": 8, "passed": 8, "failed": 0, "skipped": 0}
+    assert summary["sandbox"] == named
 
 
 @pytest.mark.parametrize("declared", [True, False])

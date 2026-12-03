@@ -90,7 +90,10 @@ least one `internal` path. Both are valid in a profile whose classes are mixed.
   sandbox with no network otherwise ([repo-test.md](repo-test.md#the-command-runs-in-a-sandbox)).
   `test.cache_env` (a list of variable names, default none, for example `[GOCACHE]`) points each
   named toolchain cache variable at a fresh per-run directory inside the sandbox's writable
-  directory; the cache is cold every run (see [repo-test.md](repo-test.md)).
+  directory; the cache is cold every run (see [repo-test.md](repo-test.md)). `test.env_passthrough`
+  (a list of upper-case variable names, default none) names the caller variables the test commands
+  keep when `test.network` is `true`; they then run under an allow list instead of the whole
+  environment (see [repo-test.md](repo-test.md)).
 
 - **`lint`** and **`build`** each declare an ordered mapping of a check name to a command, in the
   entry shape of `push.verify`: `argv` (a list of strings, run with no shell), `timeout_seconds`
