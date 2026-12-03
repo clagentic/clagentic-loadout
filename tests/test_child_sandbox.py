@@ -15,6 +15,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -247,6 +248,21 @@ def test_a_command_that_drops_to_an_unprivileged_user_still_yields_a_report(
     if mode == "dropped":
         assert 65534 in summary["report_verification"]["command_uids"]
     assert _listing(output_root()) == []
+
+
+def test_a_checkout_under_tmp_stays_reachable_as_the_working_directory(
+    reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The default temp directory is /tmp on a plain host and wherever the launcher
+    # that runs this suite points TMPDIR; either way the checkout sits in it.
+    base = Path(tempfile.mkdtemp(prefix="sandbox-checkout-"))
+    try:
+        code, summary, err = _run(capsys, _probe_repo(base, "abs-tmp"))
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+    assert code == exits.EXIT_OK, (err, summary.get("problem"))
+    assert summary["counts"] == {"collected": 2, "passed": 2, "failed": 0, "skipped": 0}
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="giving a file to another user needs a root caller")

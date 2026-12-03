@@ -379,12 +379,22 @@ def sandboxed_argv(
     path the child sees. The child's environment is *child_env* (default: the
     caller's), handed over with ``--clearenv`` and ``--setenv`` so it exists only
     inside the sandbox; the sandbox executable itself must be started with
-    ``launcher_env(argv)``. Raises SandboxUnavailable (see the module docstring)."""
+    ``launcher_env(argv)``. A path under /tmp that the run needs (the working
+    directory, an absolute first argument) stays reachable, bound back read-only
+    over the shared mount. Raises SandboxUnavailable (see the module docstring).
+
+    The caller MUST start the returned command with ``start_new_session=True`` and
+    stdin on ``/dev/null``: the flags no longer carry ``--new-session``, so the
+    protection against a child injecting input into the caller's terminal rests on
+    the child having no controlling terminal and no readable stdin."""
     primitive = resolve_primitive(config_root)
     preflight(primitive, out, network=network)
     environment = dict(os.environ if child_env is None else child_env)
     environment["TMPDIR"] = SANDBOX_TMP
     host_work = str(out.work)
+    needed = [cwd]
+    if argv and os.path.isabs(argv[0]) and not argv[0].startswith(host_work):
+        needed.append(argv[0])
     argv = [part.replace(host_work, SANDBOX_TMP) for part in argv]
     setenv: list[str] = ["--clearenv"]
     for key, value in environment.items():
@@ -394,11 +404,38 @@ def sandboxed_argv(
         *_base_flags(network),
         *credential_masks(config_root),
         "--bind", host_work, SANDBOX_TMP,
+        *_tmp_rebinds(needed),
         *setenv,
         "--chdir", str(cwd),
         "--",
         *argv,
     ]
+
+
+def _tmp_rebinds(paths: Sequence[str | Path]) -> list[str]:
+    """Read-only binds that keep the host paths in *paths* reachable under /tmp.
+
+    The shared directory is mounted over /tmp, which hides whatever the host keeps
+    there: a checkout used as the working directory, an interpreter, a tool. Each
+    path that resolves under /tmp is bound back read-only, at its top-level entry
+    under /tmp (so the siblings a venv or a checkout needs come along). Read-only is
+    what the path had before the shared mount: the whole filesystem is read-only
+    except the shared directory. The trade-off: the whole top-level entry is
+    visible, not just the one path, which the child could already read through the
+    read-only root before the mount."""
+    tmp_real = os.path.realpath(SANDBOX_TMP)
+    entries: list[str] = []
+    for raw in paths:
+        real = os.path.realpath(str(raw))
+        if not real.startswith(tmp_real + "/"):
+            continue
+        entry = os.path.join(tmp_real, real[len(tmp_real) + 1 :].split("/", 1)[0])
+        if entry not in entries and os.path.exists(entry):
+            entries.append(entry)
+    args: list[str] = []
+    for entry in entries:
+        args += ["--ro-bind", entry, entry]
+    return args
 
 
 def launcher_env(argv: Sequence[str]) -> dict[str, str] | None:
