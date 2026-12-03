@@ -21,7 +21,6 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -30,7 +29,13 @@ from clagentic_loadout.bounded_capture import (
     join_capture,
     start_tail_capture,
 )
-from clagentic_loadout.child_sandbox import OutputDir, SandboxUnavailable, launcher_env, sandboxed_argv
+from clagentic_loadout.child_sandbox import (
+    OutputDir,
+    SandboxUnavailable,
+    build_child_env,
+    launcher_env,
+    sandboxed_argv,
+)
 from clagentic_loadout.gate_verbs import is_gate_verb
 from clagentic_loadout.process_tree import end_process_tree, raise_on_termination
 from clagentic_loadout.push.push_redaction import redact_then_bound
@@ -74,26 +79,6 @@ _SECTION_BLOCK_RE = re.compile(
     rf".*?{re.escape(SECTION_END_MARKER)}\n?",
     re.DOTALL | re.MULTILINE,
 )
-
-#: Environment variables a verification child inherits from the pushing
-#: process. Everything else (tokens, API keys, cloud credentials) is dropped
-#: unless an entry names it in `env_passthrough`.
-CHILD_ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "TMPDIR")
-_CHILD_ENV_PREFIXES = ("LC_",)
-
-
-def build_child_env(
-    source: Mapping[str, str], passthrough: Iterable[str] = ()
-) -> dict[str, str]:
-    """The environment a verification command runs under: the allowlisted
-    variables of *source* plus any explicitly named in *passthrough*."""
-    extra = frozenset(passthrough)
-    return {
-        key: value
-        for key, value in source.items()
-        if key in CHILD_ENV_ALLOWLIST or key.startswith(_CHILD_ENV_PREFIXES) or key in extra
-    }
-
 
 @dataclass(frozen=True)
 class VerifyResult:

@@ -37,6 +37,14 @@ def test_cache_env_parses_as_names_and_counts_as_declared() -> None:
     assert parse_test_block({"full": ["run", "{junit}"]}).cache_env == ()
 
 
+def test_env_passthrough_parses_as_names_and_counts_as_declared() -> None:
+    parsed = parse_test_block({"full": ["run", "{junit}"], "env_passthrough": ["EXAMPLE_NEEDED"]})
+
+    assert parsed.env_passthrough == ("EXAMPLE_NEEDED",)
+    assert parsed.declared_keys() == ["full", "env_passthrough"]
+    assert parse_test_block({"full": ["run", "{junit}"]}).env_passthrough == ()
+
+
 def test_duplicate_argv_entries_are_kept() -> None:
     parsed = parse_test_block({"full": ["run", "-v", "-v", "{junit}"]})
 
@@ -64,6 +72,9 @@ def test_duplicate_argv_entries_are_kept() -> None:
         ({"cache_env": ["PATH"]}, "test.cache_env entry 'PATH'"),
         ({"cache_env": ["HOME"]}, "test.cache_env entry 'HOME'"),
         ({"cache_env": ["LD_PRELOAD"]}, "test.cache_env entry 'LD_PRELOAD'"),
+        ({"env_passthrough": "TOKEN_NAME"}, "test.env_passthrough must be a list of environment variable names"),
+        ({"env_passthrough": ["lower_name"]}, "test.env_passthrough must be a list of environment variable names"),
+        ({"env_passthrough": ["A=B"]}, "test.env_passthrough must be a list of environment variable names"),
     ],
 )
 def test_a_malformed_block_is_refused_naming_the_key(block: object, fragment: str) -> None:

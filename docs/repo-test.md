@@ -95,6 +95,19 @@ test:
   the names declared (never paths). A repository that declares none sees the caller's own values,
   and a write to them outside the writable directory fails read-only. Example for Go:
   `cache_env: [GOCACHE]`.
+- `env_passthrough` is optional (a list of environment variable names, default none) and applies
+  only when `network` is `true`. With the network on, test code that a change under test can
+  alter could send any variable it inherits (a token, for example) out of the host, so the
+  prepare step and the command then run under an allow list instead of your whole environment:
+  `PATH`, `HOME`, `LANG`, `TMPDIR` and every `LC_*` variable, plus the names listed here (and
+  `TMPDIR` is always the run's writable directory). Name each further variable the commands
+  need, for example `env_passthrough: [REGISTRY_URL]`; its value is copied from your
+  environment. Without `network` the commands see your environment as before, and the key
+  changes nothing: a secret there cannot leave the host. A name is upper-case letters, digits
+  and `_`; a non-list, a lowercase name or a value with `=` makes the profile invalid, naming
+  `test.env_passthrough` and the value. The run record's `sandbox.env_passthrough` lists the
+  names (never values) when any are declared and `network` is on. `cache_env` names still
+  take their per-run directory on top.
 - `report_format` is optional and applies to every mode and tier of the block: `junit` (the
   default, and what a block without the key means) or `go-test-json`. Any other value makes the
   profile invalid, naming `test.report_format`. Under `go-test-json` the command writes an event
