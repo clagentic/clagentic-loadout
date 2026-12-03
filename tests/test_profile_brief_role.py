@@ -54,6 +54,47 @@ def test_a_builder_gets_class_rules_deny_tool_packages_and_the_test_block(tmp_pa
     assert result["paths"] == [{"glob": ".state/**", "class": "internal"}]
 
 
+_VERIFY_TWO = (
+    "push:\n  verify:\n"
+    "    - {name: lint, argv: [check], timeout_seconds: 300}\n"
+    "    - {name: unit, argv: [check], timeout_seconds: 900}\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("config", "timeout", "entries", "extra"),
+    [
+        (_VERIFY_TWO, 1200, [("lint", 300), ("unit", 900)], None),
+        ("push:\n  verify:\n    - {name: one, argv: [check]}\n", 600, [("one", 600)], None),
+        (None, None, [], ("note", "none configured")),
+        ("push:\n  verify: nope\n", None, [], ("problem", "must be a list")),
+    ],
+)
+def test_a_builder_brief_carries_the_push_verify_timeout(
+    tmp_path, capsys, config, timeout, entries, extra
+):
+    repo = profile_repo(tmp_path)
+    if config is not None:
+        (repo / ".clagentic" / "loadout" / "config.yaml").write_text(config, encoding="utf-8")
+
+    code, result, _ = _run(capsys, "brief", "--role", "builder", "--repo-path", str(repo))
+
+    verify = result["push_verify"]
+    assert code == pv.EXIT_OK and verify["timeout_seconds"] == timeout
+    assert [(e["name"], e["timeout_seconds"]) for e in verify["entries"]] == entries
+    if extra:
+        assert extra[1] in verify[extra[0]]
+
+
+@pytest.mark.parametrize("role", ["planner", "reviewer", "researcher"])
+def test_a_non_build_brief_has_no_push_verify(tmp_path, capsys, role):
+    repo = profile_repo(tmp_path)
+
+    _, result, _ = _run(capsys, "brief", "--role", role, "--repo-path", str(repo))
+
+    assert "push_verify" not in result
+
+
 def test_no_brief_carries_a_posture_key(tmp_path, capsys):
     repo = profile_repo(tmp_path)
     groups = write_groups(tmp_path)

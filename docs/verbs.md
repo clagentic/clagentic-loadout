@@ -1854,9 +1854,23 @@ legacy alias, or a role the deployment gave a class. It prints one JSON object w
 | role class | `shaped_for` | content |
 |---|---|---|
 | `scope` (planner, project orchestrator) | `acceptance-criteria` | `class`, `class_rules`, `paths`, `tests`, and `acceptance_criteria_candidates`: each class rule (`source: class:<name>`), each group rule that applies to the repository (`source: group:<id>`, with its `rule` id and groups `file`), the number of denied values by kind (never the values), and the declared test commands |
-| `build` (builder) | `envelope` | `class`, `class_rules`, `paths`, the full `deny` lists, `tool_packages`, and `tests` |
+| `build` (builder) | `envelope` | `class`, `class_rules`, `paths`, the full `deny` lists, `tool_packages`, `tests`, `guidance`, and `push_verify` |
 | `gate` (reviewers, release manager) | `gate` | nothing from the profile: `gate_read` states that a gate reads the repository policy from the merge base by its own path and that this brief is not an input to any gate. No profile is read, so none is needed |
 | `coordinate`, `inform`, `host` | `context` | `class`, `class_rules`, `paths` |
+
+**`push_verify` (build class only).** The verification a `loadout-push` runs before it opens or
+updates a PR, summarised so a builder can set its push's own timeout from a fact:
+`{timeout_seconds, entries, source}`. It is read from the `push.verify` block of the repo's loadout
+config in the `--repo-path` working tree, through the reader `loadout-push` uses; `--ref` does not
+apply to it, because the brief reports what the push will read. `entries` lists `{name,
+timeout_seconds}` in config order (an entry that omits `timeout_seconds` shows the default, 600).
+Entries run in order and stop at the first failure, so `timeout_seconds` is the **sum** of the
+entries' timeouts: the most the push's verification may take, excluding the push itself. A builder
+sets the background timeout of its push above that value with a margin. With no `push.verify`
+configured, `timeout_seconds` is `null`, `entries` is empty and `note` is `none configured`. With a
+malformed `push.verify`, `timeout_seconds` is `null` and `problem` carries the error text; the brief
+still prints and exits `0`, and nothing is refused. Scope, gate and context briefs have no
+`push_verify` key.
 
 Risk posture (exposure, data class, visibility, merge control, confirmation time and their
 `_source` companions) is read only by gates from the merge base and is **never** part of a
