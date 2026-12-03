@@ -195,11 +195,14 @@ The command's own exit code is recorded in the run and is never this verb's exit
 The prepare step and the command run inside a sandbox that loadout builds with the host's
 sandbox executable: the filesystem read-only, one writable place, a private process namespace, no
 network unless `test.network` is `true`, and the credential paths of the session profile hidden.
-The writable place is a shared subdirectory of a fresh per-run directory, mode `1777` (sticky), seen
-inside the sandbox at `/tmp` and as `TMPDIR`; the `{junit}` report lives there. A command that
-switches to another user, and a command that names an absolute `/tmp`, can therefore write its
-temp files and its report. The run directory itself stays private to the caller (mode 0700) and
-is never reachable from inside the sandbox. Loadout, outside the sandbox, then reads only that
+The writable place is a fresh per-run directory loadout creates under the host `TMPDIR` (else
+`/tmp`), with a random, unlisted name and mode `1733` (others may create files in it but not list
+it; sticky). It is bound read-write at its own host path and is the child's `TMPDIR`; the
+`{junit}` report lives there. A sandboxed test writes its temp files through `TMPDIR` (Python's
+`tempfile` does this by default); a write to any other absolute `/tmp` path fails read-only. Nothing
+under the host `/tmp` is hidden: a checkout, interpreter or script there is readable as usual. A
+command that switches to another user can still write its temp files and its report. The run record
+directory stays private to the caller (mode 0700) and is never reachable from inside the sandbox. Loadout, outside the sandbox, then reads only that
 one report with `O_NOFOLLOW`, after checking that the shared directory is still the one it made;
 it refuses a report that is not a regular file with one link, is writable by anyone, or is owned
 by a user the command was not seen running as, parses it itself and writes the record; the

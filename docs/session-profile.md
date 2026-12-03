@@ -108,9 +108,11 @@ declared command, which an agent can edit, so loadout splits the work:
 - the verb itself runs outside the shell sandbox (`sandbox.excludedCommands` plus an exact-prefix
   `Bash` allow rule, the same for every role) and writes the record from fixed code;
 - the repository's command runs inside a sandbox that loadout builds with the host's sandbox
-  executable: the whole filesystem read-only, one writable place (a shared sticky `1777`
-  subdirectory of a fresh per-run output directory, seen at `/tmp` and as `TMPDIR`, so a
-  command that drops to another user can still write), a private process namespace, no network,
+  executable: the whole filesystem read-only (the host `/tmp` included, nothing hidden), one
+  writable place (a fresh unlisted per-run directory, sticky mode `1733`, created under the host
+  `TMPDIR` else `/tmp`, bound at its own host path and set as `TMPDIR`, so a command that drops to
+  another user can still write; a write to any other absolute `/tmp` path fails read-only), a
+  private process namespace, no network,
   and every `credential_paths` entry of this profile (shared and every role) hidden. The record
   step reads only the report in that subdirectory, with `O_NOFOLLOW`, after the command has
   ended, and parses the report itself.

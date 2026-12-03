@@ -381,8 +381,8 @@ def finish_run(
         out = OutputDir.create(config_root)
     except SandboxUnavailable as exc:
         raise _unrunnable(prepared, started, str(exc)) from exc
-    # The report path handed to the command names the host path; sandboxed_argv
-    # rewrites it to where the child sees the shared directory.
+    # The writable directory is bound at its own host path, so the report path
+    # handed to the command is the same inside and outside the sandbox.
     scratch = scratch_in(out.work)
     argv = [
         part.replace(JUNIT_PLACEHOLDER, str(scratch.junit_path)).replace(BASE_PLACEHOLDER, prepared.base_sha or "")

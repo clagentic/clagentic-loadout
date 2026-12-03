@@ -72,10 +72,10 @@ def test_the_command_gets_a_report_path_in_its_output_directory_outside_the_run_
 
     assert code == exits.EXIT_OK
     seen = json.loads((repo / "seen.json").read_text())
-    assert Path(seen["junit"]).parent.parent.parent == scratch_base
-    assert Path(seen["junit"]).parent.name == child_sandbox.WORK_DIR_NAME
+    assert Path(seen["junit"]).parent.parent == child_sandbox.scratch_base()
+    assert Path(seen["junit"]).parent.name.startswith(child_sandbox.WORK_DIR_PREFIX)
     assert not Path(seen["junit"]).is_relative_to(reports)
-    assert seen["dir_mode"] == 0o1777
+    assert seen["dir_mode"] == child_sandbox.WORK_DIR_MODE
     assert seen["existed_before"] is False
     assert summary["counts"]["collected"] == 1
     assert summary["report_verification"]["status"] == "verified"
@@ -96,7 +96,7 @@ def test_the_scratch_is_removed_when_the_command_fails_without_a_report(
 
     assert code == exits.EXIT_UNRUNNABLE
     assert "never wrote its report" in summary["problem"]
-    assert str(scratch_base) in summary["problem"]
+    assert str(child_sandbox.scratch_base()) in summary["problem"]
     assert "exited 3" in summary["problem"]
     assert list(scratch_base.iterdir()) == []
 

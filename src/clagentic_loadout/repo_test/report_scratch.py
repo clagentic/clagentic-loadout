@@ -57,15 +57,13 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from clagentic_loadout.child_sandbox import others_can_traverse as _others_can_traverse
+from clagentic_loadout.child_sandbox import scratch_base as _scratch_base
 from clagentic_loadout.repo_test.junit import MAX_JUNIT_BYTES, JunitError
 
 VERIFIED = "verified"
 REFUSED = "refused"
 
-# TMPDIR (via tempfile.gettempdir) is tried first. These are the POSIX/FHS
-# standard temporary directories, the same fallback set the standard library's
-# tempfile module tries; they are not a deployment- or host-specific path.
-_FALLBACK_BASES = ("/tmp", "/var/tmp")
 _COPY_CHUNK = 1024 * 1024
 _SCRATCH_DIR_MODE = 0o1733
 _REPORT_NAME = "junit.xml"
@@ -79,32 +77,6 @@ class ReportUntrusted(JunitError):
 class ReportScratch:
     directory: Path
     junit_path: Path
-
-
-def _others_can_traverse(path: Path) -> bool:
-    """True when every directory from the root down to *path* has the
-    search bit for others."""
-    current = path.resolve()
-    while True:
-        try:
-            if not current.stat().st_mode & stat.S_IXOTH:
-                return False
-        except OSError:
-            return False
-        if current.parent == current:
-            return True
-        current = current.parent
-
-
-def _scratch_base() -> Path:
-    """The first temp location we can create in that an unrelated user can reach,
-    else the process's own temp dir (which still serves a command that keeps the
-    caller's user)."""
-    default = Path(tempfile.gettempdir())
-    for candidate in (default, *(Path(p) for p in _FALLBACK_BASES)):
-        if candidate.is_dir() and os.access(candidate, os.W_OK | os.X_OK) and _others_can_traverse(candidate):
-            return candidate
-    return default
 
 
 def create_scratch() -> ReportScratch:

@@ -115,7 +115,7 @@ def test_loopback_http_fetch_and_redirect_refusal() -> None:
 @pytest.fixture
 def short_dir():
     # A unix socket path is limited to about 100 bytes, shorter than a pytest tmp_path.
-    directory = Path(tempfile.mkdtemp(prefix="id", dir="/tmp"))
+    directory = Path(tempfile.mkdtemp(prefix="id", dir=tempfile.gettempdir()))
     yield directory
     shutil.rmtree(directory, ignore_errors=True)
 

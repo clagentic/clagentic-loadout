@@ -115,8 +115,8 @@ elif mode in ("dropped", "abs-tmp"):
         time.sleep(0.5)
     with tempfile.TemporaryDirectory() as scratch:
         case("tmpdir_usable", os.path.isdir(scratch))
-    with tempfile.TemporaryDirectory(dir="/tmp") as scratch:
-        case("absolute_tmp_usable", os.path.isdir(scratch))
+    # Only TMPDIR is writable: any other absolute /tmp path is read-only.
+    case("absolute_tmp_outside_tmpdir_read_only", create_refused("/tmp"))
 elif mode == "foreign":
     with open(junit, "w") as handle:
         handle.write("<testsuites><testsuite><testcase classname='probe' name='x'/></testsuite></testsuites>")
@@ -265,6 +265,32 @@ def test_a_checkout_under_tmp_stays_reachable_as_the_working_directory(
     assert summary["counts"] == {"collected": 2, "passed": 2, "failed": 0, "skipped": 0}
 
 
+def test_an_absolute_script_path_under_tmp_is_not_hidden_from_the_child(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The helper lives under the host temp directory (/tmp on a plain host) and the
+    # working directory does not.
+    helper_dir = Path(tempfile.mkdtemp(prefix="sandbox-helper-"))
+    try:
+        helper = helper_dir / "helper.py"
+        helper.write_text(
+            "import sys\n"
+            "open(sys.argv[1], 'w').write(\"<testsuites><testsuite><testcase classname='h' name='seen'/>"
+            "</testsuite></testsuites>\")\n"
+        )
+        repo = make_repo(
+            tmp_path / "repo",
+            profile=profile_text(full=[sys.executable, str(helper), "{junit}"]),
+        )
+
+        code, summary, err = _run(capsys, repo)
+    finally:
+        shutil.rmtree(helper_dir, ignore_errors=True)
+
+    assert code == exits.EXIT_OK, (err, summary.get("problem"))
+    assert summary["counts"] == {"collected": 1, "passed": 1, "failed": 0, "skipped": 0}
+
+
 @pytest.mark.skipif(os.geteuid() != 0, reason="giving a file to another user needs a root caller")
 def test_a_report_handed_to_a_user_the_command_never_ran_as_is_refused_in_the_sandbox(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
@@ -405,8 +431,10 @@ def test_each_run_gets_a_fresh_private_directory_under_a_root_no_role_layer_gran
     try:
         assert first.path != second.path and first.path.parent == output_root()
         assert stat.S_IMODE(first.path.stat().st_mode) == 0o700
-        assert _listing(first.path) == [child_sandbox.WORK_DIR_NAME]
-        assert stat.S_IMODE(first.work.stat().st_mode) == child_sandbox.WORK_DIR_MODE
+        assert _listing(first.path) == []
+        assert first.work.parent == child_sandbox.scratch_base()
+        assert first.work.name.startswith(child_sandbox.WORK_DIR_PREFIX) and first.work != second.work
+        assert stat.S_IMODE(first.work.stat().st_mode) == child_sandbox.WORK_DIR_MODE == 0o1733
     finally:
         first.remove()
         second.remove()
