@@ -39,7 +39,7 @@ a path, a value with ``=``, a lowercase name, ``TMPDIR``, ``PATH``, ``HOME`` and
 ``env_passthrough`` (default none) names caller environment variables that stay in the
 commands' environment when ``network`` is declared. With the network on, test code a PR
 can change could send any inherited secret out, so the commands then get only the allow
-list (``child_sandbox.CHILD_ENV_ALLOWLIST`` and ``LC_*``) plus these names; ``cache_env``
+list (``child_sandbox.CHILD_ENV_ALLOWLIST``: PATH, HOME, TMPDIR and the named locale variables) plus these names; ``cache_env``
 still overrides its own names. Without ``network`` the commands see the caller's whole
 environment, as before, and nothing passed here changes that. A name is upper-case
 letters, digits and ``_``; a non-list, a lowercase name or a value with ``=`` is refused.

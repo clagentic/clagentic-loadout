@@ -99,8 +99,10 @@ test:
   only when `network` is `true`. With the network on, test code that a change under test can
   alter could send any variable it inherits (a token, for example) out of the host, so the
   prepare step and the command then run under an allow list instead of your whole environment:
-  `PATH`, `HOME`, `LANG`, `TMPDIR` and every `LC_*` variable, plus the names listed here (and
-  `TMPDIR` is always the run's writable directory). Name each further variable the commands
+  `PATH`, `HOME`, `TMPDIR` (always the run's writable directory) and the locale variables `LANG`,
+  `LANGUAGE`, `LC_ALL`, `LC_CTYPE`, `LC_COLLATE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`,
+  `LC_TIME`, `LC_ADDRESS`, `LC_IDENTIFICATION`, `LC_MEASUREMENT`, `LC_NAME`, `LC_PAPER` and
+  `LC_TELEPHONE`, plus the names listed here. Any other `LC_*` name is dropped. Name each further variable the commands
   need, for example `env_passthrough: [REGISTRY_URL]`; its value is copied from your
   environment. Without `network` the commands see your environment as before, and the key
   changes nothing: a secret there cannot leave the host. A name is upper-case letters, digits

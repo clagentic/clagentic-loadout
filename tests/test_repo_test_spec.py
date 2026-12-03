@@ -29,20 +29,19 @@ def test_a_full_block_parses_with_every_key() -> None:
     assert parsed.declared_keys() == ["full", "impacted", "files", "base"]
 
 
-def test_cache_env_parses_as_names_and_counts_as_declared() -> None:
-    parsed = parse_test_block({"full": ["run", "{junit}"], "cache_env": ["GOCACHE", "GOMODCACHE", "GOCACHE"]})
+@pytest.mark.parametrize(
+    ("key", "names", "parsed_names"),
+    [
+        ("cache_env", ["GOCACHE", "GOMODCACHE", "GOCACHE"], ("GOCACHE", "GOMODCACHE")),
+        ("env_passthrough", ["EXAMPLE_NEEDED"], ("EXAMPLE_NEEDED",)),
+    ],
+)
+def test_name_lists_parse_as_names_and_count_as_declared(key: str, names: list, parsed_names: tuple) -> None:
+    parsed = parse_test_block({"full": ["run", "{junit}"], key: names})
 
-    assert parsed.cache_env == ("GOCACHE", "GOMODCACHE")
-    assert parsed.declared_keys() == ["full", "cache_env"]
-    assert parse_test_block({"full": ["run", "{junit}"]}).cache_env == ()
-
-
-def test_env_passthrough_parses_as_names_and_counts_as_declared() -> None:
-    parsed = parse_test_block({"full": ["run", "{junit}"], "env_passthrough": ["EXAMPLE_NEEDED"]})
-
-    assert parsed.env_passthrough == ("EXAMPLE_NEEDED",)
-    assert parsed.declared_keys() == ["full", "env_passthrough"]
-    assert parse_test_block({"full": ["run", "{junit}"]}).env_passthrough == ()
+    assert getattr(parsed, key) == parsed_names
+    assert parsed.declared_keys() == ["full", key]
+    assert getattr(parse_test_block({"full": ["run", "{junit}"]}), key) == ()
 
 
 def test_duplicate_argv_entries_are_kept() -> None:

@@ -369,8 +369,14 @@ def parse_cache_env(value: object, where: str) -> tuple[str, ...]:
 #: Environment variables a sandboxed child inherits from the calling process when its
 #: block restricts the environment. Everything else (tokens, API keys, cloud
 #: credentials) is dropped unless the block names it in ``env_passthrough``.
-CHILD_ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "TMPDIR")
-_CHILD_ENV_PREFIXES = ("LC_",)
+#: Locale variables are named one by one: a prefix match on ``LC_`` would also pass a
+#: caller's ``LC_API_TOKEN``.
+CHILD_ENV_ALLOWLIST = (
+    "PATH", "HOME", "TMPDIR",
+    "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_COLLATE", "LC_MESSAGES", "LC_MONETARY",
+    "LC_NUMERIC", "LC_TIME", "LC_ADDRESS", "LC_IDENTIFICATION", "LC_MEASUREMENT", "LC_NAME",
+    "LC_PAPER", "LC_TELEPHONE",
+)
 
 ENV_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 
@@ -382,7 +388,7 @@ def build_child_env(source: Mapping[str, str], passthrough: Iterable[str] = ()) 
     return {
         key: value
         for key, value in source.items()
-        if key in CHILD_ENV_ALLOWLIST or key.startswith(_CHILD_ENV_PREFIXES) or key in extra
+        if key in CHILD_ENV_ALLOWLIST or key in extra
     }
 
 

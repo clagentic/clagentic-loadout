@@ -2667,7 +2667,9 @@ that same checkout's own content — the person who can edit this file can alrea
 code there (a Makefile, a git hook, a test file). No credential-minting or cross-repo
 surface is involved, so it stays repo-local rather than user-level-only. Do not run
 `loadout-push` from a checkout you do not trust. The child runs with an allowlisted
-environment, not the caller's own: `PATH`, `HOME`, `LANG`, `LC_*` and `TMPDIR` only, so
+environment, not the caller's own: `PATH`, `HOME`, `TMPDIR` and the locale variables (`LANG`, `LANGUAGE`, `LC_ALL`,
+`LC_CTYPE`, `LC_COLLATE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`, `LC_ADDRESS`,
+`LC_IDENTIFICATION`, `LC_MEASUREMENT`, `LC_NAME`, `LC_PAPER`, `LC_TELEPHONE`) only, so
 tokens and API keys in the pushing process are not inherited, and the minted push
 credential is never added. An entry that needs more names them in `env_passthrough`.
 
