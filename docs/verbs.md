@@ -2529,6 +2529,13 @@ push:
 - `env_passthrough` (list of environment variable names, optional) — variables copied from
   the pushing process into this check's environment on top of the built-in allowlist.
 - `network` (boolean, optional, default `false`) — declares that the command needs the network.
+- `cache_env` (list of upper-case environment variable names, optional) — toolchain cache
+  variables (for example `[GOCACHE]`) that the launcher sets to fresh directories inside the
+  sandbox's one writable directory, overriding the caller's value. The cache is cold on every run
+  and removed with it; there is no persistent cache, because an earlier run of a change under test
+  could poison it for a later gate run. A path, a value with `=`, a lowercase name, `TMPDIR`,
+  `PATH`, `HOME` or any `LD_*` name is refused naming the key and the value. It has no effect on
+  an entry that is itself a gate-store verb (below), which applies its own repository's profile.
 
 Each entry runs inside the child sandbox
 ([session-profile.md](session-profile.md#gate-store-verbs-and-the-child-sandbox)): filesystem
@@ -4226,7 +4233,8 @@ clagentic-loadout build report RUN_ID
 
 Two verbs, one code path: the block name (`lint` or `build`) is the only difference. `run` reads
 the repo profile's `lint:` or `build:` block ([repo-profile.md](repo-profile.md)), an ordered
-mapping of a check name to `{argv, timeout_seconds, env_passthrough, network}`, and runs the entries in
+mapping of a check name to `{argv, timeout_seconds, env_passthrough, network, cache_env}` (`cache_env` as for `push.verify`: toolchain cache
+variables pointed at fresh per-run directories inside the writable directory), and runs the entries in
 the order written through the runner `loadout-push` uses for `push.verify`: each `argv` is run
 with no shell, stdin closed, in the repository root, under the same environment allowlist plus
 the entry's `env_passthrough`, and its whole process tree is ended on a timeout. The run is in

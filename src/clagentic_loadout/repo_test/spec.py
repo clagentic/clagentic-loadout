@@ -14,7 +14,8 @@ Schema (strict: an unknown key makes the whole profile invalid)::
       ratio_floor_lines: 100                               # changeset ratio floor
       timeout_seconds: 7200                                # run timeout, default 14400
       network: true                                        # the commands need the network
-      tiers:                                             # named runs, one argv each
+      cache_env: [GOCACHE]                                 # toolchain cache variables
+      tiers:                                            # named runs, one argv each
         integration: [python3, -m, pytest, "-m", integration, "--junitxml={junit}"]
 
 ``prepare`` is an optional argv, run once in the repository root before the
@@ -26,6 +27,13 @@ as unrunnable without running the tests.
 network. They run in a sandbox (``child_sandbox``) with the filesystem read-only and
 no network; ``true`` turns the network on for the block, and the run record names
 that widening.
+
+``cache_env`` (default none) names environment variables of a toolchain that keeps a
+cache outside TMPDIR (Go's ``GOCACHE``). The launcher sets each to a fresh directory
+inside the run's one writable directory, overriding the caller's value; the cache is
+cold on every run and removed with it. A name is upper-case letters, digits and ``_``:
+a path, a value with ``=``, a lowercase name, ``TMPDIR``, ``PATH``, ``HOME`` and any
+``LD_*`` name are refused. The run record's ``sandbox.cache_env`` lists the names.
 
 ``paths`` lists globs of files that count as tests in addition to the built-in
 rule (review.test_files); it extends that rule and never replaces it.
@@ -68,6 +76,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from clagentic_loadout.child_sandbox import parse_cache_env
+
 JUNIT_PLACEHOLDER = "{junit}"
 BASE_PLACEHOLDER = "{base}"
 
@@ -91,10 +101,12 @@ KEY_PREPARE = "prepare"
 KEY_REPORT_FORMAT = "report_format"
 KEY_TIMEOUT_SECONDS = "timeout_seconds"
 KEY_NETWORK = "network"
+KEY_CACHE_ENV = "cache_env"
 _ALLOWED_KEYS = (
     *MODES,
     KEY_PREPARE,
     KEY_NETWORK,
+    KEY_CACHE_ENV,
     KEY_REPORT_FORMAT,
     KEY_BASE,
     KEY_TIERS,
@@ -154,6 +166,8 @@ class DeclaredTests:
     # True when the repository declares that its commands need the network; the
     # sandbox the commands run in has none otherwise. None: not declared.
     network: bool | None = None
+    # Names of toolchain cache variables the launcher points at fresh per-run directories.
+    cache_env: tuple[str, ...] = ()
 
     @property
     def format(self) -> str:
@@ -281,8 +295,13 @@ def parse_test_block(block: Any, where: str = "test") -> DeclaredTests:
     network = block.get(KEY_NETWORK)
     if network is not None and not isinstance(network, bool):
         raise TestBlockError(f"{where}.{KEY_NETWORK} must be true or false")
+    try:
+        cache_env = parse_cache_env(block.get(KEY_CACHE_ENV), f"{where}.{KEY_CACHE_ENV}")
+    except ValueError as exc:
+        raise TestBlockError(str(exc)) from exc
     return DeclaredTests(
         network=network,
+        cache_env=cache_env,
         prepare=_argv_items(prepare, f"{where}.{KEY_PREPARE}") if prepare is not None else None,
         base=base,
         tiers=_tiers(block.get(KEY_TIERS), f"{where}.{KEY_TIERS}", report_format or REPORT_JUNIT),
@@ -349,6 +368,7 @@ __all__ = [
     "EffectiveTimeout",
     "JUNIT_PLACEHOLDER",
     "KEY_BASE",
+    "KEY_CACHE_ENV",
     "KEY_TIMEOUT_SECONDS",
     "KEY_PATHS",
     "KEY_PREPARE",

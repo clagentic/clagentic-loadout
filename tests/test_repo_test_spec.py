@@ -29,6 +29,14 @@ def test_a_full_block_parses_with_every_key() -> None:
     assert parsed.declared_keys() == ["full", "impacted", "files", "base"]
 
 
+def test_cache_env_parses_as_names_and_counts_as_declared() -> None:
+    parsed = parse_test_block({"full": ["run", "{junit}"], "cache_env": ["GOCACHE", "GOMODCACHE", "GOCACHE"]})
+
+    assert parsed.cache_env == ("GOCACHE", "GOMODCACHE")
+    assert parsed.declared_keys() == ["full", "cache_env"]
+    assert parse_test_block({"full": ["run", "{junit}"]}).cache_env == ()
+
+
 def test_duplicate_argv_entries_are_kept() -> None:
     parsed = parse_test_block({"full": ["run", "-v", "-v", "{junit}"]})
 
@@ -47,6 +55,15 @@ def test_duplicate_argv_entries_are_kept() -> None:
         ({"full": ["run", "a\nb", "{junit}"]}, "test.full[1]"),
         ({"impacted": ["run", "{junit}"], "base": "-rf"}, "test.base"),
         ("full", "test must be a mapping"),
+        ({"cache_env": "GOCACHE"}, "test.cache_env must be a list"),
+        ({"cache_env": ["/tmp/go"]}, "test.cache_env entry '/tmp/go'"),
+        ({"cache_env": ["gocache"]}, "test.cache_env entry 'gocache'"),
+        ({"cache_env": ["A=B"]}, "test.cache_env entry 'A=B'"),
+        ({"cache_env": [3]}, "test.cache_env entry 3"),
+        ({"cache_env": ["TMPDIR"]}, "test.cache_env entry 'TMPDIR'"),
+        ({"cache_env": ["PATH"]}, "test.cache_env entry 'PATH'"),
+        ({"cache_env": ["HOME"]}, "test.cache_env entry 'HOME'"),
+        ({"cache_env": ["LD_PRELOAD"]}, "test.cache_env entry 'LD_PRELOAD'"),
     ],
 )
 def test_a_malformed_block_is_refused_naming_the_key(block: object, fragment: str) -> None:

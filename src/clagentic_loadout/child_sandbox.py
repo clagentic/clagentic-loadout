@@ -38,6 +38,7 @@ Hosts need user namespaces where the primitive is not setuid.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -336,6 +337,57 @@ def credential_masks(config_root: str | Path | None = None) -> list[str]:
     return args
 
 
+#: Names a declared cache variable may never take: the launcher owns them.
+_CACHE_ENV_RESERVED = ("TMPDIR", "PATH", "HOME")
+_CACHE_ENV_NAME_RE = re.compile(r"\A[A-Z_][A-Z0-9_]*\Z")
+
+#: Subdirectory of the writable directory that holds the per-run cache directories.
+CACHE_SUBDIR = "cache"
+
+
+def parse_cache_env(value: object, where: str) -> tuple[str, ...]:
+    """The cache variable names a repository declares at key path *where*
+    (``cache_env``): a list of upper-case environment variable names, or nothing.
+    Raises ValueError naming *where* and the offending value for a path, a value
+    with '=', a lowercase name, ``TMPDIR``, ``PATH``, ``HOME`` or any ``LD_*``
+    name. The one validator every profile block that declares ``cache_env`` calls."""
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError(f"{where} must be a list of environment variable names, got {value!r}")
+    for item in value:
+        if not isinstance(item, str) or _CACHE_ENV_NAME_RE.match(item) is None:
+            raise ValueError(
+                f"{where} entry {item!r} is not an environment variable name "
+                "(upper-case letters, digits and '_'; no path and no '=')"
+            )
+        if item in _CACHE_ENV_RESERVED or item.startswith("LD_"):
+            raise ValueError(f"{where} entry {item!r} is reserved: the launcher sets it, or it loads code")
+    return tuple(dict.fromkeys(value))
+
+
+def _cache_env_setup(out: OutputDir, names: Sequence[str]) -> dict[str, str]:
+    """Create ``<out.work>/cache/<NAME>`` for each declared name and return the
+    variable-to-path map. Fresh for the run (the writable directory is), and inside
+    the one writable bind, so nothing else becomes writable and the directories go
+    with the run. Prepare and command of one run share them."""
+    if not names:
+        return {}
+    cache = out.work / CACHE_SUBDIR
+    paths: dict[str, str] = {}
+    for directory in (cache, *(cache / name for name in names)):
+        try:
+            directory.mkdir(exist_ok=True)
+            directory.chmod(WORK_DIR_MODE)
+        except OSError as exc:
+            raise SandboxUnavailable(
+                f"cannot create the cache directory {str(directory)!r}: {exc}; nothing was run or recorded"
+            ) from exc
+    for name in names:
+        paths[name] = str(cache / name)
+    return paths
+
+
 def _base_flags(network: bool) -> list[str]:
     # No --new-session: every caller starts the sandbox in a session of its own with
     # no controlling terminal and stdin on /dev/null, so the terminal-injection
@@ -414,6 +466,7 @@ def sandboxed_argv(
     network: bool,
     config_root: str | Path | None = None,
     child_env: Mapping[str, str] | None = None,
+    cache_env: Sequence[str] = (),
 ) -> list[str]:
     """*argv* wrapped to run inside the sandbox: read-only filesystem (the host
     /tmp included, nothing hidden, no bind over it), ``out.work`` as the one
@@ -425,6 +478,11 @@ def sandboxed_argv(
     inside the sandbox; the sandbox executable itself must be started with
     ``launcher_env(argv)``. Raises SandboxUnavailable (see the module docstring).
 
+    Each name in *cache_env* (validated by ``parse_cache_env``) is set to a fresh
+    directory under ``out.work``, overriding any value from *child_env* or the
+    caller: a toolchain cache that lives outside TMPDIR stays inside the one
+    writable directory and is cold on every run.
+
     The caller MUST start the returned command with ``start_new_session=True`` and
     stdin on ``/dev/null``: the flags no longer carry ``--new-session``, so the
     protection against a child injecting input into the caller's terminal rests on
@@ -434,6 +492,7 @@ def sandboxed_argv(
     environment = dict(os.environ if child_env is None else child_env)
     host_work = str(out.work)
     environment["TMPDIR"] = host_work
+    environment.update(_cache_env_setup(out, parse_cache_env(list(cache_env), "cache_env")))
     setenv: list[str] = ["--clearenv"]
     for key, value in environment.items():
         setenv += ["--setenv", key, value]
@@ -466,6 +525,7 @@ __all__ = [
     "TOOL_SEARCH_DIRS",
     "WORK_DIR_MODE",
     "WORK_DIR_PREFIX",
+    "CACHE_SUBDIR",
     "OutputDir",
     "OutputRejected",
     "SandboxUnavailable",
@@ -473,6 +533,7 @@ __all__ = [
     "launcher_env",
     "others_can_traverse",
     "output_root",
+    "parse_cache_env",
     "preflight",
     "require_available",
     "resolve_primitive",

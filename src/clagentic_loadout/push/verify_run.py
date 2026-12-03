@@ -202,6 +202,7 @@ def run_verify_entry(
             network=entry.network,
             config_root=config_root,
             child_env=build_child_env(os.environ, entry.env_passthrough),
+            cache_env=entry.cache_env,
         )
     except SandboxUnavailable as exc:
         if out is not None:
