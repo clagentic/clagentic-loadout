@@ -132,6 +132,74 @@ def test_a_prepare_program_that_does_not_exist_is_named(
     assert not (repo / "tests-ran.txt").exists()
 
 
+_PREPARE_WRITES_OUTSIDE = (
+    "import os; os.makedirs('node_modules'); "
+    "open(os.path.join(os.environ['PREPARE_HOME'], 'cache.txt'), 'w').write('x'); "
+    "open('prepared.txt', 'w').write('x')"
+)
+_PREPARE_SEES_CALLER_VAR = (
+    "import os; open('prepared.txt', 'w').write('x'); "
+    "open('seen.txt', 'w').write(os.environ.get('PREPARE_CALLER_ONLY', 'missing'))"
+)
+_COMMAND_NEEDS_DIR_AND_REFUSED_WRITE = (
+    "import os, sys\n"
+    "ok = os.path.isdir('node_modules')\n"
+    "try:\n"
+    "    open('command-wrote.txt', 'w').write('x')\n"
+    "    ok = False\n"
+    "except OSError:\n"
+    "    pass\n"
+    "open(sys.argv[1], 'w').write('<testsuite><testcase classname=\"a\" name=\"t\"/></testsuite>' if ok else '<testsuite><testcase classname=\"a\" name=\"t\"><failure/></testcase></testsuite>')\n"
+)
+
+
+@pytest.mark.real_child_sandbox
+def test_prepare_runs_as_the_caller_and_the_command_stays_sandboxed(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("PREPARE_HOME", str(home))
+    (tmp_path / "command.py").write_text(_COMMAND_NEEDS_DIR_AND_REFUSED_WRITE)
+    repo = make_repo(
+        tmp_path / "repo",
+        profile=profile_text(
+            full=[sys.executable, str(tmp_path / "command.py"), "{junit}"], prepare=_py(_PREPARE_WRITES_OUTSIDE)
+        ),
+    )
+
+    code, out, _ = _call(capsys, "run", "full", "--repo-root", str(repo))
+
+    summary = json.loads(out)
+    assert (code, summary["state"], summary["prepare"]["exit_code"]) == (exits.EXIT_OK, "complete", 0)
+    assert (home / "cache.txt").exists() and (repo / "node_modules").is_dir()
+    assert not (repo / "command-wrote.txt").exists()
+
+
+@pytest.mark.real_child_sandbox
+def test_prepare_keeps_the_whole_environment_when_the_command_gets_the_allow_list(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PREPARE_CALLER_ONLY", "visible")
+    (tmp_path / "command.py").write_text(_COMMAND_NEEDS_DIR_AND_REFUSED_WRITE.replace("'node_modules'", "'.'"))
+    repo = make_repo(
+        tmp_path / "repo",
+        profile=profile_text(
+            full=[sys.executable, str(tmp_path / "command.py"), "{junit}"],
+            prepare=_py(_PREPARE_SEES_CALLER_VAR),
+            network=True,  # type: ignore[arg-type]
+            env_passthrough=["PYTHONPATH"],
+        ),
+    )
+
+    code, out, _ = _call(capsys, "run", "full", "--repo-root", str(repo))
+
+    summary = json.loads(out)
+    assert (code, summary["state"]) == (exits.EXIT_OK, "complete")
+    assert (repo / "seen.txt").read_text() == "visible"
+    assert _result(reports, summary["run_id"])["sandbox"]["network"] == "declared by the repository"
+
+
 def test_a_profile_without_prepare_records_no_prepare(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

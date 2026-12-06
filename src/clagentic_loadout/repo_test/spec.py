@@ -24,10 +24,10 @@ command of any run mode or tier. It is an argv like the others but carries no
 ``{junit}`` placeholder: it writes no report. A prepare that fails ends the run
 as unrunnable without running the tests.
 
-``network`` (default false) declares that the prepare step and the commands need the
-network. They run in a sandbox (``child_sandbox``) with the filesystem read-only and
-no network; ``true`` turns the network on for the block, and the run record names
-that widening.
+``network`` (default false) declares that the commands need the network. They run in
+a sandbox (``child_sandbox``) with the filesystem read-only and no network; ``true``
+turns the network on for the block, and the run record names that widening. The
+prepare step runs outside the sandbox, as the caller.
 
 ``cache_env`` (default none) names environment variables of a toolchain that keeps a
 cache outside TMPDIR (Go's ``GOCACHE``). The launcher sets each to a fresh directory
