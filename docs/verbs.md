@@ -4358,7 +4358,8 @@ clagentic-loadout update --promote <channel> --build <text> [--source <checkout>
   not touched, so no live process changes. **A process follows a channel only by
   having that channel's bin dir on its `PATH`.** `--channel live` installs
   straight to live and is the force option when a channel is configured. Skill
-  install, config seeding and the permission rule run for live installs only.
+  install, config seeding and the permission rule follow what is live: a channel
+  install skips them, a live install or a promotion runs them.
   Channel names are letters, digits, `_` and `-`, starting with a letter or
   digit. Other installer tiers (pipx, uv, pip) have no per-release venvs; they
   say a channel is unsupported and install as before.

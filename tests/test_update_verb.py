@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -210,12 +211,16 @@ def test_channel_install_then_promotion(host: _Host, tmp_path: Path, capsys) -> 
     assert first["channel"] == "live" and first["channel_source"] == "default"
     live_a = _head(src)
     live_bin = _link(host.bin / "clagentic-loadout")
+    skill = tmp_path / "skills" / "loadout-init"
+    assert skill.is_dir()
+    shutil.rmtree(skill)
 
     _commit_marker(src, "b")
     cand = _head(src)
     rc, result, err = host.run(capsys, "--channel", "candidate", source=src)
 
     assert rc == EXIT_OK, err
+    assert not skill.exists()  # a channel install skips the shared side steps
     assert (result["channel"], result["channel_release"]) == ("candidate", cand)
     assert result["live_release"] == live_a and result["switched"] is False
     assert _link(host.data / "venv-candidate") == f"venvs/{cand}"
@@ -233,6 +238,7 @@ def test_channel_install_then_promotion(host: _Host, tmp_path: Path, capsys) -> 
     assert promoted["build"] == "smoke 1"
     assert len(promoted["promoted_commit"]) == 40 and len(promoted["replaced_live_commit"]) == 40
     assert promoted["promoted_commit_older_than_live"] is False
+    assert skill.is_dir()  # a promotion runs the same side steps a live install does
     assert host.releases() == sorted([live_a, cand])
     assert "creating venv" not in err
 

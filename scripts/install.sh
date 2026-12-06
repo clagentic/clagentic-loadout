@@ -57,8 +57,9 @@
 # previous) and records nothing about any build -- naming the build that passed
 # on the channel is the caller's. Pruning keeps the live release, the previous
 # live release (recorded in DATA_DIR/previous-live) and every channel's current
-# release. Skill install, config seeding and the permission rule apply to a live
-# install only: they are shared state, not part of a release.
+# release. Skill install, config seeding and the permission rule are shared
+# state that follows what is live: they run after a live install and after a
+# promotion, and are skipped for a channel install.
 #
 # One-time migration: an install that predates this layout has a real
 # DIRECTORY at DATA_DIR/venv, and a symlink cannot be renamed over a non-empty
@@ -389,7 +390,8 @@ Options:
                         --bin-dir links stay as they are; the channel's
                         console scripts are linked into
                         <data dir>/channels/NAME/bin. Skill install, config
-                        seeding and the permission rule run for live only.
+                        seeding and the permission rule are skipped (they
+                        run for live installs and promotions).
                         Other tiers ignore it and say so.
   --promote NAME        Venv tier: repoint the live venv at channel NAME's
                         current release. Builds nothing; the replaced live
@@ -1501,13 +1503,13 @@ _install_skills() {
     done
 }
 
-# Skills, config seeding and the permission rule are shared state, not part of a
-# release: they run for a live install only, never for a channel install or a
-# promotion.
+# Skills, config seeding and the permission rule are shared state every lane
+# reads, so they follow what is live: they run after a live install and after a
+# promotion (which makes a release live), never for a channel install.
 _LIVE_INSTALL=1
-if [ "$CHANNEL" != "live" ] || [ -n "$PROMOTE_CHANNEL" ]; then
+if [ "$CHANNEL" != "live" ]; then
     _LIVE_INSTALL=0
-    echo "$PROG: channel install or promotion -- skipping skill install, config seeding and the permission rule (live installs only)." >&2
+    echo "$PROG: channel install -- skipping skill install, config seeding and the permission rule (they run when a release goes live)." >&2
 else
     _install_skills
 fi
@@ -1837,7 +1839,7 @@ _seed_rules_key() {
 if [ "$NO_SEED_CONFIG" -eq 1 ]; then
     echo "$PROG: --no-seed-config -- skipping git-host config seeding." >&2
 elif [ "$_LIVE_INSTALL" -eq 0 ]; then
-    echo "$PROG: channel install or promotion -- skipping config seeding." >&2
+    echo "$PROG: channel install -- skipping config seeding." >&2
 else
     _seed_git_host_config
     _seed_rules_key groups_file "$GROUPS_FILE" groups-file
