@@ -23,6 +23,26 @@ NETWORK_LINE = (
 )
 
 
+UNRESULTED_LINE = (
+    "a prompt for a call without a result, including this verb's own call, "
+    "cannot be counted from the transcript"
+)
+
+
+def denial_tail(total: int, hook: int = 0, config: int = 0, user: int = 0, network: int = 0) -> list[str]:
+    """The lines the verb appends after the network-prompts line when no call lacks a result."""
+    return [
+        f"denials: {total}",
+        f"  hook: {hook}",
+        f"  config: {config}",
+        f"  user: {user}",
+        f"  network: {network} (per connection, not per prompt)",
+        "  unclassified: 0",
+        "calls without a result: 0",
+        UNRESULTED_LINE,
+    ]
+
+
 #: Passed as source or reason to write the record without that key at all.
 KEY_MISSING: Any = object()
 
@@ -391,6 +411,7 @@ def test_text_and_json_output_on_a_mixed_session(tmp_path, capsys):
             "skipped lines: 0",
             "network denials seen: 0",
             NETWORK_LINE,
+            *denial_tail(total=1, user=1),
             "",
         ]
     )
@@ -520,12 +541,110 @@ def test_text_output_ends_with_denials_and_the_not_countable_line(tmp_path, caps
     rc, out, _ = _run(["decisions", str(lead)], capsys)
 
     assert rc == EXIT_OK
-    assert out.splitlines()[-4:] == [
+    lines = out.splitlines()
+    start = lines.index("skipped lines: 0")
+    assert lines[start : start + 4] == [
         "skipped lines: 0",
         "network denials seen: 2",
         f"  {API}:443 (user denied): 2",
         NETWORK_LINE,
     ]
+    assert lines[start + 4 :] == denial_tail(total=2, network=2)
+
+
+def _denial_session(tmp_path: Path) -> Path:
+    lead = _lead(
+        tmp_path,
+        [
+            _use("h1", "Bash", {"command": "a"}), _result("h1", "hook", "hook", "reject"),
+            _use("h2", "Bash", {"command": "b"}), _result("h2", "hook", "hook", "accept"),
+            _use("c1", "Bash", {"command": "c"}), _result("c1", "config", "rule", "reject"),
+            _use("c2", "Bash", {"command": "d"}), _result("c2", "config", "rule", "accept"),
+            _use("u1", "Bash", {"command": "e"}), _result("u1", "user_reject", None, "reject"),
+            _use("u2", "Bash", {"command": "f"}), _result("u2", "user_temporary", "other", "accept"),
+        ],
+    )
+    _sub(
+        tmp_path,
+        [_use("n1", "Bash", {}, AGENT), _tool_result_record("n1", _block(_deny(API), _deny(SIDE)), AGENT)],
+    )
+    return lead
+
+
+def test_denials_count_by_source_and_leave_class_counts_alone(tmp_path, capsys):
+    lead = _denial_session(tmp_path)
+
+    _, raw, _ = _run(["decisions", str(lead), "--json"], capsys)
+    _, text, _ = _run(["decisions", str(lead)], capsys)
+
+    data = json.loads(raw)
+    assert data["denials"]["by_source"] == {"hook": 1, "config": 1, "user": 1, "network": 2, "unclassified": 0}
+    assert data["denials"]["total"] == 5 and data["denials"]["network_unit"] == "per connection, not per prompt"
+    assert data["counts_by_class"] == {"person-asked": 2, "unclassified": 0, "rule-or-config": 4}
+    assert text.splitlines()[-8:] == denial_tail(total=5, hook=1, config=1, user=1, network=2)
+
+
+#: (decision, source, reasonType, tool) of a denial outside the known sources
+UNKNOWN_SOURCE_DENIALS = [
+    ("reject", "never_recorded", "other", "Write"),
+    ("deny", "weird", None, "Bash"),
+]
+
+
+@pytest.mark.parametrize("decision,source,reason,tool", UNKNOWN_SOURCE_DENIALS)
+def test_a_denial_from_an_unknown_source_is_unclassified_with_its_raw_values(
+    tmp_path, capsys, decision, source, reason, tool
+):
+    lead = _lead(tmp_path, [_use("t1", tool, {}), _result("t1", source, reason, decision)])
+
+    _, raw, _ = _run(["decisions", str(lead), "--json"], capsys)
+    _, text, _ = _run(["decisions", str(lead)], capsys)
+
+    denials = json.loads(raw)["denials"]
+    assert denials["by_source"]["unclassified"] == 1 and denials["total"] == 1
+    (only,) = denials["unclassified_listed"]
+    assert (only["decision"], only["source"], only["reasonType"], only["agent"], only["tool"]) == (
+        decision, source, reason, "main", tool,
+    )
+    assert f"  unclassified denial: decision {decision}, source {source}, reasonType {reason}, agent main, tool {tool}" in text
+
+
+def test_calls_without_a_result_are_reported_with_the_blind_spot_statement(tmp_path, capsys):
+    lead = _lead(
+        tmp_path,
+        [
+            _use("t1", "Read", {}), _result("t1", "config", "rule"),
+            _use("own", "Bash", {"command": "loadout-transcript decisions x"}),
+        ],
+    )
+    _sub(tmp_path, [_use("s1", "Write", {}, AGENT)])
+
+    _, raw, _ = _run(["decisions", str(lead), "--json"], capsys)
+    _, text, _ = _run(["decisions", str(lead)], capsys)
+
+    data = json.loads(raw)
+    assert data["calls_without_result"] == {
+        "total": 2,
+        "listed": [
+            {"agent": "main", "tool": "Bash", "tool_use_id": "own"},
+            {"agent": AGENT, "tool": "Write", "tool_use_id": "s1"},
+        ],
+        "statement": UNRESULTED_LINE,
+    }
+    assert data["counts_by_class"] == {"person-asked": 0, "unclassified": 0, "rule-or-config": 1}
+    assert "calls without a result: 2" in text and UNRESULTED_LINE in text
+    assert f"  agent {AGENT}, tool Write, tool_use_id s1" in text
+
+
+def test_no_denials_and_no_open_calls_print_zeros_and_exit_ok(tmp_path, capsys):
+    lead = _lead(tmp_path, [_use("t1", "Read", {}), _result("t1", "config", "rule")])
+
+    rc, raw, _ = _run(["decisions", str(lead), "--json"], capsys)
+
+    data = json.loads(raw)
+    assert rc == EXIT_OK
+    assert data["denials"]["total"] == 0 and set(data["denials"]["by_source"].values()) == {0}
+    assert data["calls_without_result"]["total"] == 0
 
 
 def test_usage_error_exits_one(capsys):

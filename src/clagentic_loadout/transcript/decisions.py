@@ -182,11 +182,48 @@ class NetworkDenial:
         }
 
 
+#: Said in the text and JSON output and in the docs: the call that is running while this
+#: verb reads its own session has a tool_use and no tool_result, and a prompt shown for
+#: such a call has left no permissionDecision, so it is not in any count.
+UNRESULTED_STATEMENT = (
+    "a prompt for a call without a result, including this verb's own call, "
+    "cannot be counted from the transcript"
+)
+NETWORK_DENIALS_LABEL = "per connection, not per prompt"
+
+DENIAL_DECISIONS = ("reject", "deny", "user_reject")
+USER_SOURCES = ("user_temporary", "user_permanent", "user_reject")
+#: Source of a denial -> its bucket in the denials count; any other source is unclassified.
+DENIAL_SOURCE_BUCKETS = {"hook": "hook", "config": "config", **{s: "user" for s in USER_SOURCES}}
+DENIAL_BUCKETS = ("hook", "config", "user", "network", UNCLASSIFIED)
+
+
+@dataclass(frozen=True)
+class UnresolvedCall:
+    """A ``tool_use`` block with no ``tool_result`` block anywhere in the same file."""
+
+    agent: str
+    tool: str | None
+    tool_use_id: str
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {"agent": self.agent, "tool": self.tool, "tool_use_id": self.tool_use_id}
+
+
+def denial_bucket(item: "Decision") -> str | None:
+    """The denials bucket of *item*, or None when it is not a denial. A null decision
+    is not a denial."""
+    if item.decision not in DENIAL_DECISIONS and item.source != "user_reject":
+        return None
+    return DENIAL_SOURCE_BUCKETS.get(item.source or "", UNCLASSIFIED)
+
+
 @dataclass
 class Report:
     transcript: str
     decisions: list[Decision] = field(default_factory=list)
     network_denials: list[NetworkDenial] = field(default_factory=list)
+    unresolved_calls: list[UnresolvedCall] = field(default_factory=list)
     subagent_transcripts: int = 0
     skipped_lines: int = 0
     ambiguous_records: int = 0
@@ -227,8 +264,40 @@ class Report:
             for (host, port, reason), count in sorted(counts.items())
         ]
 
+    @property
+    def denials_by_source(self) -> dict[str, int]:
+        counts = {bucket: 0 for bucket in DENIAL_BUCKETS}
+        for item in self.decisions:
+            bucket = denial_bucket(item)
+            if bucket is not None:
+                counts[bucket] += 1
+        counts["network"] = len(self.network_denials)
+        return counts
+
+    @property
+    def unclassified_denials(self) -> list[Decision]:
+        return [d for d in self.decisions if denial_bucket(d) == UNCLASSIFIED]
+
+    def denials_json(self) -> dict[str, Any]:
+        by_source = self.denials_by_source
+        return {
+            "total": sum(by_source.values()),
+            "by_source": by_source,
+            "network_unit": NETWORK_DENIALS_LABEL,
+            "unclassified_listed": [d.to_json_dict() for d in self.unclassified_denials],
+        }
+
+    def calls_without_result_json(self) -> dict[str, Any]:
+        return {
+            "total": len(self.unresolved_calls),
+            "listed": [c.to_json_dict() for c in self.unresolved_calls],
+            "statement": UNRESULTED_STATEMENT,
+        }
+
     def to_json_dict(self) -> dict[str, Any]:
         return {
+            "denials": self.denials_json(),
+            "calls_without_result": self.calls_without_result_json(),
             "transcript": self.transcript,
             "decisions": len(self.decisions),
             "counts_by_class": self.counts_by_class,
@@ -401,6 +470,29 @@ def _network_denials_of(records: list[dict[str, Any]], agent_for: Any) -> list[N
     return found
 
 
+def _unresolved_calls_of(records: list[dict[str, Any]], agent_for: Any) -> list[UnresolvedCall]:
+    """Calls in *records* with a ``tool_use`` block and no ``tool_result`` block with
+    its id anywhere in the same file."""
+    answered: set[str] = set()
+    for record in records:
+        if record.get("type") != "user":
+            continue
+        for block in _blocks(record):
+            if block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str):
+                answered.add(block["tool_use_id"])
+    found: list[UnresolvedCall] = []
+    for record in records:
+        if record.get("type") != "assistant":
+            continue
+        for block in _blocks(record):
+            use_id = block.get("id")
+            if block.get("type") == "tool_use" and isinstance(use_id, str) and use_id not in answered:
+                found.append(
+                    UnresolvedCall(agent=agent_for(record), tool=_str_or_none(block.get("name")), tool_use_id=use_id)
+                )
+    return found
+
+
 def read_decisions(transcript: Path) -> Report:
     """Read *transcript* and its subagent transcripts. Every path that could not be
     read is listed in ``Report.unreadable``; the decisions are then incomplete and a
@@ -428,4 +520,5 @@ def read_decisions(transcript: Path) -> Report:
         report.decisions.extend(decisions)
         report.ambiguous_records += ambiguous
         report.network_denials.extend(_network_denials_of(records, agent_for))
+        report.unresolved_calls.extend(_unresolved_calls_of(records, agent_for))
     return report
