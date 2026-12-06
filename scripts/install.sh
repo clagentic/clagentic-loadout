@@ -57,11 +57,11 @@
 # previous) and records nothing about any build -- naming the build that passed
 # on the channel is the caller's. Pruning keeps the live release, the previous
 # live release (recorded in DATA_DIR/previous-live) and every channel's current
-# release. Skill install, config seeding and the permission rule are shared
-# state that follows what is live: they run after a live install and after a
-# promotion whose source checkout is clean and at the promoted release's commit
-# (otherwise they would copy files that do not match the release); a channel
-# install and a promotion from another commit skip them, and say so.
+# release. Skill install, config seeding and the permission rule copy from the
+# source checkout, so a live install runs them and a channel install or a
+# promotion (binaries only) does not. To refresh them after a promotion, run a
+# live install (no --channel, no --promote) from a checkout at the promoted
+# commit: it reuses that release, so nothing is rebuilt, and runs them.
 #
 # One-time migration: an install that predates this layout has a real
 # DIRECTORY at DATA_DIR/venv, and a symlink cannot be renamed over a non-empty
@@ -324,8 +324,6 @@ PROMOTE_CHANNEL=""
 # reported instead of reading as "not given".
 CHANNEL_FLAG_GIVEN=0
 PROMOTE_FLAG_GIVEN=0
-# 1 when a promotion's source checkout is not at the promoted release's commit.
-PROMOTE_SIDE_STEPS_SKIPPED=0
 
 _usage() {
     cat <<'EOF'
@@ -398,12 +396,14 @@ Options:
                         --bin-dir links stay as they are; the channel's
                         console scripts are linked into
                         <data dir>/channels/NAME/bin. Skill install, config
-                        seeding and the permission rule are skipped (they
-                        run for live installs and promotions).
-                        Other tiers ignore it and say so.
+                        seeding and the permission rule are skipped (a live
+                        install runs them). Other tiers ignore it and say so.
   --promote NAME        Venv tier: repoint the live venv at channel NAME's
-                        current release. Builds nothing; the replaced live
-                        release is kept as previous.
+                        current release. Switches binaries only: builds
+                        nothing and runs no skill install, config seeding or
+                        permission rule. To refresh those, run a live install
+                        from a checkout at the promoted commit; it reuses the
+                        release. The replaced live release is kept as previous.
   --dry-run              Print the resolved installer + command, install
                         nothing.
   --print-plan           Venv tier only: print the resolved data_dir, bin_dir,
@@ -576,6 +576,7 @@ GROUPS_FILE="$(_trim "$GROUPS_FILE")"
 CONSUMERS_FILE="$(_trim "$CONSUMERS_FILE")"
 CHANNEL="$(_trim "$CHANNEL")"
 PROMOTE_CHANNEL="$(_trim "$PROMOTE_CHANNEL")"
+_CHANNEL_FROM_FLAG="$(_trim "$_CHANNEL_FROM_FLAG")"
 if [ "$CHANNEL_FLAG_GIVEN" -eq 1 ] && [ -z "$CHANNEL" ]; then
     echo "$PROG: --channel was given an empty value; name a channel, or omit the flag for the default." >&2
     exit "$EXIT_USAGE"
@@ -1285,21 +1286,6 @@ if [ "$INSTALLER" = "venv" ] && [ -n "$PROMOTE_CHANNEL" ]; then
     # Promotion: repoint live at the channel's current release. Nothing is built
     # or verified here; the release was verified when it was installed.
     _current_id="$(_link_release "$VENV_DIR")"
-    # The side steps (skills, config seeding, permission rule) copy from SOURCE_PATH,
-    # so they only match the promoted release when the source checkout is clean and
-    # at the commit that release was built from.
-    _prom_commit="$(sed -n 's/^commit=//p' "$RELEASE_DIR/clagentic-loadout-source-commit" 2>/dev/null | head -n 1)"
-    _src_state="$(_source_git_state)"
-    _src_commit=""
-    if [ -n "$_src_state" ] && [ "${_src_state##* }" = "0" ]; then
-        _src_commit="${_src_state%% *}"
-    fi
-    PROMOTE_SIDE_STEPS_SKIPPED=0
-    if [ -z "$_src_commit" ] || [ -z "$_prom_commit" ] || [ "$_prom_commit" = "unknown" ] \
-        || [ "$_src_commit" != "$_prom_commit" ]; then
-        PROMOTE_SIDE_STEPS_SKIPPED=1
-        echo "$PROG: promotion side steps skipped: source commit ${_src_commit:-unknown} differs from promoted commit ${_prom_commit:-unknown}; run 'clagentic-loadout update --source <checkout at the promoted commit>' to install the matching skills." >&2
-    fi
     if [ "$_current_id" = "$RELEASE_ID" ]; then
         echo "$PROG: $VENV_DIR already points at release $RELEASE_ID; nothing to switch." >&2
     else
@@ -1311,6 +1297,12 @@ if [ "$INSTALLER" = "venv" ] && [ -n "$PROMOTE_CHANNEL" ]; then
         _prune_releases "$RELEASE_ID" "$PREVIOUS_RELEASE"
     fi
 elif [ "$INSTALLER" = "venv" ]; then
+    # Only the live DATA_DIR/venv has a legacy real-directory layout to migrate. A
+    # channel link that is something else is not ours to move or delete.
+    if [ "$CHANNEL" != "live" ] && [ -e "$VENV_DIR" ] && [ ! -L "$VENV_DIR" ]; then
+        echo "$PROG: $VENV_DIR exists and is not a symlink; refusing to install channel $CHANNEL over it (nothing was moved or removed, live is untouched)." >&2
+        exit "$EXIT_INSTALL_FAILED"
+    fi
     mkdir -p "$DATA_DIR/venvs"
     _built_here=0
     _current_id=""
@@ -1536,16 +1528,16 @@ _install_skills() {
     done
 }
 
-# Skills, config seeding and the permission rule are shared state every lane
-# reads, so they follow what is live: they run after a live install and after a
-# promotion (which makes a release live) from a source at the promoted commit,
-# never for a channel install.
+# Skills, config seeding and the permission rule copy from SOURCE_PATH, so they
+# belong to an install built from that source: a live install runs them, a
+# channel install and a promotion (which switches binaries only) do not.
 _LIVE_INSTALL=1
 if [ "$CHANNEL" != "live" ]; then
     _LIVE_INSTALL=0
-    echo "$PROG: channel install -- skipping skill install, config seeding and the permission rule (they run when a release goes live)." >&2
-elif [ "$PROMOTE_SIDE_STEPS_SKIPPED" -eq 1 ]; then
+    echo "$PROG: channel install -- skipping skill install, config seeding and the permission rule (a live install runs them)." >&2
+elif [ -n "$PROMOTE_CHANNEL" ]; then
     _LIVE_INSTALL=0
+    echo "$PROG: promotion switches binaries only -- skipping skill install, config seeding and the permission rule; run this installer without --promote from a checkout at the promoted commit to refresh them." >&2
 else
     _install_skills
 fi
@@ -1875,7 +1867,7 @@ _seed_rules_key() {
 if [ "$NO_SEED_CONFIG" -eq 1 ]; then
     echo "$PROG: --no-seed-config -- skipping git-host config seeding." >&2
 elif [ "$_LIVE_INSTALL" -eq 0 ]; then
-    echo "$PROG: channel install or mismatched promotion source -- skipping config seeding." >&2
+    echo "$PROG: channel install or promotion -- skipping config seeding." >&2
 else
     _seed_git_host_config
     _seed_rules_key groups_file "$GROUPS_FILE" groups-file

@@ -4358,14 +4358,8 @@ clagentic-loadout update --promote <channel> --build <text> [--source <checkout>
   not touched, so no live process changes. **A process follows a channel only by
   having that channel's bin dir on its `PATH`.** `--channel live` installs
   straight to live and is the force option when a channel is configured. Skill
-  install, config seeding and the permission rule follow what is live: a channel
-  install skips them, a live install runs them, and a promotion runs them only
-  when the source checkout is clean and at the promoted release's recorded
-  commit. From any other source (or when either commit is unknown) the switch
-  still happens, the side steps are skipped, and the result carries
-  `side_steps_skipped: true` with `side_steps_source_commit`,
-  `side_steps_promoted_commit` and a note to run `update --source` with a checkout
-  at the promoted commit.
+  install, config seeding and the permission rule copy from the source checkout:
+  a live install runs them, a channel install and a promotion do not.
   Channel names are letters, digits, `_` and `-`, starting with a letter or
   digit. Other installer tiers (pipx, uv, pip) have no per-release venvs; they
   say a channel is unsupported and install as before.
@@ -4373,8 +4367,13 @@ clagentic-loadout update --promote <channel> --build <text> [--source <checkout>
   `<data dir>/venv` at the channel's current release with the same atomic
   switch (the replaced live release is kept as previous) and builds nothing.
   `--build` is the name of the build that was run on that release; loadout
-  records it and does not run, check or verify it. A promotion is never
-  refused. When the promoted release's recorded commit is an ancestor of the
+  records it and does not run, check or verify it. A promotion switches
+  binaries only: it runs no skill install, config seeding or permission rule. To
+  refresh those, run a live install from a checkout at the promoted commit
+  (`scripts/install.sh --installer venv --source <checkout>`): it reuses the
+  promoted release, so nothing is rebuilt, and runs them. (`update` itself ends
+  early when the live release already equals the source's, so it does not run
+  them in that case.) A promotion is never refused. When the promoted release's recorded commit is an ancestor of the
   replaced live commit, the result says so
   (`promoted_commit_older_than_live: true`) and the switch happens anyway.
 - **Pruning.** An install or promotion keeps the live release, the previous live
