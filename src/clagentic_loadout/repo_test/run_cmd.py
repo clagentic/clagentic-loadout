@@ -371,9 +371,10 @@ def finish_run(
 ) -> RunOutcome:
     """Run the command of a prepared run and record its result. *on_start* is called
     with the run id and its provenance just before the command starts; *on_command*
-    with the pid of each command (prepare step or tests) as it starts. The prepare
-    step and the command run inside the sandbox of ``child_sandbox``; the report is
-    read from its output directory by this code, after the command has ended. Raises
+    with the pid of each command (prepare step or tests) as it starts. The command
+    runs inside the sandbox of ``child_sandbox``; the prepare step runs as the caller,
+    outside it. The report is read from the command's output directory by this code,
+    after the command has ended. Raises
     RunRefused when the sandbox, the output directory or the result cannot be
     recorded; the caller still reports the run as finished in that case."""
     run_id, run_dir, root = prepared.run_id, prepared.run_dir, prepared.root
@@ -409,19 +410,6 @@ def finish_run(
             child_env=child_env,
             cache_env=prepared.cache_env,
         )
-        bounded_prepare = (
-            sandboxed_argv(
-                list(prepared.prepare),
-                cwd=root,
-                out=out,
-                network=prepared.network,
-                config_root=config_root,
-                child_env=child_env,
-                cache_env=prepared.cache_env,
-            )
-            if prepared.prepare
-            else None
-        )
     except SandboxUnavailable as exc:
         out.remove()
         raise _unrunnable(prepared, started, str(exc)) from exc
@@ -436,14 +424,15 @@ def finish_run(
     outcome = CommandOutcome(None, None)
     try:
         problem = None
-        if bounded_prepare is not None:
+        if prepared.prepare:
+            # Outside the sandbox on purpose: a prepare step installs into the checkout
+            # and the caller's home and may need the network, which the sandbox removes.
             prepare_outcome = run_command(
-                bounded_prepare,
+                list(prepared.prepare),
                 root,
                 run_dir / store.PREPARE_LOG_FILE,
                 timeout_seconds,
                 on_spawn=on_command,
-                env=launcher_env(bounded_prepare),
             )
             prepare_record = {"command": list(prepared.prepare), "exit_code": prepare_outcome.exit_code}
             problem = _prepare_problem(prepared.prepare, prepare_outcome)

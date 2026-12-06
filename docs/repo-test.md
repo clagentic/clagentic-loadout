@@ -77,16 +77,21 @@ test:
   ended, and `failure_log_tail` is the redacted end of `prepare.log`. A run whose profile
   declares it records `prepare` (`command`, `exit_code`) in the result, and `test report
   --summary` shows it. Without the key a run is recorded exactly as before. Loadout ships no
-  default prepare command.
-- `network` is optional (`true` or `false`, default `false`) and declares that the prepare step
-  and the commands need the network. They run in a sandbox with the filesystem read-only and no
-  network (see [`test run`](#test-run)); `true` turns the network on for the block, and the run
-  record's `sandbox.network` reads `declared by the repository`.
+  default prepare command. The prepare step is not sandboxed: it runs as the caller, with the
+  caller's environment, network and write access (see
+  [The command runs in a sandbox](#the-command-runs-in-a-sandbox)). What it writes persists in the
+  checkout, and a later run in the same checkout reads it. Loadout makes no cross-run guarantee for
+  prepare: a prepare that does not rebuild its output from scratch shares state across runs.
+- `network` is optional (`true` or `false`, default `false`) and declares that the commands need
+  the network. They run in a sandbox with the filesystem read-only and no network (see
+  [`test run`](#test-run)); `true` turns the network on for the block, and the run record's
+  `sandbox.network` reads `declared by the repository`. The prepare step is outside the sandbox
+  and always has the caller's network.
 - `cache_env` is optional (a list of environment variable names, default none) for a toolchain
   that keeps a cache outside `TMPDIR`, such as Go's `GOCACHE`. The launcher sets each named
   variable to a fresh directory under the run's writable directory, overriding any value the
-  caller has, so the prepare step and the command write their cache inside the one writable place
-  and nowhere else. The cache is cold on every run and is removed with the run. There is no
+  caller has, so the command writes its cache inside the one writable place and nowhere else (the
+  prepare step is not sandboxed and keeps the caller's values). The cache is cold on every run and is removed with the run. There is no
   persistent cache on purpose: a run of a change under test could write into a cache that outlives
   it and make a later gate run of another head read what the earlier run planted (a Go action
   cache that serves a poisoned compile is the example). A name is upper-case letters, digits and
@@ -98,7 +103,8 @@ test:
 - `env_passthrough` is optional (a list of environment variable names, default none) and applies
   only when `network` is `true`. With the network on, test code that a change under test can
   alter could send any variable it inherits (a token, for example) out of the host, so the
-  prepare step and the command then run under an allow list instead of your whole environment:
+  command then runs under an allow list instead of your whole environment (the prepare step keeps
+  the caller's whole environment):
   `PATH`, `HOME`, `TMPDIR` (always the run's writable directory) and the locale variables `LANG`,
   `LANGUAGE`, `LC_ALL`, `LC_CTYPE`, `LC_COLLATE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`,
   `LC_TIME`, `LC_ADDRESS`, `LC_IDENTIFICATION`, `LC_MEASUREMENT`, `LC_NAME`, `LC_PAPER` and
@@ -222,8 +228,10 @@ The command's own exit code is recorded in the run and is never this verb's exit
 
 ### The command runs in a sandbox
 
-The prepare step and the command run inside a sandbox that loadout builds with the host's
-sandbox executable: the filesystem read-only, one writable place, a private process namespace, no
+The sandbox covers the test command only. The prepare step runs as the caller, with the caller's
+network, environment and write access; what it writes persists in the checkout and a later run
+there reads it, and loadout makes no cross-run guarantee for it. The command runs inside a sandbox
+that loadout builds with the host's sandbox executable: the filesystem read-only, one writable place, a private process namespace, no
 network unless `test.network` is `true`, and the credential paths of the session profile hidden.
 The writable place is a fresh per-run directory loadout creates under the host `TMPDIR` (else
 `/tmp`), with a random, unlisted name and mode `1733` (others may create files in it but not list
