@@ -3528,14 +3528,27 @@ What a step can rely on in the tool tree:
   form, the text `{merged_sha}` is replaced by that commit and `{merge_tree}` by the
   same absolute path as `CLAGENTIC_LOADOUT_MERGE_TREE`, for example
   `make install PREFIX=/usr/local COMMIT={merged_sha}`. Both verbs do this, in the
-  tool tree and in place. Only these two names are substituted; all other text,
+  tool tree and in place. Only these names and `{install_channel}` (below) are substituted; all other text,
   including awk-style braces such as `'{print $1}'`, reaches the step byte-for-byte,
   and a substituted value is never expanded again. A `{name}` token that is not one
-  of the two names is reported on stderr
+  of the documented names is reported on stderr
   (`post_merge_steps[N]: unknown placeholder '{name}' in argv token '...'; left unchanged`)
   and the step runs with the text as written; nothing is refused. Liveness probes and
   `pre_checks` get no substitution (no merged commit exists when `pre_checks` run).
   Steps stay argv with no shell, so environment variables are not expanded in argv.
+- **`CLAGENTIC_LOADOUT_INSTALL_CHANNEL` and `{install_channel}`.** Every step also
+  gets the install channel (see `clagentic-loadout update`) as that environment
+  variable, and `{install_channel}` in its `cmd` and `verify` argv is replaced by
+  it. The channel is `--install-channel` on `loadout-merge` or `loadout-post-merge`,
+  else the `update.channel` key of the user config file, else `live`. A step that
+  never references it runs exactly as before; a step that runs
+  `clagentic-loadout update` inherits it from the environment. `--install-channel
+  live` is the force option: the steps install straight to live even when a channel
+  is configured. The channel used is printed on stderr and recorded in the JSON
+  result as `install_channel` and `install_channel_source` (`flag`, `config` or
+  `default`), with `install_channel_forced: true` when `live` was given by flag.
+  Loadout runs and checks no build on a channel: moving a channel's release to live
+  is the separate `clagentic-loadout update --promote`.
 - **A step may not name `--repo-path` as an absolute path.** In the tool-tree case,
   before any step runs, the verb refuses with `merge-tree-step-names-repo-path` when a
   step's `cmd` (string or list form, including text inside `bash -c '...'`), `verify`
@@ -4323,16 +4336,43 @@ the re-install path after a failed or skipped post-merge step, and it does not
 change what `scripts/install.sh` or a deployment's `post_merge_steps` do.
 
 ```
-clagentic-loadout update [--source <checkout>] [--dry-run]
+clagentic-loadout update [--source <checkout>] [--dry-run] [--channel <name>]
                          [--data-dir <dir>] [--bin-dir <dir>] [--config-root <dir>]
+clagentic-loadout update --promote <channel> --build <text> [--source <checkout>]
+                         [--dry-run] [--data-dir <dir>] [--bin-dir <dir>]
 ```
 
 - **Source.** `--source`, else the `update.source` key of
   `~/.config/clagentic/loadout/config.yaml`. With neither, it refuses before
-  any write and names both places. There is no release channel and no network
-  lookup: the release is the one built from that source. The source must be a
-  checkout carrying `scripts/install.sh`; a bare sdist or wheel path is
-  refused.
+  any write and names both places. There is no network lookup: the release is
+  the one built from that source. The source must be a checkout carrying
+  `scripts/install.sh`; a bare sdist or wheel path is refused.
+- **Channels.** A channel is a name for where an install lands. `live` (the
+  default) is today's behaviour: the release every process launched from the
+  default bin dir runs. The channel is `--channel`, else
+  `CLAGENTIC_LOADOUT_INSTALL_CHANNEL`, else the `update.channel` key of the user
+  config file, else `live`. Any other name builds and verifies the release as
+  usual, then points `<data dir>/venv-<name>` at it and links its console
+  scripts into `<data dir>/channels/<name>/bin` (the links target
+  `<data dir>/venv-<name>/bin`). `<data dir>/venv` and the default bin dir are
+  not touched, so no live process changes. **A process follows a channel only by
+  having that channel's bin dir on its `PATH`.** `--channel live` installs
+  straight to live and is the force option when a channel is configured. Skill
+  install, config seeding and the permission rule run for live installs only.
+  Channel names are letters, digits, `_` and `-`, starting with a letter or
+  digit. Other installer tiers (pipx, uv, pip) have no per-release venvs; they
+  say a channel is unsupported and install as before.
+- **Promotion.** `update --promote <channel> --build <text>` repoints
+  `<data dir>/venv` at the channel's current release with the same atomic
+  switch (the replaced live release is kept as previous) and builds nothing.
+  `--build` is the name of the build that was run on that release; loadout
+  records it and does not run, check or verify it. A promotion is never
+  refused. When the promoted release's recorded commit is an ancestor of the
+  replaced live commit, the result says so
+  (`promoted_commit_older_than_live: true`) and the switch happens anyway.
+- **Pruning.** An install or promotion keeps the live release, the previous live
+  release (recorded in `<data dir>/previous-live`) and every channel's current
+  release, and removes the rest.
 - **Dirs.** Resolved by the installer exactly as it resolves them:
   `--data-dir`/`--bin-dir`, `CLAGENTIC_LOADOUT_HOME`/`CLAGENTIC_LOADOUT_BIN_DIR`,
   then HOME-derived defaults, with the same empty-HOME fail-fast.
@@ -4347,7 +4387,13 @@ clagentic-loadout update [--source <checkout>] [--dry-run]
   id, it reports nothing to switch, exits 0 and does not rebuild.
 - **Result** (JSON on stdout): `previous_release`, `live_release`, `verified`
   (`null` when nothing was built), `switched`, plus `target_release`,
-  `source`, `data_dir`, `bin_dir`, `dry_run`.
+  `source`, `data_dir`, `bin_dir`, `dry_run`, `channel` and `channel_source`
+  (`flag`, `env`, `config` or `default`). A channel install adds
+  `channel_release` (its new release) and `channel_previous_release`, and leaves
+  `live_release` and `switched: false` describing the untouched live release. A
+  promotion reports `channel` as the promoted channel and adds `promotion`,
+  `build`, `promoted_commit`, `replaced_live_commit` and
+  `promoted_commit_older_than_live` (`null` when either commit is not recorded).
 
 | Exit | Meaning |
 |------|---------|

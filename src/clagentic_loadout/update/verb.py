@@ -24,18 +24,34 @@ Reserved exit codes (the installer's own codes are never passed through):
                              failed; the live release is untouched.
     4   EXIT_INSTALLER_ERROR the installer refused or died for another reason
                              (unresolvable HOME, no interpreter, killed).
+
+Channels (venv tier): the release goes to the channel named by --channel, else
+CLAGENTIC_LOADOUT_INSTALL_CHANNEL, else the update.channel user-config key, else
+`live` (see update.channel). Any channel other than `live` is installed beside
+the live release and leaves it, and the default bin dir, untouched.
+`--promote NAME --build TEXT` repoints the live release at channel NAME's current
+release and records TEXT as the build that was named for it; nothing is built,
+run or checked here, and a promotion is never refused.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 from clagentic_loadout._version import get_version
+from clagentic_loadout.update.channel import (
+    ChannelError,
+    ENV_INSTALL_CHANNEL,
+    LIVE_CHANNEL,
+    ResolvedChannel,
+    resolve_channel,
+)
 from clagentic_loadout.transport.provider_config import (
     DEFAULT_USER_CONFIG_ROOT,
     USER_CONFIG_FILENAME,
@@ -57,6 +73,8 @@ _INSTALLER_EXIT_INSTALL_FAILED = 3
 _INSTALLER_RELATIVE = Path("scripts") / "install.sh"
 _PLAN_KEYS = ("data_dir", "bin_dir", "release_id", "current_release")
 _PREVIOUS_RE = re.compile(r"\(previous: ([^)]*)\)")
+#: File at the root of each venv-tier release holding `commit=<sha>`.
+_SOURCE_COMMIT_FILE = "clagentic-loadout-source-commit"
 
 
 class UpdateError(Exception):
@@ -79,8 +97,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "The source is --source, else the update.source key of the user "
             "config file. Data and bin dirs resolve as scripts/install.sh "
             "resolves them (--data-dir/--bin-dir, CLAGENTIC_LOADOUT_HOME/"
-            "CLAGENTIC_LOADOUT_BIN_DIR, then HOME-derived defaults). Prints a "
-            "JSON result on stdout. Exits "
+            "CLAGENTIC_LOADOUT_BIN_DIR, then HOME-derived defaults). The "
+            "release goes to --channel, else CLAGENTIC_LOADOUT_INSTALL_CHANNEL, "
+            f"else the {CONFIG_SECTION}.channel key of the user config file, "
+            f"else {LIVE_CHANNEL}; a channel other than {LIVE_CHANNEL} leaves the "
+            f"live release alone, and --channel {LIVE_CHANNEL} installs straight "
+            "to it. --promote NAME --build TEXT switches the live release to "
+            "channel NAME's current release and records the build; it builds "
+            "nothing. Prints a JSON result on stdout. Exits "
             f"{EXIT_NO_SOURCE} when no usable source resolves, "
             f"{EXIT_INSTALL_FAILED} when the build or verification fails, "
             f"{EXIT_INSTALLER_ERROR} when the installer errors for another reason."
@@ -111,6 +135,28 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         dest="bin_dir",
         help="Dir receiving the console-script symlinks "
         "(default: CLAGENTIC_LOADOUT_BIN_DIR, else the HOME-derived default).",
+    )
+    parser.add_argument(
+        "--channel",
+        default=None,
+        help="Install channel for this release (default: "
+        f"{ENV_INSTALL_CHANNEL}, else the {CONFIG_SECTION}.channel key of the "
+        f"user config file, else {LIVE_CHANNEL}). {LIVE_CHANNEL} installs "
+        "straight to the live release; any other name installs beside it.",
+    )
+    parser.add_argument(
+        "--promote",
+        default=None,
+        metavar="CHANNEL",
+        help="Switch the live release to this channel's current release. "
+        "Builds nothing and is never refused; needs --build.",
+    )
+    parser.add_argument(
+        "--build",
+        default=None,
+        metavar="TEXT",
+        help="With --promote: the build that was run on the channel's release "
+        "before promoting. Recorded in the result and not run or checked.",
     )
     parser.add_argument(
         "--config-root",
@@ -166,9 +212,18 @@ def _installer_for(source: Path) -> Path:
     return script
 
 
-def _installer_argv(script: Path, source: Path, args: argparse.Namespace) -> list[str]:
+def _installer_argv(
+    script: Path, source: Path, args: argparse.Namespace, channel: ResolvedChannel | None
+) -> list[str]:
+    """The installer command. The channel is always passed explicitly, so an
+    ambient CLAGENTIC_LOADOUT_INSTALL_CHANNEL can never disagree with the one
+    this verb resolved; a promotion passes the channel to promote instead."""
     argv = ["/bin/sh", str(script), "--installer", "venv", "--source", str(source),
             "--no-seed-config"]
+    if args.promote:
+        argv += ["--promote", args.promote]
+    elif channel is not None:
+        argv += ["--channel", channel.name]
     if args.data_dir:
         argv += ["--data-dir", args.data_dir]
     if args.bin_dir:
@@ -226,6 +281,7 @@ def _result(
     source: Path,
     dry_run: bool = False,
     reason: str | None = None,
+    extra: dict | None = None,
 ) -> dict:
     out = {
         "previous_release": previous,
@@ -240,31 +296,98 @@ def _result(
     }
     if reason:
         out["reason"] = reason
+    out.update(extra or {})
     return out
 
 
+def _release_commit(data_dir: str, release: str | None) -> str | None:
+    """The full source commit recorded in release *release*, or None when the
+    release has no usable record (editable, no git metadata, missing)."""
+    if not release:
+        return None
+    record = Path(data_dir) / "venvs" / release / _SOURCE_COMMIT_FILE
+    try:
+        lines = record.read_text().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key == "commit" and value and value != "unknown":
+            return value
+    return None
+
+
+def _is_older_commit(source: Path, promoted: str | None, replaced: str | None) -> bool | None:
+    """True when *promoted* is a strict ancestor of *replaced* in *source*'s
+    history; False when it is not; None when that cannot be told (a commit is
+    unrecorded or unknown to the checkout). Only informs the result."""
+    if not promoted or not replaced:
+        return None
+    if promoted == replaced:
+        return False
+    proc = _run(["git", "-C", str(source), "merge-base", "--is-ancestor", promoted, replaced])
+    if proc.returncode in (0, 1):
+        return proc.returncode == 0
+    return None
+
+
+def _check_promote_usage(args: argparse.Namespace) -> None:
+    if args.promote:
+        if not (args.build and args.build.strip()):
+            raise UpdateError(
+                "--promote needs --build TEXT naming the build that was run on "
+                f"channel {args.promote!r}'s release",
+                EXIT_USAGE,
+            )
+        if args.channel:
+            raise UpdateError(
+                "--promote and --channel cannot be combined: a promotion switches "
+                "the live release and installs nothing to a channel",
+                EXIT_USAGE,
+            )
+    elif args.build:
+        raise UpdateError("--build is only meaningful with --promote", EXIT_USAGE)
+
+
 def run_update(args: argparse.Namespace) -> tuple[int, dict | None]:
+    _check_promote_usage(args)
+    try:
+        channel = None if args.promote else resolve_channel(
+            args.channel, config_root=args.config_root, env=os.environ
+        )
+    except ChannelError as exc:
+        raise UpdateError(str(exc), EXIT_USAGE) from exc
     source = resolve_source(args.source, args.config_root)
     script = _installer_for(source)
-    argv = _installer_argv(script, source, args)
+    argv = _installer_argv(script, source, args, channel)
     plan = read_plan(argv)
     current = plan["current_release"] or None
     target = plan["release_id"]
+    if channel is None:
+        return _run_promote(args, argv, plan, source, current, target)
+    in_channel = channel.name != LIVE_CHANNEL
+    channel_fields: dict = {"channel": channel.name, "channel_source": channel.source}
+    if in_channel:
+        channel_fields.update(channel_release=current, channel_previous_release=current)
+    live_now = _live_release(plan["data_dir"]) if in_channel else current
 
     if args.dry_run:
         return EXIT_OK, _result(
-            previous=current, live=current, verified=None, switched=False,
-            plan=plan, source=source, dry_run=True,
+            previous=live_now, live=live_now, verified=None, switched=False,
+            plan=plan, source=source, dry_run=True, extra=channel_fields,
         )
     if current == target:
+        where = f"channel {channel.name}" if in_channel else "live release"
         print(
-            f"update: live release {current} already equals the source's release; "
+            f"update: {where} release {current} already equals the source's release; "
             "nothing to switch.",
             file=sys.stderr,
         )
         return EXIT_OK, _result(
-            previous=current, live=current, verified=None, switched=False,
-            plan=plan, source=source, reason="already live",
+            previous=live_now, live=live_now, verified=None, switched=False,
+            plan=plan, source=source,
+            reason=f"already in channel {channel.name}" if in_channel else "already live",
+            extra=channel_fields,
         )
 
     proc = _run(argv)
@@ -272,20 +395,93 @@ def run_update(args: argparse.Namespace) -> tuple[int, dict | None]:
     if proc.returncode == _INSTALLER_EXIT_INSTALL_FAILED:
         raise UpdateError(
             f"build or verification of release {target} from {source} failed; "
-            f"live release is still {current or 'none'}",
+            f"{'channel ' + channel.name if in_channel else 'live'} release is still "
+            f"{current or 'none'}",
             EXIT_INSTALL_FAILED,
         )
     if proc.returncode != 0:
         raise _installer_error(proc, "failed")
 
-    live = _live_release(plan["data_dir"])
     previous = current
     found = _PREVIOUS_RE.search(proc.stderr)
     if found:
         previous = None if found.group(1) == "none" else found.group(1)
+    if in_channel:
+        live = _live_release(plan["data_dir"])
+        channel_fields.update(channel_release=target, channel_previous_release=previous)
+        return EXIT_OK, _result(
+            previous=live, live=live, verified=True, switched=False,
+            plan=plan, source=source, extra=channel_fields,
+        )
+    live = _live_release(plan["data_dir"])
     return EXIT_OK, _result(
         previous=previous, live=live, verified=True, switched=live != current,
-        plan=plan, source=source,
+        plan=plan, source=source, extra=channel_fields,
+    )
+
+
+def _run_promote(
+    args: argparse.Namespace,
+    argv: list[str],
+    plan: dict[str, str],
+    source: Path,
+    current: str | None,
+    target: str,
+) -> tuple[int, dict | None]:
+    """Switch live to channel `args.promote`'s current release (*target*).
+    Nothing is built, run or refused: the build text and both commits are
+    recorded, and a promoted commit older than the live one is stated."""
+    data_dir = plan["data_dir"]
+    promoted_commit = _release_commit(data_dir, target)
+    replaced_commit = _release_commit(data_dir, current)
+    older = _is_older_commit(source, promoted_commit, replaced_commit)
+    extra = {
+        "channel": args.promote,
+        "promotion": True,
+        "build": args.build.strip(),
+        "promoted_commit": promoted_commit,
+        "replaced_live_commit": replaced_commit,
+        "promoted_commit_older_than_live": older,
+    }
+    if older:
+        print(
+            f"update: the promoted commit {promoted_commit} is older than the live "
+            f"commit {replaced_commit} it replaces; switching as asked.",
+            file=sys.stderr,
+        )
+    if args.dry_run:
+        return EXIT_OK, _result(
+            previous=current, live=current, verified=None, switched=False,
+            plan=plan, source=source, dry_run=True, extra=extra,
+        )
+    if current == target:
+        print(
+            f"update: live release {current} already is channel {args.promote}'s "
+            "release; nothing to switch.",
+            file=sys.stderr,
+        )
+        return EXIT_OK, _result(
+            previous=current, live=current, verified=None, switched=False,
+            plan=plan, source=source, reason="already live", extra=extra,
+        )
+    proc = _run(argv)
+    sys.stderr.write(proc.stderr)
+    if proc.returncode == _INSTALLER_EXIT_INSTALL_FAILED:
+        raise UpdateError(
+            f"switching live to channel {args.promote!r}'s release {target} failed; "
+            f"live release is still {current or 'none'}",
+            EXIT_INSTALL_FAILED,
+        )
+    if proc.returncode != 0:
+        raise _installer_error(proc, "failed")
+    previous = current
+    found = _PREVIOUS_RE.search(proc.stderr)
+    if found:
+        previous = None if found.group(1) == "none" else found.group(1)
+    live = _live_release(data_dir)
+    return EXIT_OK, _result(
+        previous=previous, live=live, verified=None, switched=live != current,
+        plan=plan, source=source, extra=extra,
     )
 
 

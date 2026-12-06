@@ -157,6 +157,7 @@ from clagentic_loadout.merge.tool_merge_tree import (
 )
 from clagentic_loadout.merge.fetch_transport import MergeFetchAuth, require_fetch_destination
 from clagentic_loadout.platform_detect import DEFAULT_GITHUB_HOSTNAME, PLATFORM_FORGEJO, PLATFORM_GITHUB
+from clagentic_loadout.update.channel import ChannelError, resolve_channel
 from clagentic_loadout.push.errors import NamespaceDeniedError, RemoteResolutionError
 from clagentic_loadout.push.git_coords import parse_owner_repo
 from clagentic_loadout.push.namespace_guard import (
@@ -376,6 +377,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         f"is enforced.",
     )
     parser.add_argument(
+        "--install-channel",
+        default=None,
+        dest="install_channel",
+        metavar="NAME",
+        help="Install channel the steps see as CLAGENTIC_LOADOUT_INSTALL_CHANNEL and "
+        "as the {install_channel} placeholder (default: the update.channel key of "
+        "the user config file, else live). --install-channel live is the force "
+        "option: it makes the steps install straight to the live release even "
+        "when a channel is configured. The channel used is printed and recorded "
+        "in the result.",
+    )
+    parser.add_argument(
         "--repo-path",
         required=True,
         dest="repo_path",
@@ -474,6 +487,16 @@ def _run(
         owner, repo = parse_owner_repo(args.repo)
     except RemoteResolutionError as exc:
         raise MergeUsageError(str(exc)) from exc
+
+    try:
+        channel = resolve_channel(args.install_channel)
+    except ChannelError as exc:
+        raise MergeUsageError(str(exc)) from exc
+    print(
+        f"post-merge: install channel {channel.name!r} (from {channel.source})"
+        + (" -- forced" if channel.forced else ""),
+        file=sys.stderr,
+    )
 
     # lr-4522a3: --repo-path is REQUIRED on this verb (unlike merge.verb's
     # optional override), so this check always has a tree to evaluate.
@@ -728,10 +751,10 @@ def _run(
                         steps,
                         args.repo_path,
                         deployment_env_overrides=merge_tree_env(
-                            deployment_env_overrides, git_tree_path, landed_sha
+                            deployment_env_overrides, git_tree_path, landed_sha, channel.name
                         ),
                         default_timeout_seconds=default_step_timeout,
-                        placeholders=step_placeholders(git_tree_path, landed_sha),
+                        placeholders=step_placeholders(git_tree_path, landed_sha, channel.name),
                         temp_parent=temp_parent,
                     )
                 else:
@@ -752,10 +775,10 @@ def _run(
                                 steps,
                                 tool_steps_dir,
                                 deployment_env_overrides=merge_tree_env(
-                                    deployment_env_overrides, tool_tree, landed_sha
+                                    deployment_env_overrides, tool_tree, landed_sha, channel.name
                                 ),
                                 default_timeout_seconds=default_step_timeout,
-                                placeholders=step_placeholders(tool_tree, landed_sha),
+                                placeholders=step_placeholders(tool_tree, landed_sha, channel.name),
                                 temp_parent=temp_parent,
                             )
                         except (
@@ -857,6 +880,9 @@ def _run(
                 "owner": owner,
                 "repo": repo,
                 "steps_run": steps_run,
+                "install_channel": channel.name,
+                "install_channel_source": channel.source,
+                **({"install_channel_forced": True} if channel.forced else {}),
                 **steps_target.result_fields(),
                 **provider_fields(attested_identity),
                 **(

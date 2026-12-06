@@ -31,7 +31,8 @@ class _Host:
         self.home.mkdir()
         self.config.mkdir()
         for var in ("PIP_CACHE_DIR", "CLAGENTIC_LOADOUT_HOME", "CLAGENTIC_LOADOUT_BIN_DIR",
-                    "CLAGENTIC_LOADOUT_SOURCE", "CLAGENTIC_LOADOUT_SKILLS_DIR"):
+                    "CLAGENTIC_LOADOUT_SOURCE", "CLAGENTIC_LOADOUT_SKILLS_DIR",
+                    "CLAGENTIC_LOADOUT_INSTALL_CHANNEL"):
             monkeypatch.delenv(var, raising=False)
         monkeypatch.setenv("HOME", str(self.home))
         monkeypatch.setenv("CLAGENTIC_LOADOUT_SKILLS_DIR", str(tmp_path / "skills"))
@@ -196,6 +197,94 @@ def test_missing_source_path_reports_resolved_value(host: _Host, tmp_path: Path,
 
     assert rc == EXIT_NO_SOURCE
     assert str(missing) in err
+
+
+def _link(path: Path) -> str | None:
+    return os.readlink(path) if path.is_symlink() else None
+
+
+def test_channel_install_then_promotion(host: _Host, tmp_path: Path, capsys) -> None:
+    src = git_source(tmp_path, "src-chan")
+    rc, first, err = host.run(capsys, source=src)
+    assert rc == EXIT_OK, err
+    assert first["channel"] == "live" and first["channel_source"] == "default"
+    live_a = _head(src)
+    live_bin = _link(host.bin / "clagentic-loadout")
+
+    _commit_marker(src, "b")
+    cand = _head(src)
+    rc, result, err = host.run(capsys, "--channel", "candidate", source=src)
+
+    assert rc == EXIT_OK, err
+    assert (result["channel"], result["channel_release"]) == ("candidate", cand)
+    assert result["live_release"] == live_a and result["switched"] is False
+    assert _link(host.data / "venv-candidate") == f"venvs/{cand}"
+    assert _link(host.data / "venv") == f"venvs/{live_a}"
+    assert _link(host.bin / "clagentic-loadout") == live_bin
+    chan_link = host.data / "channels" / "candidate" / "bin" / "clagentic-loadout"
+    assert _link(chan_link) == str(host.data / "venv-candidate" / "bin" / "clagentic-loadout")
+    assert host.releases() == sorted([live_a, cand])
+
+    rc, promoted, err = host.run(capsys, "--promote", "candidate", "--build", "smoke 1", source=src)
+
+    assert rc == EXIT_OK, err
+    assert host.live() == cand
+    assert promoted["previous_release"] == live_a and promoted["switched"] is True
+    assert promoted["build"] == "smoke 1"
+    assert len(promoted["promoted_commit"]) == 40 and len(promoted["replaced_live_commit"]) == 40
+    assert promoted["promoted_commit_older_than_live"] is False
+    assert host.releases() == sorted([live_a, cand])
+    assert "creating venv" not in err
+
+
+def test_promoting_an_older_commit_switches_and_says_so(host: _Host, tmp_path: Path, capsys) -> None:
+    src = git_source(tmp_path, "src-old")
+    older = _head(src)
+    assert host.run(capsys, "--channel", "candidate", source=src)[0] == EXIT_OK
+    _commit_marker(src, "newer")
+    assert host.run(capsys, source=src)[0] == EXIT_OK
+    newer = _head(src)
+
+    rc, result, err = host.run(capsys, "--promote", "candidate", "--build", "b", source=src)
+
+    assert rc == EXIT_OK, err
+    assert host.live() == older and result["previous_release"] == newer
+    assert result["promoted_commit_older_than_live"] is True
+    assert "older than the live commit" in err
+
+
+def test_configured_channel_and_force_flag(host: _Host, tmp_path: Path, capsys) -> None:
+    src = git_source(tmp_path, "src-cfg-chan")
+    (host.config / "config.yaml").write_text("update:\n  channel: candidate\n")
+
+    rc, result, err = host.run(capsys, source=src)
+    assert rc == EXIT_OK, err
+    assert (result["channel"], result["channel_source"]) == ("candidate", "config")
+    assert host.live() is None
+
+    rc, forced, err = host.run(capsys, "--channel", "live", source=src)
+    assert rc == EXIT_OK, err
+    assert (forced["channel"], forced["channel_source"]) == ("live", "flag")
+    assert host.live() == _head(src)
+
+
+def test_prune_keeps_live_previous_live_and_channel_releases(
+    host: _Host, tmp_path: Path, capsys
+) -> None:
+    src_a = git_source(tmp_path, "src-a")
+    assert host.run(capsys, source=src_a)[0] == EXIT_OK
+    venvs = host.data / "venvs"
+    for name in ("prev-live", "cand-rel", "old-1", "old-2"):
+        (venvs / name).mkdir()
+    (host.data / "previous-live").write_text("prev-live\n")
+    os.symlink("venvs/cand-rel", host.data / "venv-candidate")
+    src_b = git_source(tmp_path, "src-b")
+    _commit_marker(src_b, "b")
+
+    rc, _result, err = host.run(capsys, "--channel", "other", source=src_b)
+
+    assert rc == EXIT_OK, err
+    assert host.releases() == sorted([_head(src_a), "prev-live", "cand-rel", _head(src_b)])
 
 
 def test_empty_home_without_compensation_is_installer_error(

@@ -48,8 +48,13 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from clagentic_loadout.artifact_store import StoreKind, resolve_root
-from clagentic_loadout.merge.post_merge import PLACEHOLDER_MERGE_TREE, PLACEHOLDER_MERGED_SHA
+from clagentic_loadout.merge.post_merge import (
+    PLACEHOLDER_INSTALL_CHANNEL,
+    PLACEHOLDER_MERGE_TREE,
+    PLACEHOLDER_MERGED_SHA,
+)
 from clagentic_loadout.merge.tree_sync import TreeSyncError
+from clagentic_loadout.update.channel import ENV_INSTALL_CHANNEL
 
 TREES_DIR_ENV_VAR = "CLAGENTIC_LOADOUT_MERGE_TREES_DIR"
 CONFIG_SECTION = "merge"
@@ -360,27 +365,39 @@ def merge_tree_env(
     overrides: Mapping[str, str] | None,
     tree: str | Path,
     merged_sha: str | None = None,
+    install_channel: str | None = None,
 ) -> dict[str, str]:
     """*overrides* plus ``CLAGENTIC_LOADOUT_MERGE_TREE`` set to the absolute path of
     *tree*, the tree the steps run in, and, when *merged_sha* is given,
-    ``CLAGENTIC_LOADOUT_MERGED_SHA`` set to it. Both win over a deployment override
-    of the same name, so a step always reads the tree and commit it actually runs."""
+    ``CLAGENTIC_LOADOUT_MERGED_SHA`` set to it and, when *install_channel* is given,
+    ``CLAGENTIC_LOADOUT_INSTALL_CHANNEL`` set to it. All win over a deployment
+    override of the same name, so a step always reads the tree, commit and channel
+    it actually runs with."""
     env = {**(overrides or {}), ENV_MERGE_TREE: str(Path(tree).resolve())}
     if merged_sha is not None:
         env[ENV_MERGED_SHA] = merged_sha
+    if install_channel is not None:
+        env[ENV_INSTALL_CHANNEL] = install_channel
     return env
 
 
-def step_placeholders(tree: str | Path, merged_sha: str) -> dict[str, str]:
-    """The `{merged_sha}` / `{merge_tree}` values for a step's argv; the same
-    values `merge_tree_env` exports as environment variables."""
-    return {
+def step_placeholders(
+    tree: str | Path, merged_sha: str, install_channel: str | None = None
+) -> dict[str, str]:
+    """The `{merged_sha}` / `{merge_tree}` (and, given a channel,
+    `{install_channel}`) values for a step's argv; the same values
+    `merge_tree_env` exports as environment variables."""
+    values = {
         PLACEHOLDER_MERGED_SHA: merged_sha,
         PLACEHOLDER_MERGE_TREE: str(Path(tree).resolve()),
     }
+    if install_channel is not None:
+        values[PLACEHOLDER_INSTALL_CHANNEL] = install_channel
+    return values
 
 
 __all__ = [
+    "ENV_INSTALL_CHANNEL",
     "ENV_MERGE_TREE",
     "ENV_MERGED_SHA",
     "DetachedStepInToolTreeError",
