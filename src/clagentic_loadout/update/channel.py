@@ -36,7 +36,7 @@ SOURCE_CONFIG = "config"
 SOURCE_DEFAULT = "default"
 
 # Mirrors scripts/install.sh: a channel name is a file-name component.
-_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 class ChannelError(ValueError):
@@ -56,12 +56,14 @@ class ResolvedChannel:
 
 
 def _checked(value: object, origin: str) -> str:
-    if not isinstance(value, str) or not _NAME_RE.match(value.strip()):
+    # fullmatch on the value as given: a trailing newline or any other
+    # surrounding whitespace is not part of a name.
+    if not isinstance(value, str) or not _NAME_RE.fullmatch(value):
         raise ChannelError(
             f"install channel from {origin} is {value!r}; it must be letters, digits, "
             "'_' or '-' and start with a letter or digit"
         )
-    return value.strip()
+    return value
 
 
 def resolve_channel(

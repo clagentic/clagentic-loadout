@@ -178,6 +178,15 @@ def test_install_sh_unknown_flag_is_usage_error(tmp_path: Path) -> None:
     assert "unknown argument" in result.stderr
 
 
+@pytest.mark.parametrize("flag", ["--channel", "--promote"])
+def test_install_sh_channel_name_with_trailing_newline_is_usage_error(tmp_path: Path, flag: str) -> None:
+    result = _run("--installer", "venv", flag, "foo\n", "--data-dir", str(tmp_path / "data"),
+                  "--bin-dir", str(tmp_path / "bin"), "--print-plan", tmp_path=tmp_path)
+    assert result.returncode == 1
+    assert flag in result.stderr and "letters, digits" in result.stderr
+    assert not (tmp_path / "data").exists()
+
+
 @pytest.mark.skipif(
     not (shutil.which("pipx") or shutil.which("uv") or shutil.which("pip3") or shutil.which("pip")),
     reason="no installer (pipx/uv/pip) available in this test environment",

@@ -574,6 +574,10 @@ GIT_HOST_BASE_URL="$(_trim "$GIT_HOST_BASE_URL")"
 SKILLS_DIR="$(_trim "$SKILLS_DIR")"
 GROUPS_FILE="$(_trim "$GROUPS_FILE")"
 CONSUMERS_FILE="$(_trim "$CONSUMERS_FILE")"
+# A channel name is checked as given: _trim would drop a trailing newline and let
+# "foo<newline>" read as "foo", so validity is judged on these untrimmed copies.
+_CHANNEL_RAW="$CHANNEL"
+_PROMOTE_RAW="$PROMOTE_CHANNEL"
 CHANNEL="$(_trim "$CHANNEL")"
 PROMOTE_CHANNEL="$(_trim "$PROMOTE_CHANNEL")"
 _CHANNEL_FROM_FLAG="$(_trim "$_CHANNEL_FROM_FLAG")"
@@ -598,13 +602,15 @@ _valid_channel_name() {
 if [ -z "$CHANNEL" ]; then
     CHANNEL="live"
 fi
-if ! _valid_channel_name "$CHANNEL"; then
-    echo "$PROG: --channel must be letters, digits, '_' or '-' and start with a letter or digit (got: '$CHANNEL')" >&2
-    exit "$EXIT_USAGE"
+if [ -n "$(_trim "$_CHANNEL_RAW")" ]; then
+    if ! _valid_channel_name "$_CHANNEL_RAW"; then
+        echo "$PROG: --channel must be letters, digits, '_' or '-' and start with a letter or digit (got: '$_CHANNEL_RAW')" >&2
+        exit "$EXIT_USAGE"
+    fi
 fi
 if [ -n "$PROMOTE_CHANNEL" ]; then
-    if ! _valid_channel_name "$PROMOTE_CHANNEL"; then
-        echo "$PROG: --promote must be letters, digits, '_' or '-' and start with a letter or digit (got: '$PROMOTE_CHANNEL')" >&2
+    if ! _valid_channel_name "$_PROMOTE_RAW"; then
+        echo "$PROG: --promote must be letters, digits, '_' or '-' and start with a letter or digit (got: '$_PROMOTE_RAW')" >&2
         exit "$EXIT_USAGE"
     fi
     if [ "$PROMOTE_CHANNEL" = "live" ]; then
