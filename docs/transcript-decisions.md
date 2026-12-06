@@ -50,6 +50,27 @@ system or attachment records or user prompts, and quoted blocks in the result of
 tool other than `Bash`, yield no denial. A count of network prompts needs a source other
 than the transcript; this verb reads none.
 
+## Denials, and calls without a result
+
+A denial is a decision whose `decision` is `reject`, `deny` or `user_reject`, or whose
+`source` is `user_reject`, plus each network denial line above. A null `decision` is not
+a denial. Each is counted once under a source: `hook` (source `hook`), `config` (source
+`config`), `user` (source `user_temporary`, `user_permanent` or `user_reject`), `network`
+(the lines above) or `unclassified` (any other source; listed with its raw `decision`,
+`source`, `reasonType`, agent and tool, never folded into another source). Accepts are not
+denials. The network count is per connection, not per prompt. Denials sit beside the
+class counts and change none of them.
+
+A call with a `tool_use` block and no `tool_result` block with its id anywhere in the same
+file is listed with its agent, tool and `tool_use_id`. A prompt shown for such a call
+leaves no `permissionDecision`, so it is in no count. That includes the call of this verb
+when it reads its own running session. The output states this.
+
+**person-asked** is the number of recorded prompts that reached a person: each
+user-sourced decision (`user_temporary`, `user_permanent`, `user_reject`) except a saved
+rule matching (`reasonType` `rule`), that is each prompt a person answered or that timed
+out. Network prompts and calls without a result are not in it.
+
 ## Classes
 
 One table in the code (`CLASSIFICATION` in `transcript/decisions.py`) maps the raw
@@ -92,6 +113,16 @@ skipped lines: <n>
 network denials seen: <n>
   <host>:<port> (<reason>): <n>
 network prompts: not countable from a transcript (an allowed prompt leaves no record; a denied one leaves one line per connection, not per prompt)
+denials: <n>
+  hook: <n>
+  config: <n>
+  user: <n>
+  network: <n> (per connection, not per prompt)
+  unclassified: <n>
+  unclassified denial: decision <decision>, source <source>, reasonType <reasonType>, agent <agent>, tool <tool>
+calls without a result: <n>
+  agent <agent>, tool <tool>, tool_use_id <id>
+a prompt for a call without a result, including this verb's own call, cannot be counted from the transcript
 ```
 
 `--json` prints one object: `transcript`, `decisions`, `counts_by_class`,
@@ -102,7 +133,11 @@ plus `ruleSource` when present), `network_denials` (`total`, `by_host`: a sorted
 of `host`, `port`, `reason`, `count`, and `listed`: each denial with `agent`,
 `tool_use_id`, `host`, `port`, `reason`, `timestamp`), `network_prompts` (the fixed
 value `not countable from a transcript`), `subagent_transcripts`, `skipped_lines` and
-`ambiguous_records`. Inputs are never truncated in either form.
+`ambiguous_records`. It also carries `denials` (`total`, `by_source`: `hook`, `config`,
+`user`, `network`, `unclassified`; `network_unit`: `per connection, not per prompt`;
+`unclassified_listed`: each unclassified denial in the listed-decision shape) and
+`calls_without_result` (`total`, `listed`: each with `agent`, `tool`, `tool_use_id`, and
+`statement`). Inputs are never truncated in either form.
 
 A line that is not a JSON object is skipped and counted in `skipped lines`. Blank
 lines are ignored and not counted.

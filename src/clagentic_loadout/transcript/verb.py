@@ -7,8 +7,11 @@
 combination, and for every person-asked or unclassified decision: the agent that
 raised it, the tool and the tool's full input. The transcript's subagent transcripts
 are read with it. It also reports the sandbox network denials the Bash results record,
-apart from the counts; network prompts cannot be counted from a transcript. The verb reports and changes nothing: it exits 0 on readable input
-whatever the counts.
+apart from the counts; network prompts cannot be counted from a transcript. It then
+prints a denials count by source (hook, config, user, network, unclassified) and the
+calls that have a tool_use and no result; a prompt for such a call, this verb's own call
+included, cannot be counted from the transcript. The verb reports and changes nothing:
+it exits 0 on readable input whatever the counts.
 
 Exit codes:
 
@@ -26,7 +29,13 @@ import sys
 from pathlib import Path
 
 from clagentic_loadout._version import get_version
-from clagentic_loadout.transcript.decisions import NETWORK_PROMPTS_TEXT_LINE, Report, read_decisions
+from clagentic_loadout.transcript.decisions import (
+    NETWORK_DENIALS_LABEL,
+    NETWORK_PROMPTS_TEXT_LINE,
+    UNRESULTED_STATEMENT,
+    Report,
+    read_decisions,
+)
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -80,6 +89,20 @@ def render_text(report: Report) -> str:
     for row in report.network_denials_by_host:
         lines.append(f"  {row['host']}:{row['port']} ({row['reason']}): {row['count']}")
     lines.append(NETWORK_PROMPTS_TEXT_LINE)
+    denials = report.denials_json()
+    lines.append(f"denials: {denials['total']}")
+    for bucket, count in denials["by_source"].items():
+        suffix = f" ({NETWORK_DENIALS_LABEL})" if bucket == "network" else ""
+        lines.append(f"  {bucket}: {count}{suffix}")
+    for item in report.unclassified_denials:
+        lines.append(
+            f"  unclassified denial: decision {item.decision}, source {item.source}, "
+            f"reasonType {item.reason_type}, agent {item.agent}, tool {item.tool}"
+        )
+    lines.append(f"calls without a result: {len(report.unresolved_calls)}")
+    for call in report.unresolved_calls:
+        lines.append(f"  agent {call.agent}, tool {call.tool}, tool_use_id {call.tool_use_id}")
+    lines.append(UNRESULTED_STATEMENT)
     return "\n".join(lines)
 
 
