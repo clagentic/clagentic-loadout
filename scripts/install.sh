@@ -318,6 +318,10 @@ CHANNEL=""
 # Channel whose current release becomes the live release (--promote); empty is
 # an ordinary install.
 PROMOTE_CHANNEL=""
+# 1 once --channel / --promote was passed, so a value that trims to empty is
+# reported instead of reading as "not given".
+CHANNEL_FLAG_GIVEN=0
+PROMOTE_FLAG_GIVEN=0
 
 _usage() {
     cat <<'EOF'
@@ -478,11 +482,13 @@ while [ "$#" -gt 0 ]; do
         --channel)
             [ "$#" -ge 2 ] || { echo "$PROG: --channel requires a NAME argument" >&2; exit "$EXIT_USAGE"; }
             CHANNEL="$2"
+            CHANNEL_FLAG_GIVEN=1
             shift 2
             ;;
         --promote)
             [ "$#" -ge 2 ] || { echo "$PROG: --promote requires a NAME argument" >&2; exit "$EXIT_USAGE"; }
             PROMOTE_CHANNEL="$2"
+            PROMOTE_FLAG_GIVEN=1
             shift 2
             ;;
         --dry-run)
@@ -566,6 +572,14 @@ GROUPS_FILE="$(_trim "$GROUPS_FILE")"
 CONSUMERS_FILE="$(_trim "$CONSUMERS_FILE")"
 CHANNEL="$(_trim "$CHANNEL")"
 PROMOTE_CHANNEL="$(_trim "$PROMOTE_CHANNEL")"
+if [ "$CHANNEL_FLAG_GIVEN" -eq 1 ] && [ -z "$CHANNEL" ]; then
+    echo "$PROG: --channel was given an empty value; name a channel, or omit the flag for the default." >&2
+    exit "$EXIT_USAGE"
+fi
+if [ "$PROMOTE_FLAG_GIVEN" -eq 1 ] && [ -z "$PROMOTE_CHANNEL" ]; then
+    echo "$PROG: --promote was given an empty value; name the channel to promote." >&2
+    exit "$EXIT_USAGE"
+fi
 
 # A channel name becomes part of file names under DATA_DIR (venv-NAME,
 # channels/NAME), so it is limited to letters, digits, "_" and "-", starting with

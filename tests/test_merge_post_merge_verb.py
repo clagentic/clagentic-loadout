@@ -720,6 +720,7 @@ _CHANNEL_ROWS = [
     pytest.param("candidate", "live", "live", "flag", True, 0, id="flag-live-forces-past-config"),
     pytest.param(None, "staging", "staging", "flag", False, 0, id="flag-names-the-channel"),
     pytest.param(None, "../x", None, None, False, 1, id="unusable-name-is-a-usage-error"),
+    pytest.param("candidate", " ", None, None, False, 1, id="blank-flag-is-a-usage-error"),
 ]
 
 

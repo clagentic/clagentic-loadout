@@ -69,13 +69,17 @@ def resolve_channel(
     *,
     config_root: str | Path | None = None,
     env: Mapping[str, str] | None = None,
+    flag_name: str = "--channel",
 ) -> ResolvedChannel:
-    """The channel to use: *flag*, else (when *env* is given) its
-    CLAGENTIC_LOADOUT_INSTALL_CHANNEL, else `update.channel` of the user config,
-    else `live`. A blank value counts as not set; a value that is set and not a
-    usable name raises ChannelError."""
-    if flag is not None and flag.strip():
-        return ResolvedChannel(_checked(flag, "--install-channel/--channel"), SOURCE_FLAG)
+    """The channel to use: *flag* (named *flag_name* in messages), else (when
+    *env* is given) its CLAGENTIC_LOADOUT_INSTALL_CHANNEL, else `update.channel`
+    of the user config, else `live`. A flag that was passed blank is an error
+    naming the flag; a blank env or config value counts as not set; a value that
+    is set and not a usable name raises ChannelError."""
+    if flag is not None:
+        if not flag.strip():
+            raise ChannelError(f"{flag_name} was given an empty value; name a channel, or omit the flag")
+        return ResolvedChannel(_checked(flag, flag_name), SOURCE_FLAG)
     if env is not None:
         from_env = env.get(ENV_INSTALL_CHANNEL, "")
         if from_env.strip():

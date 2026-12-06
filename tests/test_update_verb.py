@@ -259,6 +259,41 @@ def test_promoting_an_older_commit_switches_and_says_so(host: _Host, tmp_path: P
     assert "older than the live commit" in err
 
 
+@pytest.mark.parametrize("flag", ["--channel", "--promote"])
+def test_blank_channel_flag_is_a_usage_error(host: _Host, tmp_path: Path, capsys, flag: str) -> None:
+    src = git_source(tmp_path, "src-blank")
+
+    rc, result, err = host.run(capsys, flag, " ", source=src)
+
+    assert rc == update_verb.EXIT_USAGE and result is None
+    assert flag in err and "empty" in err
+    assert host.snapshot() == []
+
+
+def test_promotion_proceeds_and_says_order_unknown_when_git_cannot_run(
+    host: _Host, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = git_source(tmp_path, "src-nogit")
+    assert host.run(capsys, "--channel", "candidate", source=src)[0] == EXIT_OK
+    _commit_marker(src, "newer")
+    assert host.run(capsys, source=src)[0] == EXIT_OK
+    real_run = update_verb._run
+
+    def run_without_git(argv):
+        if argv[0] == "git":
+            raise FileNotFoundError("git")
+        return real_run(argv)
+
+    monkeypatch.setattr(update_verb, "_run", run_without_git)
+
+    rc, result, err = host.run(capsys, "--promote", "candidate", "--build", "b", source=src)
+
+    assert rc == EXIT_OK, err
+    assert result["switched"] is True
+    assert result["promoted_commit_older_than_live"] is None
+    assert result["commit_order"] == "unknown"
+
+
 def test_configured_channel_and_force_flag(host: _Host, tmp_path: Path, capsys) -> None:
     src = git_source(tmp_path, "src-cfg-chan")
     (host.config / "config.yaml").write_text("update:\n  channel: candidate\n")

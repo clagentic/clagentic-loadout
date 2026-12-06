@@ -4394,7 +4394,10 @@ clagentic-loadout update --promote <channel> --build <text> [--source <checkout>
   `live_release` and `switched: false` describing the untouched live release. A
   promotion reports `channel` as the promoted channel and adds `promotion`,
   `build`, `promoted_commit`, `replaced_live_commit` and
-  `promoted_commit_older_than_live` (`null` when either commit is not recorded).
+  `promoted_commit_older_than_live` (`null`, with `commit_order: "unknown"`, when
+  either commit is not recorded or git cannot tell). A channel flag
+  (`--channel`, `--promote`, `--install-channel`) passed with an empty value is a
+  usage error naming the flag; an unset value takes the default.
 
 | Exit | Meaning |
 |------|---------|

@@ -489,7 +489,7 @@ def _run(
         raise MergeUsageError(str(exc)) from exc
 
     try:
-        channel = resolve_channel(args.install_channel)
+        channel = resolve_channel(args.install_channel, flag_name="--install-channel")
     except ChannelError as exc:
         raise MergeUsageError(str(exc)) from exc
     print(

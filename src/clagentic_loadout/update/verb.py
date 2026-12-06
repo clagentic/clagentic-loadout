@@ -325,13 +325,18 @@ def _is_older_commit(source: Path, promoted: str | None, replaced: str | None) -
         return None
     if promoted == replaced:
         return False
-    proc = _run(["git", "-C", str(source), "merge-base", "--is-ancestor", promoted, replaced])
+    try:
+        proc = _run(["git", "-C", str(source), "merge-base", "--is-ancestor", promoted, replaced])
+    except OSError:
+        return None
     if proc.returncode in (0, 1):
         return proc.returncode == 0
     return None
 
 
 def _check_promote_usage(args: argparse.Namespace) -> None:
+    if args.promote is not None and not args.promote.strip():
+        raise UpdateError("--promote was given an empty value; name the channel to promote", EXIT_USAGE)
     if args.promote:
         if not (args.build and args.build.strip()):
             raise UpdateError(
@@ -339,7 +344,7 @@ def _check_promote_usage(args: argparse.Namespace) -> None:
                 f"channel {args.promote!r}'s release",
                 EXIT_USAGE,
             )
-        if args.channel:
+        if args.channel is not None:
             raise UpdateError(
                 "--promote and --channel cannot be combined: a promotion switches "
                 "the live release and installs nothing to a channel",
@@ -443,6 +448,8 @@ def _run_promote(
         "replaced_live_commit": replaced_commit,
         "promoted_commit_older_than_live": older,
     }
+    if older is None:
+        extra["commit_order"] = "unknown"
     if older:
         print(
             f"update: the promoted commit {promoted_commit} is older than the live "
