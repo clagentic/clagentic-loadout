@@ -305,6 +305,7 @@ def _split_env_assignments(tokens: list[str]) -> tuple[list[str], dict[str, str]
 #: `_substitute_placeholders`). Callers supply the values by these keys.
 PLACEHOLDER_MERGED_SHA = "merged_sha"
 PLACEHOLDER_MERGE_TREE = "merge_tree"
+PLACEHOLDER_INSTALL_CHANNEL = "install_channel"
 
 _PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
@@ -856,7 +857,8 @@ def run_post_merge_steps(
 
     `placeholders`: name -> value, substituted for `{name}` in each step's argv
     and `verify` argv (not liveness probes). The merge verbs pass
-    `PLACEHOLDER_MERGED_SHA` and `PLACEHOLDER_MERGE_TREE`. `None` (the default,
+    `PLACEHOLDER_MERGED_SHA` and `PLACEHOLDER_MERGE_TREE`, and
+    `PLACEHOLDER_INSTALL_CHANNEL` when an install channel was resolved. `None` (the default,
     and what the pre-merge gate uses: no merged commit exists there) leaves
     every argv untouched.
 
@@ -1252,6 +1254,7 @@ __all__ = [
     "OUTCOME_CONFIRMED",
     "OUTCOME_UNVERIFIED",
     "OUTCOME_VERIFICATION_FAILED",
+    "PLACEHOLDER_INSTALL_CHANNEL",
     "PLACEHOLDER_MERGED_SHA",
     "PLACEHOLDER_MERGE_TREE",
     "PostMergeConfigError",

@@ -26,6 +26,7 @@ providers):
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -38,6 +39,7 @@ from clagentic_loadout.transport import provider_config
 from clagentic_loadout.transport.credential_provider import CredentialProviderError
 from tests._gate_repo import CONFIRMABLE_GITHUB_ORIGIN, make_origin_confirmable
 from tests._merge_support import (
+    INSTALL_CHANNEL_ROWS,
     make_post_merge_github_opener as _make_github_opener,
     make_post_merge_opener as _make_opener,
     post_merge_base_args as _base_args,
@@ -705,3 +707,50 @@ class TestStepsRunAtBaseBranchTip:
         )
         assert code == post_merge_verb.EXIT_OK
         assert not marker.exists()
+
+
+_CHANNEL_STEP = (
+    "import json, os, sys; open(sys.argv[1], 'w').write("
+    "json.dumps([os.environ.get('CLAGENTIC_LOADOUT_INSTALL_CHANNEL'), sys.argv[2]]))"
+)
+
+@pytest.mark.parametrize(
+    "configured, flag, channel, source, forced, code", INSTALL_CHANNEL_ROWS
+)
+def test_install_channel_reaches_the_step_and_the_result(
+    tmp_path, monkeypatch, capsys, configured, flag, channel, source, forced, code
+):
+    _init_repo_with_origin(tmp_path)
+    marker = tmp_path / "channel.json"
+    _write_merge_config(
+        tmp_path,
+        [{"cmd": [_PY, "-c", _CHANNEL_STEP, str(marker), "{install_channel}"]}],
+    )
+    if configured is not None:
+        root = provider_config.DEFAULT_USER_CONFIG_ROOT
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "config.yaml").write_text(
+            yaml.safe_dump({"update": {"channel": configured}}), encoding="utf-8"
+        )
+    # An ambient value is no input: the step gets the resolved channel.
+    monkeypatch.setenv("CLAGENTIC_LOADOUT_INSTALL_CHANNEL", "ambient")
+    extra = {} if flag is None else {"--install-channel": flag}
+
+    rc = post_merge_verb.main(
+        _base_args(str(tmp_path), **extra),
+        token_provider=_RecordingTokenProvider(),
+        authority_provider=_AllowingAuthorityProvider(),
+        opener=_make_opener(merge_commit_sha=None),
+    )
+
+    assert rc == code
+    if code != 0:
+        assert not marker.exists()
+        return
+    assert json.loads(marker.read_text()) == [channel, channel]
+    out = capsys.readouterr()
+    result = json.loads(next(ln for ln in out.out.splitlines() if ln.startswith("{")))
+    assert result["install_channel"] == channel
+    assert result["install_channel_source"] == source
+    assert result.get("install_channel_forced", False) is forced
+    assert f"install channel {channel!r} (from {source})" in out.err

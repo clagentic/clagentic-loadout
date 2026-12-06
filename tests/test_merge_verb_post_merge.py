@@ -35,6 +35,7 @@ rather than cross-imported -- tests/ is not a package in this project).
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 
@@ -45,6 +46,7 @@ from clagentic_loadout.merge import verb
 from clagentic_loadout.transport import provider_config
 from tests._gate_repo import CONFIRMABLE_GITHUB_ORIGIN, make_origin_confirmable, seed_base_commit
 from tests._merge_support import (
+    INSTALL_CHANNEL_ROWS,
     SEEDED_BASE as _SEEDED_BASE,
     AllowingAuthorityProvider as _AllowingAuthorityProvider,
     RecordingTokenProvider as _RecordingTokenProvider,
@@ -723,6 +725,52 @@ class TestDeploymentEnvOverrideSeamWiring:
         )
         assert code == verb.EXIT_OK
         assert marker.read_text() == "injected-value"
+
+    @pytest.mark.parametrize(
+        "configured, flag, channel, source, forced, exit_code", INSTALL_CHANNEL_ROWS
+    )
+    def test_install_channel_reaches_step_env_placeholder_and_result(
+        self, tmp_path, monkeypatch, capsys, configured, flag, channel, source, forced, exit_code
+    ):
+        _init_repo_with_origin(tmp_path)
+        marker = tmp_path / "channel.txt"
+        _write_merge_config(
+            tmp_path,
+            [
+                {
+                    "cmd": [
+                        _PY,
+                        "-c",
+                        "import os, sys; open(sys.argv[1], 'w').write("
+                        "os.environ['CLAGENTIC_LOADOUT_INSTALL_CHANNEL'] + ',' + sys.argv[2])",
+                        str(marker),
+                        "{install_channel}",
+                    ]
+                }
+            ],
+        )
+        if configured is not None:
+            root = provider_config.DEFAULT_USER_CONFIG_ROOT
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "config.yaml").write_text(
+                yaml.safe_dump({"update": {"channel": configured}}), encoding="utf-8"
+            )
+        extra = {} if flag is None else {"--install-channel": flag}
+        code = verb.main(
+            _base_args(**{"--repo-path": str(tmp_path), **extra}),
+            token_provider=_RecordingTokenProvider(),
+            authority_provider=_AllowingAuthorityProvider(),
+            opener=_make_opener(),
+        )
+        assert code == exit_code
+        if exit_code != 0:
+            assert not marker.exists()
+            return
+        assert marker.read_text() == f"{channel},{channel}"
+        out = capsys.readouterr().out
+        result = json.loads(next(ln for ln in out.splitlines() if ln.startswith("{")))
+        assert (result["install_channel"], result["install_channel_source"]) == (channel, source)
+        assert result.get("install_channel_forced", False) is forced
 
 
 class TestGitWorkingTreeConfigRootSplit:

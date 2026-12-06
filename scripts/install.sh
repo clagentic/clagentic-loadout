@@ -45,6 +45,24 @@
 # unknown> and dirty=<true|false|unknown>; `clagentic-loadout --source-commit`
 # prints it. See _record_source_commit below.
 #
+# Channels (venv tier): the layout above has one channel, "live". With
+# --channel NAME (any other name) the release is built and verified exactly as
+# above, then DATA_DIR/venv-NAME is atomically pointed at it and its console
+# scripts are linked into DATA_DIR/channels/NAME/bin (the links target
+# DATA_DIR/venv-NAME/bin). DATA_DIR/venv and the --bin-dir links are not touched,
+# so every process launched from the live release keeps running it. A process
+# follows a channel only by having that channel's bin dir on its PATH.
+# --promote NAME builds nothing: it repoints DATA_DIR/venv at channel NAME's
+# current release (the same atomic switch; the replaced live release is kept as
+# previous) and records nothing about any build -- naming the build that passed
+# on the channel is the caller's. Pruning keeps the live release, the previous
+# live release (recorded in DATA_DIR/previous-live) and every channel's current
+# release. Skill install, config seeding and the permission rule copy from the
+# source checkout, so a live install runs them and a channel install or a
+# promotion (binaries only) does not. To refresh them after a promotion, run a
+# live install (no --channel, no --promote) from a checkout at the promoted
+# commit: it reuses that release, so nothing is rebuilt, and runs them.
+#
 # One-time migration: an install that predates this layout has a real
 # DIRECTORY at DATA_DIR/venv, and a symlink cannot be renamed over a non-empty
 # directory. The first install after upgrading therefore moves the old
@@ -131,6 +149,13 @@
 #                                           # $CLAUDE_CONFIG_DIR, else
 #                                           # ~/.claude; override via
 #                                           # CLAGENTIC_LOADOUT_CLAUDE_SETTINGS)
+#   scripts/install.sh --channel NAME      # venv tier: install to channel NAME
+#                                           # instead of live (default: live;
+#                                           # override via
+#                                           # CLAGENTIC_LOADOUT_INSTALL_CHANNEL)
+#   scripts/install.sh --promote NAME      # venv tier: make channel NAME's
+#                                           # current release the live release;
+#                                           # builds nothing
 #   scripts/install.sh --dry-run           # print the resolved plan, install
 #                                           # nothing
 #   scripts/install.sh --print-plan        # venv tier: print data_dir, bin_dir,
@@ -160,7 +185,8 @@
 #   CLAGENTIC_LOADOUT_REGISTER_TEST_REPORT_PERMISSION=1
 #                                     same as --register-test-report-permission
 #   CLAGENTIC_LOADOUT_CLAUDE_SETTINGS same as --claude-settings-file
-#   PIP_EDITABLE=1                   same as --editable, for the pip/venv
+#   CLAGENTIC_LOADOUT_INSTALL_CHANNEL same as --channel
+#   PIP_EDITABLE=1                  same as --editable, for the pip/venv
 #                                     fallback paths
 #
 # Permission rule (opt-in):
@@ -287,6 +313,17 @@ NO_SEED_CONFIG=0
 REGISTER_TEST_REPORT_PERMISSION=0
 # Settings file the opt-in step updates. Empty means the verb's own default.
 CLAUDE_SETTINGS_FILE=""
+# Release channel for the venv tier: "live" (today's behaviour) or a name that
+# gets its own DATA_DIR/venv-NAME link and bin dir. --channel or
+# CLAGENTIC_LOADOUT_INSTALL_CHANNEL; empty resolves to live below.
+CHANNEL=""
+# Channel whose current release becomes the live release (--promote); empty is
+# an ordinary install.
+PROMOTE_CHANNEL=""
+# 1 once --channel / --promote was passed, so a value that trims to empty is
+# reported instead of reading as "not given".
+CHANNEL_FLAG_GIVEN=0
+PROMOTE_FLAG_GIVEN=0
 
 _usage() {
     cat <<'EOF'
@@ -353,6 +390,20 @@ Options:
                         Settings file for the step above (default:
                         settings.json in $CLAUDE_CONFIG_DIR, else ~/.claude;
                         override via CLAGENTIC_LOADOUT_CLAUDE_SETTINGS).
+  --channel NAME        Venv tier: install to release channel NAME instead of
+                        the live release (default: live; override via
+                        CLAGENTIC_LOADOUT_INSTALL_CHANNEL). The live venv and
+                        --bin-dir links stay as they are; the channel's
+                        console scripts are linked into
+                        <data dir>/channels/NAME/bin. Skill install, config
+                        seeding and the permission rule are skipped (a live
+                        install runs them). Other tiers ignore it and say so.
+  --promote NAME        Venv tier: repoint the live venv at channel NAME's
+                        current release. Switches binaries only: builds
+                        nothing and runs no skill install, config seeding or
+                        permission rule. To refresh those, run a live install
+                        from a checkout at the promoted commit; it reuses the
+                        release. The replaced live release is kept as previous.
   --dry-run              Print the resolved installer + command, install
                         nothing.
   --print-plan           Venv tier only: print the resolved data_dir, bin_dir,
@@ -432,6 +483,18 @@ while [ "$#" -gt 0 ]; do
             CLAUDE_SETTINGS_FILE="$2"
             shift 2
             ;;
+        --channel)
+            [ "$#" -ge 2 ] || { echo "$PROG: --channel requires a NAME argument" >&2; exit "$EXIT_USAGE"; }
+            CHANNEL="$2"
+            CHANNEL_FLAG_GIVEN=1
+            shift 2
+            ;;
+        --promote)
+            [ "$#" -ge 2 ] || { echo "$PROG: --promote requires a NAME argument" >&2; exit "$EXIT_USAGE"; }
+            PROMOTE_CHANNEL="$2"
+            PROMOTE_FLAG_GIVEN=1
+            shift 2
+            ;;
         --dry-run)
             DRY_RUN=1
             shift
@@ -487,6 +550,10 @@ fi
 if [ -z "$CLAUDE_SETTINGS_FILE" ] && [ -n "${CLAGENTIC_LOADOUT_CLAUDE_SETTINGS:-}" ]; then
     CLAUDE_SETTINGS_FILE="$CLAGENTIC_LOADOUT_CLAUDE_SETTINGS"
 fi
+_CHANNEL_FROM_FLAG="$CHANNEL"
+if [ -z "$CHANNEL" ] && [ -n "${CLAGENTIC_LOADOUT_INSTALL_CHANNEL:-}" ]; then
+    CHANNEL="$CLAGENTIC_LOADOUT_INSTALL_CHANNEL"
+fi
 
 # Trim leading/trailing whitespace from path-shaped values BEFORE the
 # emptiness guards below run --
@@ -507,6 +574,56 @@ GIT_HOST_BASE_URL="$(_trim "$GIT_HOST_BASE_URL")"
 SKILLS_DIR="$(_trim "$SKILLS_DIR")"
 GROUPS_FILE="$(_trim "$GROUPS_FILE")"
 CONSUMERS_FILE="$(_trim "$CONSUMERS_FILE")"
+# A channel name is checked as given: _trim would drop a trailing newline and let
+# "foo<newline>" read as "foo", so validity is judged on these untrimmed copies.
+_CHANNEL_RAW="$CHANNEL"
+_PROMOTE_RAW="$PROMOTE_CHANNEL"
+CHANNEL="$(_trim "$CHANNEL")"
+PROMOTE_CHANNEL="$(_trim "$PROMOTE_CHANNEL")"
+_CHANNEL_FROM_FLAG="$(_trim "$_CHANNEL_FROM_FLAG")"
+if [ "$CHANNEL_FLAG_GIVEN" -eq 1 ] && [ -z "$CHANNEL" ]; then
+    echo "$PROG: --channel was given an empty value; name a channel, or omit the flag for the default." >&2
+    exit "$EXIT_USAGE"
+fi
+if [ "$PROMOTE_FLAG_GIVEN" -eq 1 ] && [ -z "$PROMOTE_CHANNEL" ]; then
+    echo "$PROG: --promote was given an empty value; name the channel to promote." >&2
+    exit "$EXIT_USAGE"
+fi
+
+# A channel name becomes part of file names under DATA_DIR (venv-NAME,
+# channels/NAME), so it is limited to letters, digits, "_" and "-", starting with
+# a letter or digit: no path separator, no dot-dot, no leading dash.
+_valid_channel_name() {
+    case "$1" in
+        ""|*[!A-Za-z0-9_-]*|-*|_*) return 1 ;;
+    esac
+    return 0
+}
+if [ -z "$CHANNEL" ]; then
+    CHANNEL="live"
+fi
+if [ -n "$(_trim "$_CHANNEL_RAW")" ]; then
+    if ! _valid_channel_name "$_CHANNEL_RAW"; then
+        echo "$PROG: --channel must be letters, digits, '_' or '-' and start with a letter or digit (got: '$_CHANNEL_RAW')" >&2
+        exit "$EXIT_USAGE"
+    fi
+fi
+if [ -n "$PROMOTE_CHANNEL" ]; then
+    if ! _valid_channel_name "$_PROMOTE_RAW"; then
+        echo "$PROG: --promote must be letters, digits, '_' or '-' and start with a letter or digit (got: '$_PROMOTE_RAW')" >&2
+        exit "$EXIT_USAGE"
+    fi
+    if [ "$PROMOTE_CHANNEL" = "live" ]; then
+        echo "$PROG: --promote needs a channel other than live; live is what a promotion switches to." >&2
+        exit "$EXIT_USAGE"
+    fi
+    if [ -n "$_CHANNEL_FROM_FLAG" ] && [ "$_CHANNEL_FROM_FLAG" != "live" ]; then
+        echo "$PROG: --promote and --channel '$_CHANNEL_FROM_FLAG' cannot be combined: a promotion switches live and installs nothing to a channel." >&2
+        exit "$EXIT_USAGE"
+    fi
+    # A promotion installs nothing, so a channel from the environment is moot.
+    CHANNEL="live"
+fi
 
 # Fail fast on empty/unset HOME rather than silently resolving
 # ${HOME:-}/.local/... down to root-relative paths (/.local/bin,
@@ -728,6 +845,18 @@ case "$INSTALLER" in
         ;;
 esac
 
+# Channels exist only in the venv tier, where each release has its own venv.
+if [ "$INSTALLER" != "venv" ]; then
+    if [ -n "$PROMOTE_CHANNEL" ]; then
+        echo "$PROG: --promote needs the venv tier (resolved installer: $INSTALLER); the $INSTALLER tier keeps no per-release venvs to promote between." >&2
+        exit "$EXIT_USAGE"
+    fi
+    if [ "$CHANNEL" != "live" ]; then
+        echo "$PROG: channel '$CHANNEL' is not supported by the $INSTALLER tier (venv tier only); installing as for live." >&2
+        CHANNEL="live"
+    fi
+fi
+
 # ---------------------------------------------------------------------------
 # Build the install command for the resolved installer.
 # ---------------------------------------------------------------------------
@@ -861,13 +990,14 @@ _atomic_replace() {
     "$_py_replace" -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$1" "$2"
 }
 
-# Repoint DATA_DIR/venv (symlink) at venvs/$1. If DATA_DIR/venv is still a
-# real directory (pre-layout install), move it aside first -- the one
-# non-atomic step, kept to two back-to-back renames. Sets PREVIOUS_RELEASE to
-# the release now demoted to "previous" (empty when there was none).
+# Repoint VENV_DIR (DATA_DIR/venv for live, DATA_DIR/venv-NAME for a channel;
+# a symlink) at venvs/$1. If DATA_DIR/venv is still a real directory
+# (pre-layout install), move it aside first -- the one non-atomic step, kept to
+# two back-to-back renames. Sets PREVIOUS_RELEASE to the release now demoted to
+# "previous" (empty when there was none).
 _switch_live_venv() {
     _new_id="$1"
-    _live="$DATA_DIR/venv"
+    _live="$VENV_DIR"
     _tmp_link="$DATA_DIR/.venv.switch.$$"
     PREVIOUS_RELEASE=""
     rm -f "$_tmp_link"
@@ -905,18 +1035,64 @@ _switch_live_venv() {
     return 0
 }
 
-# Keep the current and previous release; remove every other release venv.
+# The release id a symlink $1 under DATA_DIR points at (venvs/<id>), empty when
+# it is not such a link.
+_link_release() {
+    _lr_dest=""
+    if [ -L "$1" ]; then
+        _lr_dest="$(readlink "$1" 2>/dev/null || true)"
+    fi
+    case "$_lr_dest" in
+        venvs/*) echo "${_lr_dest#venvs/}" ;;
+    esac
+}
+
+# 0 when release $1 is the live release or the current release of any channel.
+_release_in_use() {
+    [ "$(_link_release "$DATA_DIR/venv")" = "$1" ] && return 0
+    for _iu_link in "$DATA_DIR"/venv-*; do
+        [ "$(_link_release "$_iu_link")" = "$1" ] && return 0
+    done
+    return 1
+}
+
+# Record release $1 as the previous live release, so a later channel install
+# (which does not switch live) still keeps it when it prunes.
+_record_previous_live() {
+    _rpl_tmp="$DATA_DIR/.previous-live.$$"
+    if printf '%s\n' "$1" > "$_rpl_tmp" && mv "$_rpl_tmp" "$DATA_DIR/previous-live"; then
+        return 0
+    fi
+    rm -f "$_rpl_tmp"
+    echo "$PROG: warning: could not record the previous live release in $DATA_DIR/previous-live." >&2
+}
+
+# Keep the releases passed as $1 and $2, the live release, the previous live
+# release and every channel's current release; remove every other release venv.
 # In-progress builds (dot-prefixed) and non-directories are never touched.
 _prune_releases() {
     _keep_a="$1"
     _keep_b="$2"
+    _keep_live="$(_link_release "$DATA_DIR/venv")"
+    _keep_prev=""
+    if [ -f "$DATA_DIR/previous-live" ]; then
+        _keep_prev="$(cat "$DATA_DIR/previous-live" 2>/dev/null || true)"
+    fi
+    _keep_channels=""
+    for _kc_link in "$DATA_DIR"/venv-*; do
+        _keep_channels="$_keep_channels $(_link_release "$_kc_link")"
+    done
     for _entry in "$DATA_DIR"/venvs/*; do
         [ -d "$_entry" ] || continue
         [ -L "$_entry" ] && continue
         _ename="${_entry##*/}"
-        if [ "$_ename" = "$_keep_a" ] || [ "$_ename" = "$_keep_b" ]; then
+        if [ "$_ename" = "$_keep_a" ] || [ "$_ename" = "$_keep_b" ] \
+            || [ "$_ename" = "$_keep_live" ] || [ "$_ename" = "$_keep_prev" ]; then
             continue
         fi
+        case " $_keep_channels " in
+            *" $_ename "*) continue ;;
+        esac
         echo "$PROG: pruning old release venvs/$_ename" >&2
         rm -rf "$_entry"
     done
@@ -1007,19 +1183,34 @@ case "$INSTALLER" in
         # Probed once, before the build, so files the build itself drops into
         # the source tree can never make a clean checkout read as dirty, and
         # the release id and the record share one answer.
-        SOURCE_GIT_STATE="$(_source_git_state)"
-        RELEASE_ID="$(_release_id "$SOURCE_GIT_STATE")"
-        RELEASE_DIR="$DATA_DIR/venvs/$RELEASE_ID"
-        if [ -x "$RELEASE_DIR/bin/python3" ] || [ -x "$RELEASE_DIR/bin/python" ]; then
-            echo "$PROG: reusing existing venv at $RELEASE_DIR" >&2
+        if [ -n "$PROMOTE_CHANNEL" ]; then
+            # A promotion builds nothing: the release is whatever the channel
+            # already points at.
+            RELEASE_ID="$(_link_release "$DATA_DIR/venv-$PROMOTE_CHANNEL")"
+            RELEASE_DIR="$DATA_DIR/venvs/$RELEASE_ID"
+            if [ -z "$RELEASE_ID" ] || [ ! -d "$RELEASE_DIR" ]; then
+                echo "$PROG: channel '$PROMOTE_CHANNEL' has no release to promote ($DATA_DIR/venv-$PROMOTE_CHANNEL resolves to '${RELEASE_ID:-nothing}')." >&2
+                exit "$EXIT_USAGE"
+            fi
+            set -- promote "$PROMOTE_CHANNEL"
         else
-            echo "$PROG: creating venv at $RELEASE_DIR" >&2
-        fi
-        _venv_pip="$RELEASE_DIR/bin/pip"
-        if [ "$EDITABLE" -eq 1 ]; then
-            set -- "$_venv_pip" install --upgrade --editable "$SOURCE_PATH"
-        else
-            set -- "$_venv_pip" install --upgrade "$SOURCE_PATH"
+            SOURCE_GIT_STATE="$(_source_git_state)"
+            RELEASE_ID="$(_release_id "$SOURCE_GIT_STATE")"
+            RELEASE_DIR="$DATA_DIR/venvs/$RELEASE_ID"
+            if [ "$CHANNEL" != "live" ]; then
+                VENV_DIR="$DATA_DIR/venv-$CHANNEL"
+            fi
+            if [ -x "$RELEASE_DIR/bin/python3" ] || [ -x "$RELEASE_DIR/bin/python" ]; then
+                echo "$PROG: reusing existing venv at $RELEASE_DIR" >&2
+            else
+                echo "$PROG: creating venv at $RELEASE_DIR" >&2
+            fi
+            _venv_pip="$RELEASE_DIR/bin/pip"
+            if [ "$EDITABLE" -eq 1 ]; then
+                set -- "$_venv_pip" install --upgrade --editable "$SOURCE_PATH"
+            else
+                set -- "$_venv_pip" install --upgrade "$SOURCE_PATH"
+            fi
         fi
         # Console scripts land in the venv's own bin dir; this tier then
         # symlinks them out to DEFAULT_BIN_DIR (a normal, already-on-PATH
@@ -1032,6 +1223,11 @@ case "$INSTALLER" in
         # when HOME is empty, so by the time this line runs either HOME is
         # real or BIN_DIR is set.
         DEFAULT_BIN_DIR="${BIN_DIR:-${HOME:-}/.local/bin}"
+        if [ "$CHANNEL" != "live" ]; then
+            # A channel keeps its own bin dir under DATA_DIR; the --bin-dir
+            # links belong to the live release and are not touched.
+            DEFAULT_BIN_DIR="$DATA_DIR/channels/$CHANNEL/bin"
+        fi
         ;;
 esac
 
@@ -1071,8 +1267,8 @@ if [ "$PRINT_PLAN" -eq 1 ]; then
         _plan_current="$(readlink "$VENV_DIR" 2>/dev/null || true)"
         _plan_current="${_plan_current#venvs/}"
     fi
-    printf 'data_dir=%s\nbin_dir=%s\nrelease_id=%s\ncurrent_release=%s\n' \
-        "$DATA_DIR" "$DEFAULT_BIN_DIR" "$RELEASE_ID" "$_plan_current"
+    printf 'data_dir=%s\nbin_dir=%s\nrelease_id=%s\ncurrent_release=%s\nchannel=%s\n' \
+        "$DATA_DIR" "$DEFAULT_BIN_DIR" "$RELEASE_ID" "$_plan_current" "${PROMOTE_CHANNEL:-$CHANNEL}"
     exit "$EXIT_OK"
 fi
 
@@ -1092,7 +1288,27 @@ if [ "$NO_SEED_CONFIG" -eq 1 ] && [ "$INSTALLER" = "venv" ] \
     export PIP_CACHE_DIR
 fi
 
-if [ "$INSTALLER" = "venv" ]; then
+if [ "$INSTALLER" = "venv" ] && [ -n "$PROMOTE_CHANNEL" ]; then
+    # Promotion: repoint live at the channel's current release. Nothing is built
+    # or verified here; the release was verified when it was installed.
+    _current_id="$(_link_release "$VENV_DIR")"
+    if [ "$_current_id" = "$RELEASE_ID" ]; then
+        echo "$PROG: $VENV_DIR already points at release $RELEASE_ID; nothing to switch." >&2
+    else
+        if ! _switch_live_venv "$RELEASE_ID"; then
+            exit "$EXIT_INSTALL_FAILED"
+        fi
+        _record_previous_live "$PREVIOUS_RELEASE"
+        echo "$PROG: switched $VENV_DIR -> venvs/$RELEASE_ID (previous: ${PREVIOUS_RELEASE:-none}); promoted from channel $PROMOTE_CHANNEL." >&2
+        _prune_releases "$RELEASE_ID" "$PREVIOUS_RELEASE"
+    fi
+elif [ "$INSTALLER" = "venv" ]; then
+    # Only the live DATA_DIR/venv has a legacy real-directory layout to migrate. A
+    # channel link that is something else is not ours to move or delete.
+    if [ "$CHANNEL" != "live" ] && [ -e "$VENV_DIR" ] && [ ! -L "$VENV_DIR" ]; then
+        echo "$PROG: $VENV_DIR exists and is not a symlink; refusing to install channel $CHANNEL over it (nothing was moved or removed, live is untouched)." >&2
+        exit "$EXIT_INSTALL_FAILED"
+    fi
     mkdir -p "$DATA_DIR/venvs"
     _built_here=0
     _current_id=""
@@ -1103,9 +1319,9 @@ if [ "$INSTALLER" = "venv" ]; then
     if [ -x "$RELEASE_DIR/bin/python3" ] || [ -x "$RELEASE_DIR/bin/python" ]; then
         if _verify_release "$RELEASE_DIR"; then
             echo "$PROG: release $RELEASE_ID already built and verified." >&2
-        elif [ "$_current_id" = "$RELEASE_ID" ]; then
-            # Never rebuild the live release in place: build a sibling
-            # release instead and switch to it atomically.
+        elif [ "$_current_id" = "$RELEASE_ID" ] || _release_in_use "$RELEASE_ID"; then
+            # Never rebuild a release the live link or a channel points at in
+            # place: build a sibling release instead and switch to it atomically.
             RELEASE_ID="$RELEASE_ID-r$$"
             RELEASE_DIR="$DATA_DIR/venvs/$RELEASE_ID"
             shift
@@ -1138,7 +1354,14 @@ if [ "$INSTALLER" = "venv" ]; then
             exit "$EXIT_INSTALL_FAILED"
         fi
         echo "$PROG: switched $VENV_DIR -> venvs/$RELEASE_ID (previous: ${PREVIOUS_RELEASE:-none})." >&2
-        _prune_releases "$RELEASE_ID" "$PREVIOUS_RELEASE"
+        if [ "$CHANNEL" = "live" ]; then
+            _record_previous_live "$PREVIOUS_RELEASE"
+            _prune_releases "$RELEASE_ID" "$PREVIOUS_RELEASE"
+        else
+            # A channel's own previous release is not kept: only live, the
+            # previous live and each channel's current release are.
+            _prune_releases "$RELEASE_ID" ""
+        fi
     fi
 elif ! "$@"; then
     echo "$PROG: install command failed (installer=$INSTALLER)." >&2
@@ -1217,6 +1440,11 @@ _dir_on_path() {
 }
 
 _candidate_dirs="$DEFAULT_BIN_DIR$EXTRA_PATH_DIRS"
+if [ "$CHANNEL" != "live" ]; then
+    # A channel's bin dir is deliberately not on anyone's PATH here: a process
+    # follows the channel only by putting this dir on its own PATH.
+    _candidate_dirs=""
+fi
 _missing_dirs=""
 for _dir in $_candidate_dirs; do
     if [ -d "$_dir" ] && ! _dir_on_path "$_dir"; then
@@ -1238,6 +1466,8 @@ if [ -n "$_missing_dirs" ]; then
         PATH="$_dir:$PATH"
     done
     export PATH
+elif [ "$CHANNEL" != "live" ]; then
+    echo "$PROG: channel $CHANNEL console scripts are in $DEFAULT_BIN_DIR; put that directory on PATH to run from the channel." >&2
 else
     echo "$PROG: console-script directory already on PATH: $DEFAULT_BIN_DIR" >&2
 fi
@@ -1304,7 +1534,19 @@ _install_skills() {
     done
 }
 
-_install_skills
+# Skills, config seeding and the permission rule copy from SOURCE_PATH, so they
+# belong to an install built from that source: a live install runs them, a
+# channel install and a promotion (which switches binaries only) do not.
+_LIVE_INSTALL=1
+if [ "$CHANNEL" != "live" ]; then
+    _LIVE_INSTALL=0
+    echo "$PROG: channel install -- skipping skill install, config seeding and the permission rule (a live install runs them)." >&2
+elif [ -n "$PROMOTE_CHANNEL" ]; then
+    _LIVE_INSTALL=0
+    echo "$PROG: promotion switches binaries only -- skipping skill install, config seeding and the permission rule; run this installer without --promote from a checkout at the promoted commit to refresh them." >&2
+else
+    _install_skills
+fi
 
 # ---------------------------------------------------------------------------
 # Optional permission rule (opt-in; see "Permission rule" in the header).
@@ -1364,7 +1606,7 @@ _register_test_report_permission() {
     fi
 }
 
-if [ "$REGISTER_TEST_REPORT_PERMISSION" -eq 1 ]; then
+if [ "$REGISTER_TEST_REPORT_PERMISSION" -eq 1 ] && [ "$_LIVE_INSTALL" -eq 1 ]; then
     _register_test_report_permission
 fi
 
@@ -1630,6 +1872,8 @@ _seed_rules_key() {
 
 if [ "$NO_SEED_CONFIG" -eq 1 ]; then
     echo "$PROG: --no-seed-config -- skipping git-host config seeding." >&2
+elif [ "$_LIVE_INSTALL" -eq 0 ]; then
+    echo "$PROG: channel install or promotion -- skipping config seeding." >&2
 else
     _seed_git_host_config
     _seed_rules_key groups_file "$GROUPS_FILE" groups-file

@@ -102,6 +102,14 @@ merge:
   #   - cmd: "scripts/install.sh"
   #     description: "self-install the merged build"
   #     on_failure: fail
+  #
+  # A step that installs this tool's own release picks up the install channel
+  # (docs/verbs.md, `clagentic-loadout update`) with no change here:
+  # `clagentic-loadout update` reads CLAGENTIC_LOADOUT_INSTALL_CHANNEL, which
+  # every step receives. The channel is --install-channel on loadout-merge /
+  # loadout-post-merge, else update.channel in the user config file, else live.
+  # A step can also take it as the {install_channel} placeholder, e.g.
+  #   - cmd: "clagentic-loadout update --channel {install_channel}"
 
   # sync_tree_after_merge: whether loadout-merge advances a --repo-path
   # working tree to the merged base-branch tip after a successful merge.

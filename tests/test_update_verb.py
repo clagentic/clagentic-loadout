@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -31,7 +32,8 @@ class _Host:
         self.home.mkdir()
         self.config.mkdir()
         for var in ("PIP_CACHE_DIR", "CLAGENTIC_LOADOUT_HOME", "CLAGENTIC_LOADOUT_BIN_DIR",
-                    "CLAGENTIC_LOADOUT_SOURCE", "CLAGENTIC_LOADOUT_SKILLS_DIR"):
+                    "CLAGENTIC_LOADOUT_SOURCE", "CLAGENTIC_LOADOUT_SKILLS_DIR",
+                    "CLAGENTIC_LOADOUT_INSTALL_CHANNEL"):
             monkeypatch.delenv(var, raising=False)
         monkeypatch.setenv("HOME", str(self.home))
         monkeypatch.setenv("CLAGENTIC_LOADOUT_SKILLS_DIR", str(tmp_path / "skills"))
@@ -196,6 +198,154 @@ def test_missing_source_path_reports_resolved_value(host: _Host, tmp_path: Path,
 
     assert rc == EXIT_NO_SOURCE
     assert str(missing) in err
+
+
+def _link(path: Path) -> str | None:
+    return os.readlink(path) if path.is_symlink() else None
+
+
+def test_channel_install_then_promotion(host: _Host, tmp_path: Path, capsys) -> None:
+    src = git_source(tmp_path, "src-chan")
+    rc, first, err = host.run(capsys, source=src)
+    assert rc == EXIT_OK, err
+    assert first["channel"] == "live" and first["channel_source"] == "default"
+    live_a = _head(src)
+    live_bin = _link(host.bin / "clagentic-loadout")
+    skill = tmp_path / "skills" / "loadout-init"
+    assert skill.is_dir()
+    shutil.rmtree(skill)
+
+    _commit_marker(src, "b")
+    cand = _head(src)
+    rc, result, err = host.run(capsys, "--channel", "candidate", source=src)
+
+    assert rc == EXIT_OK, err
+    # Lanes read the skills dir whatever channel they follow, so only a release
+    # going live may rewrite it.
+    assert not skill.exists()
+    assert (result["channel"], result["channel_release"]) == ("candidate", cand)
+    assert result["live_release"] == live_a and result["switched"] is False
+    assert _link(host.data / "venv-candidate") == f"venvs/{cand}"
+    assert _link(host.data / "venv") == f"venvs/{live_a}"
+    assert _link(host.bin / "clagentic-loadout") == live_bin
+    chan_link = host.data / "channels" / "candidate" / "bin" / "clagentic-loadout"
+    assert _link(chan_link) == str(host.data / "venv-candidate" / "bin" / "clagentic-loadout")
+    assert host.releases() == sorted([live_a, cand])
+
+    rc, promoted, err = host.run(capsys, "--promote", "candidate", "--build", "smoke 1", source=src)
+
+    assert rc == EXIT_OK, err
+    assert host.live() == cand
+    assert promoted["previous_release"] == live_a and promoted["switched"] is True
+    assert promoted["build"] == "smoke 1"
+    assert len(promoted["promoted_commit"]) == 40 and len(promoted["replaced_live_commit"]) == 40
+    assert promoted["promoted_commit_older_than_live"] is False
+    # Skills copy from the source checkout, which need not match the promoted
+    # release, so a promotion leaves them to a live install.
+    assert not skill.exists()
+    assert host.releases() == sorted([live_a, cand])
+    assert "creating venv" not in err
+
+
+def test_channel_install_over_a_real_directory_fails_and_leaves_it(
+    host: _Host, tmp_path: Path, capsys
+) -> None:
+    src = git_source(tmp_path, "src-realdir")
+    occupied = host.data / "venv-foo"
+    occupied.mkdir(parents=True)
+    (occupied / "keep.txt").write_text("mine")
+
+    rc, result, err = host.run(capsys, "--channel", "foo", source=src)
+
+    assert rc == EXIT_INSTALL_FAILED and result is None
+    assert str(occupied) in err
+    assert (occupied / "keep.txt").read_text() == "mine"
+    assert host.live() is None and host.releases() == []
+
+
+def test_promoting_an_older_commit_switches_and_says_so(host: _Host, tmp_path: Path, capsys) -> None:
+    src = git_source(tmp_path, "src-old")
+    older = _head(src)
+    assert host.run(capsys, "--channel", "candidate", source=src)[0] == EXIT_OK
+    _commit_marker(src, "newer")
+    assert host.run(capsys, source=src)[0] == EXIT_OK
+    newer = _head(src)
+
+    rc, result, err = host.run(capsys, "--promote", "candidate", "--build", "b", source=src)
+
+    assert rc == EXIT_OK, err
+    assert host.live() == older and result["previous_release"] == newer
+    assert result["promoted_commit_older_than_live"] is True
+    assert "older than the live commit" in err
+
+
+@pytest.mark.parametrize("flag", ["--channel", "--promote"])
+def test_blank_channel_flag_is_a_usage_error(host: _Host, tmp_path: Path, capsys, flag: str) -> None:
+    src = git_source(tmp_path, "src-blank")
+
+    rc, result, err = host.run(capsys, flag, " ", source=src)
+
+    assert rc == update_verb.EXIT_USAGE and result is None
+    assert flag in err and "empty" in err
+    assert host.snapshot() == []
+
+
+def test_promotion_proceeds_and_says_order_unknown_when_git_cannot_run(
+    host: _Host, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = git_source(tmp_path, "src-nogit")
+    assert host.run(capsys, "--channel", "candidate", source=src)[0] == EXIT_OK
+    _commit_marker(src, "newer")
+    assert host.run(capsys, source=src)[0] == EXIT_OK
+    real_run = update_verb._run
+
+    def run_without_git(argv):
+        if argv[0] == "git":
+            raise FileNotFoundError("git")
+        return real_run(argv)
+
+    monkeypatch.setattr(update_verb, "_run", run_without_git)
+
+    rc, result, err = host.run(capsys, "--promote", "candidate", "--build", "b", source=src)
+
+    assert rc == EXIT_OK, err
+    assert result["switched"] is True
+    assert result["promoted_commit_older_than_live"] is None
+    assert result["commit_order"] == "unknown"
+
+
+def test_configured_channel_and_force_flag(host: _Host, tmp_path: Path, capsys) -> None:
+    src = git_source(tmp_path, "src-cfg-chan")
+    (host.config / "config.yaml").write_text("update:\n  channel: candidate\n")
+
+    rc, result, err = host.run(capsys, source=src)
+    assert rc == EXIT_OK, err
+    assert (result["channel"], result["channel_source"]) == ("candidate", "config")
+    assert host.live() is None
+
+    rc, forced, err = host.run(capsys, "--channel", "live", source=src)
+    assert rc == EXIT_OK, err
+    assert (forced["channel"], forced["channel_source"]) == ("live", "flag")
+    assert host.live() == _head(src)
+
+
+def test_prune_keeps_live_previous_live_and_channel_releases(
+    host: _Host, tmp_path: Path, capsys
+) -> None:
+    src_a = git_source(tmp_path, "src-a")
+    assert host.run(capsys, source=src_a)[0] == EXIT_OK
+    venvs = host.data / "venvs"
+    for name in ("prev-live", "cand-rel", "old-1", "old-2"):
+        (venvs / name).mkdir()
+    (host.data / "previous-live").write_text("prev-live\n")
+    os.symlink("venvs/cand-rel", host.data / "venv-candidate")
+    src_b = git_source(tmp_path, "src-b")
+    _commit_marker(src_b, "b")
+
+    rc, _result, err = host.run(capsys, "--channel", "other", source=src_b)
+
+    assert rc == EXIT_OK, err
+    assert host.releases() == sorted([_head(src_a), "prev-live", "cand-rel", _head(src_b)])
 
 
 def test_empty_home_without_compensation_is_installer_error(
