@@ -220,7 +220,9 @@ def test_channel_install_then_promotion(host: _Host, tmp_path: Path, capsys) -> 
     rc, result, err = host.run(capsys, "--channel", "candidate", source=src)
 
     assert rc == EXIT_OK, err
-    assert not skill.exists()  # a channel install skips the shared side steps
+    # Lanes read the skills dir whatever channel they follow, so only a release
+    # going live may rewrite it.
+    assert not skill.exists()
     assert (result["channel"], result["channel_release"]) == ("candidate", cand)
     assert result["live_release"] == live_a and result["switched"] is False
     assert _link(host.data / "venv-candidate") == f"venvs/{cand}"
@@ -238,9 +240,31 @@ def test_channel_install_then_promotion(host: _Host, tmp_path: Path, capsys) -> 
     assert promoted["build"] == "smoke 1"
     assert len(promoted["promoted_commit"]) == 40 and len(promoted["replaced_live_commit"]) == 40
     assert promoted["promoted_commit_older_than_live"] is False
-    assert skill.is_dir()  # a promotion runs the same side steps a live install does
+    # The source sits at the promoted commit, so its skills match the release.
+    assert skill.is_dir()
     assert host.releases() == sorted([live_a, cand])
     assert "creating venv" not in err
+
+
+def test_promotion_from_a_source_at_another_commit_switches_but_skips_side_steps(
+    host: _Host, tmp_path: Path, capsys
+) -> None:
+    src = git_source(tmp_path, "src-mismatch")
+    cand = _head(src)
+    assert host.run(capsys, "--channel", "candidate", source=src)[0] == EXIT_OK
+    _commit_marker(src, "moved on")
+    skill = tmp_path / "skills" / "loadout-init"
+    shutil.rmtree(skill, ignore_errors=True)
+
+    rc, result, err = host.run(capsys, "--promote", "candidate", "--build", "b", source=src)
+
+    assert rc == EXIT_OK, err
+    assert host.live() == cand
+    assert not skill.exists()
+    assert result["side_steps_skipped"] is True
+    assert result["side_steps_promoted_commit"] == result["promoted_commit"]
+    assert result["side_steps_source_commit"] != result["promoted_commit"]
+    assert "update --source" in result["side_steps_note"]
 
 
 def test_promoting_an_older_commit_switches_and_says_so(host: _Host, tmp_path: Path, capsys) -> None:

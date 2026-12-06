@@ -14,10 +14,23 @@ import json
 import subprocess
 from datetime import datetime, timezone
 
+import pytest
 import yaml
 
 from tests._gate_repo import make_origin_confirmable
 from tests._support.fakes import branch_tip_response
+
+#: Install-channel resolution rows shared by the loadout-merge and
+#: loadout-post-merge wiring tests:
+#: (user config update.channel, --install-channel, channel, source, forced, exit code).
+INSTALL_CHANNEL_ROWS = [
+    pytest.param(None, None, "live", "default", False, 0, id="nothing-configured-is-live"),
+    pytest.param("candidate", None, "candidate", "config", False, 0, id="config-names-the-channel"),
+    pytest.param("candidate", "live", "live", "flag", True, 0, id="flag-live-forces-past-config"),
+    pytest.param(None, "staging", "staging", "flag", False, 0, id="flag-names-the-channel"),
+    pytest.param(None, "../x", None, None, False, 1, id="unusable-name-is-a-usage-error"),
+    pytest.param("candidate", " ", None, None, False, 1, id="blank-flag-is-a-usage-error"),
+]
 
 FULL_SHA = "a" * 40
 MERGED_SHA = "b" * 40

@@ -4359,7 +4359,13 @@ clagentic-loadout update --promote <channel> --build <text> [--source <checkout>
   having that channel's bin dir on its `PATH`.** `--channel live` installs
   straight to live and is the force option when a channel is configured. Skill
   install, config seeding and the permission rule follow what is live: a channel
-  install skips them, a live install or a promotion runs them.
+  install skips them, a live install runs them, and a promotion runs them only
+  when the source checkout is clean and at the promoted release's recorded
+  commit. From any other source (or when either commit is unknown) the switch
+  still happens, the side steps are skipped, and the result carries
+  `side_steps_skipped: true` with `side_steps_source_commit`,
+  `side_steps_promoted_commit` and a note to run `update --source` with a checkout
+  at the promoted commit.
   Channel names are letters, digits, `_` and `-`, starting with a letter or
   digit. Other installer tiers (pipx, uv, pip) have no per-release venvs; they
   say a channel is unsupported and install as before.

@@ -59,7 +59,9 @@
 # live release (recorded in DATA_DIR/previous-live) and every channel's current
 # release. Skill install, config seeding and the permission rule are shared
 # state that follows what is live: they run after a live install and after a
-# promotion, and are skipped for a channel install.
+# promotion whose source checkout is clean and at the promoted release's commit
+# (otherwise they would copy files that do not match the release); a channel
+# install and a promotion from another commit skip them, and say so.
 #
 # One-time migration: an install that predates this layout has a real
 # DIRECTORY at DATA_DIR/venv, and a symlink cannot be renamed over a non-empty
@@ -322,6 +324,8 @@ PROMOTE_CHANNEL=""
 # reported instead of reading as "not given".
 CHANNEL_FLAG_GIVEN=0
 PROMOTE_FLAG_GIVEN=0
+# 1 when a promotion's source checkout is not at the promoted release's commit.
+PROMOTE_SIDE_STEPS_SKIPPED=0
 
 _usage() {
     cat <<'EOF'
@@ -1281,6 +1285,21 @@ if [ "$INSTALLER" = "venv" ] && [ -n "$PROMOTE_CHANNEL" ]; then
     # Promotion: repoint live at the channel's current release. Nothing is built
     # or verified here; the release was verified when it was installed.
     _current_id="$(_link_release "$VENV_DIR")"
+    # The side steps (skills, config seeding, permission rule) copy from SOURCE_PATH,
+    # so they only match the promoted release when the source checkout is clean and
+    # at the commit that release was built from.
+    _prom_commit="$(sed -n 's/^commit=//p' "$RELEASE_DIR/clagentic-loadout-source-commit" 2>/dev/null | head -n 1)"
+    _src_state="$(_source_git_state)"
+    _src_commit=""
+    if [ -n "$_src_state" ] && [ "${_src_state##* }" = "0" ]; then
+        _src_commit="${_src_state%% *}"
+    fi
+    PROMOTE_SIDE_STEPS_SKIPPED=0
+    if [ -z "$_src_commit" ] || [ -z "$_prom_commit" ] || [ "$_prom_commit" = "unknown" ] \
+        || [ "$_src_commit" != "$_prom_commit" ]; then
+        PROMOTE_SIDE_STEPS_SKIPPED=1
+        echo "$PROG: promotion side steps skipped: source commit ${_src_commit:-unknown} differs from promoted commit ${_prom_commit:-unknown}; run 'clagentic-loadout update --source <checkout at the promoted commit>' to install the matching skills." >&2
+    fi
     if [ "$_current_id" = "$RELEASE_ID" ]; then
         echo "$PROG: $VENV_DIR already points at release $RELEASE_ID; nothing to switch." >&2
     else
@@ -1519,11 +1538,14 @@ _install_skills() {
 
 # Skills, config seeding and the permission rule are shared state every lane
 # reads, so they follow what is live: they run after a live install and after a
-# promotion (which makes a release live), never for a channel install.
+# promotion (which makes a release live) from a source at the promoted commit,
+# never for a channel install.
 _LIVE_INSTALL=1
 if [ "$CHANNEL" != "live" ]; then
     _LIVE_INSTALL=0
     echo "$PROG: channel install -- skipping skill install, config seeding and the permission rule (they run when a release goes live)." >&2
+elif [ "$PROMOTE_SIDE_STEPS_SKIPPED" -eq 1 ]; then
+    _LIVE_INSTALL=0
 else
     _install_skills
 fi
@@ -1853,7 +1875,7 @@ _seed_rules_key() {
 if [ "$NO_SEED_CONFIG" -eq 1 ]; then
     echo "$PROG: --no-seed-config -- skipping git-host config seeding." >&2
 elif [ "$_LIVE_INSTALL" -eq 0 ]; then
-    echo "$PROG: channel install -- skipping config seeding." >&2
+    echo "$PROG: channel install or mismatched promotion source -- skipping config seeding." >&2
 else
     _seed_git_host_config
     _seed_rules_key groups_file "$GROUPS_FILE" groups-file

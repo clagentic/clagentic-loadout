@@ -46,6 +46,7 @@ from clagentic_loadout.merge import verb
 from clagentic_loadout.transport import provider_config
 from tests._gate_repo import CONFIRMABLE_GITHUB_ORIGIN, make_origin_confirmable, seed_base_commit
 from tests._merge_support import (
+    INSTALL_CHANNEL_ROWS,
     SEEDED_BASE as _SEEDED_BASE,
     AllowingAuthorityProvider as _AllowingAuthorityProvider,
     RecordingTokenProvider as _RecordingTokenProvider,
@@ -726,15 +727,10 @@ class TestDeploymentEnvOverrideSeamWiring:
         assert marker.read_text() == "injected-value"
 
     @pytest.mark.parametrize(
-        "configured, flag, channel, source",
-        [
-            pytest.param(None, None, "live", "default", id="nothing-configured-is-live"),
-            pytest.param("candidate", None, "candidate", "config", id="config-names-the-channel"),
-            pytest.param("candidate", "live", "live", "flag", id="flag-live-forces-past-config"),
-        ],
+        "configured, flag, channel, source, forced, exit_code", INSTALL_CHANNEL_ROWS
     )
     def test_install_channel_reaches_step_env_placeholder_and_result(
-        self, tmp_path, monkeypatch, capsys, configured, flag, channel, source
+        self, tmp_path, monkeypatch, capsys, configured, flag, channel, source, forced, exit_code
     ):
         _init_repo_with_origin(tmp_path)
         marker = tmp_path / "channel.txt"
@@ -766,11 +762,15 @@ class TestDeploymentEnvOverrideSeamWiring:
             authority_provider=_AllowingAuthorityProvider(),
             opener=_make_opener(),
         )
-        assert code == verb.EXIT_OK
+        assert code == exit_code
+        if exit_code != 0:
+            assert not marker.exists()
+            return
         assert marker.read_text() == f"{channel},{channel}"
         out = capsys.readouterr().out
         result = json.loads(next(ln for ln in out.splitlines() if ln.startswith("{")))
         assert (result["install_channel"], result["install_channel_source"]) == (channel, source)
+        assert result.get("install_channel_forced", False) is forced
 
 
 class TestGitWorkingTreeConfigRootSplit:

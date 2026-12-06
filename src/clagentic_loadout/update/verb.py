@@ -73,6 +73,9 @@ _INSTALLER_EXIT_INSTALL_FAILED = 3
 _INSTALLER_RELATIVE = Path("scripts") / "install.sh"
 _PLAN_KEYS = ("data_dir", "bin_dir", "release_id", "current_release")
 _PREVIOUS_RE = re.compile(r"\(previous: ([^)]*)\)")
+_SIDE_STEPS_SKIPPED_RE = re.compile(
+    r"promotion side steps skipped: source commit (\S+) differs from promoted commit (\S+?);"
+)
 #: File at the root of each venv-tier release holding `commit=<sha>`.
 _SOURCE_COMMIT_FILE = "clagentic-loadout-source-commit"
 
@@ -486,6 +489,16 @@ def _run_promote(
     if found:
         previous = None if found.group(1) == "none" else found.group(1)
     live = _live_release(data_dir)
+    skipped = _SIDE_STEPS_SKIPPED_RE.search(proc.stderr)
+    extra["side_steps_skipped"] = skipped is not None
+    if skipped:
+        extra["side_steps_source_commit"] = skipped.group(1)
+        extra["side_steps_promoted_commit"] = skipped.group(2)
+        extra["side_steps_note"] = (
+            "skills, config seeding and the permission rule were not run: the source "
+            "is not at the promoted commit; run update --source with a checkout at "
+            "the promoted commit"
+        )
     return EXIT_OK, _result(
         previous=previous, live=live, verified=None, switched=live != current,
         plan=plan, source=source, extra=extra,

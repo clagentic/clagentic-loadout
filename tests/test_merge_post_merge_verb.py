@@ -39,6 +39,7 @@ from clagentic_loadout.transport import provider_config
 from clagentic_loadout.transport.credential_provider import CredentialProviderError
 from tests._gate_repo import CONFIRMABLE_GITHUB_ORIGIN, make_origin_confirmable
 from tests._merge_support import (
+    INSTALL_CHANNEL_ROWS,
     make_post_merge_github_opener as _make_github_opener,
     make_post_merge_opener as _make_opener,
     post_merge_base_args as _base_args,
@@ -713,19 +714,8 @@ _CHANNEL_STEP = (
     "json.dumps([os.environ.get('CLAGENTIC_LOADOUT_INSTALL_CHANNEL'), sys.argv[2]]))"
 )
 
-#: (user config update.channel, --install-channel, expected channel, source, forced, exit code)
-_CHANNEL_ROWS = [
-    pytest.param(None, None, "live", "default", False, 0, id="nothing-configured-is-live"),
-    pytest.param("candidate", None, "candidate", "config", False, 0, id="config-names-the-channel"),
-    pytest.param("candidate", "live", "live", "flag", True, 0, id="flag-live-forces-past-config"),
-    pytest.param(None, "staging", "staging", "flag", False, 0, id="flag-names-the-channel"),
-    pytest.param(None, "../x", None, None, False, 1, id="unusable-name-is-a-usage-error"),
-    pytest.param("candidate", " ", None, None, False, 1, id="blank-flag-is-a-usage-error"),
-]
-
-
 @pytest.mark.parametrize(
-    "configured, flag, channel, source, forced, code", _CHANNEL_ROWS
+    "configured, flag, channel, source, forced, code", INSTALL_CHANNEL_ROWS
 )
 def test_install_channel_reaches_the_step_and_the_result(
     tmp_path, monkeypatch, capsys, configured, flag, channel, source, forced, code
