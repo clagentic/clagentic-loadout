@@ -207,6 +207,17 @@ def test_launch_channel_data_dir_resolution(tmp_path, monkeypatch, use_home_env)
     assert calls[0][2]["PATH"].split(os.pathsep)[0] == str(data_dir / "channels" / "cand" / "bin")
 
 
+def test_launch_channel_relative_data_dir_puts_an_absolute_bin_dir_on_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rc, calls, *_ = _channel_run(
+        tmp_path, monkeypatch, ["--channel", "cand", "--data-dir", "data"]
+    )
+    assert rc == 0
+    first = calls[0][2]["PATH"].split(os.pathsep)[0]
+    assert os.path.isabs(first)
+    assert first == str(tmp_path / "data" / "channels" / "cand" / "bin")
+
+
 def test_launch_channel_live_changes_nothing(tmp_path, monkeypatch):
     rc, calls, home, _, runtime_bin = _channel_run(tmp_path, monkeypatch, ["--channel", "live"])
     assert rc == 0

@@ -24,16 +24,18 @@ class DataDirError(ValueError):
 
 
 def resolve_data_dir(flag: str | None, *, env: Mapping[str, str]) -> Path:
-    """*flag*, else ``env[CLAGENTIC_LOADOUT_HOME]``, else the HOME default."""
+    """*flag*, else ``env[CLAGENTIC_LOADOUT_HOME]``, else the HOME default. The
+    result is absolute: a relative value is anchored at the current directory
+    once, so a consumer that exports it (PATH) survives a later chdir."""
     for value in (flag, env.get(ENV_DATA_DIR)):
         if value is not None and value.strip():
-            return Path(value.strip())
+            return Path(value.strip()).absolute()
     home = env.get("HOME", "").strip()
     if not home:
         raise DataDirError(
             f"no data dir: pass --data-dir, or set {ENV_DATA_DIR} or HOME"
         )
-    return Path(home).joinpath(*_DEFAULT_PARTS)
+    return Path(home).joinpath(*_DEFAULT_PARTS).absolute()
 
 
 def channel_bin_dir(data_dir: Path, channel: str) -> Path:

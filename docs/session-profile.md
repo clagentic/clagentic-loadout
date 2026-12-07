@@ -308,11 +308,13 @@ every variable is passed unchanged except PATH, which becomes
 `<data dir>/channels/NAME/bin` followed by the PATH the launcher had.
 
 - The data dir resolves as `scripts/install.sh` resolves it: `--data-dir`, else
-  `CLAGENTIC_LOADOUT_HOME`, else `$HOME/.local/share/clagentic/loadout`.
+  `CLAGENTIC_LOADOUT_HOME`, else `$HOME/.local/share/clagentic/loadout`. A relative value
+  is made absolute against the launcher's working directory, so the PATH entry survives a
+  later change of directory.
 - The name follows the install channel rule (letters, digits, `_` and `-`, starting with
   a letter or digit). `--channel live` prepends nothing, since `live` is the default bin dir.
-- A bin dir that does not exist, or has no executable `clagentic-loadout` (a regular file the caller can run, as PATH
-  lookup requires), is a launcher usage failure:
+- A bin dir that does not exist, or has no executable `clagentic-loadout` (one that PATH lookup finds in that
+  directory), is a launcher usage failure:
   stderr names the resolved path and the reason, nothing is started, no layer file is written, and the
   exit code is 115. An invalid or empty name exits 1.
 - Without `--channel`, argv and environment are exactly as before, and the `update.channel`
