@@ -32,13 +32,17 @@ class RemoteIdentity(NamedTuple):
     An owner of one segment is ``owner`` text. An owner of several segments (a GitLab
     subgroup, an Azure DevOps path) is never text: ``owner`` is None and
     ``owner_digest`` is the sha256 of its lowercased, ``/``-joined segments, because
-    a path segment can carry a credential."""
+    a path segment can carry a credential.
+
+    ``port_known`` is False for a record written before ports were recorded: its port
+    is unknown, not absent, so ``same_remote`` ignores the port on that side."""
 
     host: str
     port: int | None
     owner: str | None
     name: str
     owner_digest: str | None = None
+    port_known: bool = True
 
     @property
     def label(self) -> str:
@@ -108,7 +112,8 @@ def _text(value: object) -> str | None:
 
 def identity_from_record(remote: object) -> RemoteIdentity | None:
     """The identity of a recorded ``remote`` parts object (schema 2 or 3), or None
-    when it is not one. A record without ``port`` names no port; a nested owner is
+    when it is not one. A schema 3 record always carries ``port`` (null for none); a
+    record without the key predates ports, so its port is unknown. A nested owner is
     recorded as ``owner_digest`` with a null ``owner``."""
     if not isinstance(remote, Mapping):
         return None
@@ -119,7 +124,20 @@ def identity_from_record(remote: object) -> RemoteIdentity | None:
     port = remote.get("port")
     if port is not None and (isinstance(port, bool) or not isinstance(port, int)):
         return None
-    return RemoteIdentity(host, port, owner, name, digest)
+    return RemoteIdentity(host, port, owner, name, digest, "port" in remote)
 
 
-__all__ = ["RemoteIdentity", "identity_from_record", "parse_remote_parts"]
+def same_remote(left: RemoteIdentity, right: RemoteIdentity) -> bool:
+    """Whether two identities name one remote. Ports are compared only when both are
+    known; an unknown port (a pre-schema-3 record) matches any port."""
+    if left.port_known and right.port_known:
+        return left == right
+    return (left.host, left.owner, left.owner_digest, left.name) == (
+        right.host,
+        right.owner,
+        right.owner_digest,
+        right.name,
+    )
+
+
+__all__ = ["RemoteIdentity", "identity_from_record", "parse_remote_parts", "same_remote"]

@@ -16,7 +16,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from clagentic_loadout.repo_test.remote_parts import RemoteIdentity, identity_from_record, parse_remote_parts
+from clagentic_loadout.repo_test.remote_parts import (
+    RemoteIdentity,
+    identity_from_record,
+    parse_remote_parts,
+    same_remote,
+)
 
 SHA_ARG_RE = re.compile(r"\A[0-9a-fA-F]{7,40}\Z")
 
@@ -65,7 +70,8 @@ def repo_matches(repo: Mapping[str, Any], wanted: str) -> bool:
             identities.update({f"{identity.owner}/{identity.name}", identity.label})
         # The full identity: a port is part of it, so host:8443/o/r is not host/o/r. A
         # nested owner is compared by digest, so only a URL or host/owner/.../name names it.
-        if _wanted_identity(wanted) == identity:
+        named = _wanted_identity(wanted)
+        if named is not None and same_remote(named, identity):
             return True
     if wanted in identities:
         return True

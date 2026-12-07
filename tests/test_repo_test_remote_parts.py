@@ -59,7 +59,7 @@ def test_url_shapes(url: str, host: str | None, port: int | None, owner: str, na
     parts = remote_parts(url)
     assert (parts is None) == (expected is None)
     if parts is not None:
-        assert "tok-en" not in repr(parts) and ("port" in parts) == (port is not None)
+        assert "tok-en" not in repr(parts) and parts["port"] == port
         if "/" in owner:
             assert parts["owner"] is None and parts["owner_digest"] == _digest(owner)
             assert not any(segment in repr(parts) for segment in owner.split("/") if len(segment) > 2)
@@ -80,7 +80,9 @@ def test_the_two_segment_shapes_agree_with_parse_origin_url(
 RECORDS = [
     ({"remote_url": f"https://{H}/o/r.git"}, RemoteIdentity(H, None, "o", "r")),
     ({"remote_url": f"https://{H}:8443/o/r.git"}, RemoteIdentity(H, 8443, "o", "r")),
-    ({"remote": {"host": H, "owner": "o", "name": "r"}}, RemoteIdentity(H, None, "o", "r")),
+    # No port key: the record predates ports, so its port is unknown, not absent.
+    ({"remote": {"host": H, "owner": "o", "name": "r"}}, RemoteIdentity(H, None, "o", "r", None, False)),
+    ({"remote": {"host": H, "port": None, "owner": "o", "name": "r"}}, RemoteIdentity(H, None, "o", "r")),
     (
         {"remote": {"host": H, "port": 8443, "owner": None, "owner_digest": _digest("g/s"), "name": "r"}},
         RemoteIdentity(H, 8443, None, "r", _digest("g/s")),
@@ -101,7 +103,7 @@ def test_schema_1_2_and_3_records_read_back(repo: dict, identity: RemoteIdentity
         assert identity_from_record(repo["remote"]) == identity
 
 
-NESTED = {"remote": {"host": H, "owner": None, "owner_digest": _digest("g/s"), "name": "r"}}
+NESTED = {"remote": {"host": H, "port": None, "owner": None, "owner_digest": _digest("g/s"), "name": "r"}}
 
 
 @pytest.mark.parametrize(
@@ -111,7 +113,8 @@ NESTED = {"remote": {"host": H, "owner": None, "owner_digest": _digest("g/s"), "
         ({"remote": {"host": H, "port": 8443, "owner": "o", "name": "r"}}, f"https://{H}:8443/o/r.git", True),
         ({"remote": {"host": H, "port": 8443, "owner": "o", "name": "r"}}, f"{H}/o/r", False),
         ({"remote": {"host": H, "port": 8443, "owner": "o", "name": "r"}}, f"https://{H}:9443/o/r.git", False),
-        ({"remote": {"host": H, "owner": "o", "name": "r"}}, f"{H}:8443/o/r", False),
+        ({"remote": {"host": H, "port": None, "owner": "o", "name": "r"}}, f"{H}:8443/o/r", False),
+        ({"remote": {"host": H, "owner": "o", "name": "r"}}, f"{H}:8443/o/r", True),
         (NESTED, f"https://{H}/g/s/r.git", True),
         (NESTED, f"git@{H}:g/s/r.git", True),
         (NESTED, f"{H}/G/S/r", True),

@@ -45,6 +45,7 @@ from clagentic_loadout.repo_test.go_test_json import GoStreamError
 from clagentic_loadout.repo_test.go_test_json import parse_failed_cases as parse_go_failed_cases
 from clagentic_loadout.repo_test.junit import ID_SCHEME, JunitError, parse_collected_ids, parse_failed_cases
 from clagentic_loadout.repo_test.provenance import toplevel
+from clagentic_loadout.repo_test.remote_parts import RemoteIdentity, same_remote
 from clagentic_loadout.repo_test.repo_match import (
     SHA_ARG_RE,
     legacy_remote_text,
@@ -541,7 +542,11 @@ def _repo_check(head: RunRecord, base: RunRecord) -> str:
     else:
         head_remote, base_remote = recorded_remote(head.repo), recorded_remote(base.repo)
     if head_remote is not None and base_remote is not None:
-        if head_remote != base_remote:
+        if isinstance(head_remote, RemoteIdentity) and isinstance(base_remote, RemoteIdentity):
+            differ = not same_remote(head_remote, base_remote)
+        else:
+            differ = head_remote != base_remote
+        if differ:
             # Parsed parts only: legacy text may carry what the parts never do.
             raise _refuse_different(head, base, _remote_shown(head), _remote_shown(base))
         return REPO_SAME

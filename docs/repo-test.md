@@ -156,7 +156,7 @@ recorded in `result.json` as the optional `failure_log_tail`, so a detached run 
 with `test report --summary`.
 
 Every run records: the repository (top-level path, name, and the origin remote as parsed
-parts `remote: {host, port, owner, name}`, with `port` present only when the URL names one and
+parts `remote: {host, port, owner, name}`, with `port` null when the URL names none and
 `owner` the single path segment before the name; an owner of several segments (a GitLab subgroup
 `group/sub`, an Azure DevOps `org/project/_git`) is recorded as `owner_digest`, the sha256 of its
 lowercased `/`-joined segments, with `owner` null, because a path segment can carry a credential; the
@@ -298,7 +298,9 @@ below).
   `--repo` narrows `latest` to one repository, by path, name, `owner/name` or remote URL.
   Records written before the provenance schema moved to version 2 hold `remote_url` text
   instead of `remote` parts, and version 2 records have no `port`; schemas 1, 2 and 3 stay
-  readable and matchable and are never rewritten. Without `--repo`,
+  readable and matchable and are never rewritten. A record without a `port` key has an
+  unknown port, and a comparison with it (`--diff`, `--repo`) ignores the port; two known
+  ports that differ are two repositories. Without `--repo`,
   `latest` is scoped to the git repository holding the current directory (stated on stderr);
   when the current directory is in no git work tree and runs are on record for more than one
   repository, it exits `78` naming them and asking for `--repo`. With one repository on record
