@@ -36,7 +36,7 @@ from clagentic_loadout._version import get_version
 from clagentic_loadout.acquire import verb as acquire_verb
 from clagentic_loadout.ci import verb as ci_verb
 from clagentic_loadout.config_show import verb as config_show_verb
-from clagentic_loadout.cli import EXIT_UMBRELLA_USAGE, main as umbrella_main
+from clagentic_loadout.cli import EXIT_UMBRELLA_USAGE, _GROUPED_VERBS, main as umbrella_main
 from clagentic_loadout.doctor import cli as doctor_cli
 from clagentic_loadout.interface import verb as interface_verb
 from clagentic_loadout.merge import close_verb as merge_close_verb
@@ -234,6 +234,36 @@ def test_umbrella_unknown_grouped_subverb_reports_reserved_exit_code(capsys) -> 
     assert rc == EXIT_UMBRELLA_USAGE
     err = capsys.readouterr().err
     assert "release not-a-real-subverb" in err
+
+
+_GROUP_NAMES = sorted(_GROUPED_VERBS)
+
+
+@pytest.mark.parametrize("group", _GROUP_NAMES)
+@pytest.mark.parametrize("flag", ["--help", "-h"])
+def test_umbrella_group_help_lists_subverbs(group: str, flag: str, capsys) -> None:
+    rc = umbrella_main([group, flag])
+    assert rc == 0
+    out = capsys.readouterr().out
+    for child, (summary, _fn) in _GROUPED_VERBS[group].items():
+        assert child in out
+        assert summary in out
+    assert f"{group} <subverb> --help" in out
+
+
+@pytest.mark.parametrize("group", _GROUP_NAMES)
+@pytest.mark.parametrize("extra", [[], ["not-a-real-subverb"]], ids=["bare", "unknown"])
+def test_umbrella_group_usage_error_names_group(group: str, extra: list[str], capsys) -> None:
+    rc = umbrella_main([group, *extra])
+    assert rc == EXIT_UMBRELLA_USAGE
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "unknown verb" not in captured.err.lower()
+    assert group in captured.err
+    if extra:
+        assert extra[0] in captured.err
+    for child in _GROUPED_VERBS[group]:
+        assert child in captured.err
 
 
 @pytest.mark.parametrize(
