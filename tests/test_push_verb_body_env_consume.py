@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import sys
 import urllib.error
 
@@ -127,6 +128,72 @@ class TestPreRemoteRefusalKeepsStagedBody:
         assert code == verb.EXIT_OK
         assert sent[0]["body"] == _BODY
         assert not _still_staged(create_branch=branch)
+
+    def test_pre_push_hook_refusal_keeps_the_pair_and_the_retry_reads_it(
+        self, repo_with_remote, monkeypatch, capsys
+    ):
+        repo, _remote = repo_with_remote
+        branch = verb.git_coords.current_branch(repo)
+        _stage_create(repo)
+        hook = repo / ".git" / "hooks" / "pre-push"
+        hook.write_text("#!/bin/sh\necho 'local gate refused' 1>&2\nexit 1\n")
+        hook.chmod(0o755)
+        argv = ["--repo-path", str(repo), "--platform", "forgejo", "--title", "feat: t", "--body-env"]
+
+        code = _run_main(
+            argv, token_provider=_RecordingTokenProvider(),
+            opener=_capturing_opener([]), monkeypatch=monkeypatch,
+        )
+        assert code == verb.EXIT_PUSH_FAILED
+        assert _still_staged(create_branch=branch)
+        err = capsys.readouterr().err
+        assert "left as staged" in err
+        assert not [p for p in body_env._resolve_staging_dir().iterdir() if ".claim-" in p.name]
+
+        hook.unlink()
+        sent: list = []
+        code = _run_main(
+            argv, token_provider=_RecordingTokenProvider(),
+            opener=_capturing_opener(sent), monkeypatch=monkeypatch,
+        )
+        assert code == verb.EXIT_OK
+        assert sent[0]["body"] == _BODY
+        assert not _still_staged(create_branch=branch)
+
+    def test_pre_push_hook_refusal_with_a_newer_stage_keeps_the_newer_one(
+        self, repo_with_remote, monkeypatch, capsys
+    ):
+        repo, _remote = repo_with_remote
+        branch = verb.git_coords.current_branch(repo)
+        _stage_create(repo)
+        hook = repo / ".git" / "hooks" / "pre-push"
+        # The hook runs after the claim, so it stages the newer pair itself.
+        newer = json.dumps({"body": "the newer body"})
+        # git runs hooks with a scrubbed environment, so the root and the
+        # import path are passed explicitly.
+        src_root = pathlib.Path(body_env.__file__).resolve().parents[2]
+        hook.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s' '{newer}' | "
+            f"TMPDIR='{os.environ['TMPDIR']}' PYTHONPATH='{src_root}' "
+            f"{sys.executable} -c \"import sys; from clagentic_loadout.transport import body_env; "
+            f"body_env.stage_caller_body(caller='{_CALLER}', body_bytes=sys.stdin.buffer.read(), "
+            f"create_branch='{branch}')\"\n"
+            "exit 1\n"
+        )
+        hook.chmod(0o755)
+
+        code = _run_main(
+            ["--repo-path", str(repo), "--platform", "forgejo", "--title", "feat: t", "--body-env"],
+            token_provider=_RecordingTokenProvider(),
+            opener=_capturing_opener([]), monkeypatch=monkeypatch,
+        )
+        assert code == verb.EXIT_PUSH_FAILED
+        assert "newer pair" in capsys.readouterr().err
+        assert body_env.read_caller_body_bytes(
+            caller=_CALLER, expect_create_branch=branch, consume=False
+        ) == newer.encode("utf-8")
+        assert not [p for p in body_env._resolve_staging_dir().iterdir() if ".claim-" in p.name]
 
     def test_body_staged_by_draft_form_is_consumed_by_push(
         self, repo_with_remote, monkeypatch
@@ -327,7 +394,9 @@ class TestConsumedOnceARemoteWriteIsAttempted:
         assert code == verb.EXIT_OK
         assert not _still_staged(create_branch=branch)
 
-    def test_remote_push_failure_still_consumes(self, repo_with_remote, monkeypatch):
+    def test_unreachable_remote_never_reached_transport_keeps_the_pair(
+        self, repo_with_remote, monkeypatch
+    ):
         repo, _remote = repo_with_remote
         branch = verb.git_coords.current_branch(repo)
         _git(["config", "remote.origin.pushurl", str(repo.parent / "does-not-exist.git")], repo)
@@ -339,7 +408,26 @@ class TestConsumedOnceARemoteWriteIsAttempted:
             monkeypatch=monkeypatch,
         )
         assert code == verb.EXIT_PUSH_FAILED
+        assert _still_staged(create_branch=branch)
+
+    def test_remote_rejection_consumes_and_says_why(
+        self, repo_with_remote, monkeypatch, capsys
+    ):
+        repo, remote = repo_with_remote
+        branch = verb.git_coords.current_branch(repo)
+        hook = remote / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\necho 'remote gate refused' 1>&2\nexit 1\n")
+        hook.chmod(0o755)
+        _stage_create(repo)
+        code = _run_main(
+            ["--repo-path", str(repo), "--platform", "forgejo", "--title", "feat: t", "--body-env"],
+            token_provider=_RecordingTokenProvider(),
+            opener=_capturing_opener([]),
+            monkeypatch=monkeypatch,
+        )
+        assert code == verb.EXIT_PUSH_FAILED
         assert not _still_staged(create_branch=branch)
+        assert "was not kept" in capsys.readouterr().err
 
     def test_dry_run_keeps_staged_body(self, repo_with_remote, monkeypatch, capsys):
         repo, _remote = repo_with_remote

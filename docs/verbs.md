@@ -329,8 +329,19 @@ its first remote write (the git push on the create path, the PR update on
 `--update-pr`). Any refusal before that point (missing `--repo`, platform,
 namespace or host guard, title or task-id gate, verification failure, token
 failure) leaves the pair in place and says so, so the corrected invocation
-needs no re-stage. Once a remote write has been attempted the pair is gone
-whatever the outcome, and two invocations cannot both use one staged body.
+needs no re-stage. On the create path the git push itself is covered too:
+the pair is claimed just before it, and a push that fails before any ref
+reached the remote (a local `pre-push` hook refusal, an unreachable remote,
+a hermeticity refusal raised before git runs; `reached_transport` is false)
+returns the pair to its slot and the failure message says it was kept. If a
+newer pair was staged for the same binding in the meantime, that newer pair
+wins untouched and the claimed copy is deleted, and the message says so. A
+push that reached the remote transport spends the pair whatever the
+outcome, the message says why, and the retry must re-stage. Once a PR call
+has been attempted the pair is gone whatever the outcome, and two
+invocations cannot both use one staged body. A pair whose bytes changed
+between the read and the claim is deleted and the push exits
+`EXIT_BODY_ENV_UNAVAILABLE`.
 
 **Abandonment:** the consume-on-read guarantee above only covers a stage
 that is later actually read. A stage followed by a crash/kill/guard-denial
