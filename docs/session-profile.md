@@ -299,6 +299,27 @@ command that is not on PATH exits 115 with a message naming the command and wher
 came from (the flag, the config value or the default). `clagentic: console` is an
 optional second launch path only; nothing here depends on it.
 
+### Launching from an install channel
+
+`launch --channel NAME [--data-dir DIR]` runs the runtime with the channel's console
+scripts first on PATH, so a session, its subagents and a resumed session resolve
+`clagentic-loadout` to that channel's build. The exec carries an explicit environment:
+every variable is passed unchanged except PATH, which becomes
+`<data dir>/channels/NAME/bin` followed by the PATH the launcher had.
+
+- The data dir resolves as `scripts/install.sh` resolves it: `--data-dir`, else
+  `CLAGENTIC_LOADOUT_HOME`, else `$HOME/.local/share/clagentic/loadout`. A relative value
+  is made absolute against the launcher's working directory, so the PATH entry survives a
+  later change of directory.
+- The name follows the install channel rule (letters, digits, `_` and `-`, starting with
+  a letter or digit). `--channel live` prepends nothing, since `live` is the default bin dir.
+- A bin dir that does not exist, or has no executable `clagentic-loadout` (one that PATH lookup finds in that
+  directory), is a launcher usage failure:
+  stderr names the resolved path and the reason, nothing is started, no layer file is written, and the
+  exit code is 115. An invalid or empty name exits 1.
+- Without `--channel`, argv and environment are exactly as before, and the `update.channel`
+  config key is never read by `launch`.
+
 The settings file carries the sandbox block and the additional directories into the
 session, a spawned agent and a resumed session alike, the same as the flag does on the
 command line. A bare by-name start of an agent is an ordinary session: its permissions,
@@ -350,6 +371,6 @@ refused. Whether that scope is acceptable is the deployment's decision; set
 | 0 | ok, including the missing-config report |
 | 1 | usage error |
 | 114 | a `session_profile` value is malformed |
-| 115 | the runtime command is not on PATH |
+| 115 | the runtime command is not on PATH, or the `--channel` bin dir has no executable `clagentic-loadout` |
 | 116 | the layer could not be written |
 | 117 | the runtime could not be started |
