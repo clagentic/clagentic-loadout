@@ -2,8 +2,9 @@
 
 Shared by ``test run --expect-repo`` and ``test report --repo`` so both sides
 apply one rule: a name matches a recorded path, name, ``owner/name`` or ``host/owner/name`` of the
-remote (``host:port/owner/name`` when it has a port; the owner may be a nested path), or a
-remote URL that parses to the same host, port, owner and name; a filesystem
+remote (``host:port/owner/name`` when it has a port), or a remote URL or
+``host/owner/name`` string that parses to the same host, port, owner and name (a nested
+owner is compared by digest, so only the URL or host form names it, never ``owner/name``); a filesystem
 path matches when it resolves to the recorded path. A record written before the
 remote was recorded as parsed parts holds ``remote_url`` text and still matches.
 """
@@ -42,6 +43,14 @@ def legacy_remote_text(repo: Mapping[str, Any]) -> str | None:
     return legacy if isinstance(legacy, str) and legacy else None
 
 
+def _wanted_identity(wanted: str) -> RemoteIdentity | None:
+    """The identity a ``--repo`` value names: a remote URL, or ``host[:port]/owner/name``."""
+    if "://" in wanted or "@" in wanted:
+        return parse_remote_parts(wanted)
+    # Without a scheme or userinfo, ``host:8443/o/r`` names a port, not an SCP path.
+    return parse_remote_parts(f"https://{wanted}") or parse_remote_parts(wanted)
+
+
 def repo_matches(repo: Mapping[str, Any], wanted: str) -> bool:
     """True when *wanted* names the recorded repository *repo*."""
     identities: set[Any] = {repo.get("path"), repo.get("name")}
@@ -51,9 +60,12 @@ def repo_matches(repo: Mapping[str, Any], wanted: str) -> bool:
         identities.add(legacy.rstrip("/").removesuffix(".git").rsplit("/", 1)[-1])
     identity = recorded_remote(repo)
     if identity is not None:
-        identities.update({identity.name, f"{identity.owner}/{identity.name}", identity.label})
-        # The full identity: a port is part of it, so host:8443/o/r is not host/o/r.
-        if parse_remote_parts(wanted) == identity:
+        identities.add(identity.name)
+        if identity.owner is not None:
+            identities.update({f"{identity.owner}/{identity.name}", identity.label})
+        # The full identity: a port is part of it, so host:8443/o/r is not host/o/r. A
+        # nested owner is compared by digest, so only a URL or host/owner/.../name names it.
+        if _wanted_identity(wanted) == identity:
             return True
     if wanted in identities:
         return True

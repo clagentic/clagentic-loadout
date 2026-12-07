@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from clagentic_loadout.git_origin import parse_origin_url
@@ -37,14 +39,29 @@ SHAPES = [
 ]
 
 
+def _digest(owner: str) -> str:
+    return hashlib.sha256(owner.lower().encode()).hexdigest()
+
+
+def _identity(host: str, port: int | None, owner: str, name: str) -> RemoteIdentity:
+    """One owner segment is text; several are only a digest."""
+    if "/" in owner:
+        return RemoteIdentity(host, port, None, name, _digest(owner))
+    return RemoteIdentity(host, port, owner, name)
+
+
 @pytest.mark.parametrize(("url", "host", "port", "owner", "name"), SHAPES)
 def test_url_shapes(url: str, host: str | None, port: int | None, owner: str, name: str) -> None:
-    expected = None if host is None else RemoteIdentity(host, port, owner, name)
+    expected = None if host is None else _identity(host, port, owner, name)
     assert parse_remote_parts(url) == expected
     parts = remote_parts(url)
     assert (parts is None) == (expected is None)
     if parts is not None:
         assert "tok-en" not in repr(parts) and ("port" in parts) == (port is not None)
+        if "/" in owner:
+            assert parts["owner"] is None and parts["owner_digest"] == _digest(owner)
+            assert not any(segment in repr(parts) for segment in owner.split("/") if len(segment) > 2)
+            assert RemoteIdentity(host, port, None, name, _digest(owner.upper())) == expected
 
 
 @pytest.mark.parametrize(("url", "host", "port", "owner", "name"), [s for s in SHAPES if s[1]])
@@ -62,7 +79,12 @@ RECORDS = [
     ({"remote_url": f"https://{H}/o/r.git"}, RemoteIdentity(H, None, "o", "r")),
     ({"remote_url": f"https://{H}:8443/o/r.git"}, RemoteIdentity(H, 8443, "o", "r")),
     ({"remote": {"host": H, "owner": "o", "name": "r"}}, RemoteIdentity(H, None, "o", "r")),
-    ({"remote": {"host": H, "port": 8443, "owner": "g/s", "name": "r"}}, RemoteIdentity(H, 8443, "g/s", "r")),
+    (
+        {"remote": {"host": H, "port": 8443, "owner": None, "owner_digest": _digest("g/s"), "name": "r"}},
+        RemoteIdentity(H, 8443, None, "r", _digest("g/s")),
+    ),
+    ({"remote": {"host": H, "owner": "o", "owner_digest": _digest("g/s"), "name": "r"}}, None),
+    ({"remote": {"host": H, "owner": None, "name": "r"}}, None),
     ({"remote": {"host": H, "port": "8443", "owner": "o", "name": "r"}}, None),
     ({"remote": {"host": H, "owner": "", "name": "r"}}, None),
     ({"remote": None}, None),
@@ -77,6 +99,9 @@ def test_schema_1_2_and_3_records_read_back(repo: dict, identity: RemoteIdentity
         assert identity_from_record(repo["remote"]) == identity
 
 
+NESTED = {"remote": {"host": H, "owner": None, "owner_digest": _digest("g/s"), "name": "r"}}
+
+
 @pytest.mark.parametrize(
     ("repo", "wanted", "matches"),
     [
@@ -85,9 +110,14 @@ def test_schema_1_2_and_3_records_read_back(repo: dict, identity: RemoteIdentity
         ({"remote": {"host": H, "port": 8443, "owner": "o", "name": "r"}}, f"{H}/o/r", False),
         ({"remote": {"host": H, "port": 8443, "owner": "o", "name": "r"}}, f"https://{H}:9443/o/r.git", False),
         ({"remote": {"host": H, "owner": "o", "name": "r"}}, f"{H}:8443/o/r", False),
-        ({"remote": {"host": H, "owner": "g/s", "name": "r"}}, f"https://{H}/g/s/r.git", True),
-        ({"remote": {"host": H, "owner": "g/s", "name": "r"}}, "g/s/r", True),
-        ({"remote": {"host": H, "owner": "g/s", "name": "r"}}, f"{H}/g/s/r", True),
+        (NESTED, f"https://{H}/g/s/r.git", True),
+        (NESTED, f"git@{H}:g/s/r.git", True),
+        (NESTED, f"{H}/G/S/r", True),
+        (NESTED, f"{H}/g/s/r", True),
+        (NESTED, f"{H}/g/t/r", False),
+        (NESTED, f"{H}:8443/g/s/r", False),
+        (NESTED, "g/s/r", False),
+        (NESTED, f"{H}/s/r", False),
         ({"remote_url": f"https://{H}/o/r.git"}, f"{H}/o/r", True),
         ({"remote_url": f"https://{H}/o/r.git"}, f"{H}:8443/o/r", False),
     ],

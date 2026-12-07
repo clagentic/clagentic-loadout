@@ -48,17 +48,20 @@ def _git(root: Path, *args: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def remote_parts(url: str | None) -> dict[str, str | int] | None:
+def remote_parts(url: str | None) -> dict[str, str | int | None] | None:
     """The host, port (when the URL names one), owner and name *url* names, or None
     when it is not an accepted remote shape. Only parsed parts leave this function,
     never any of the URL text, so a credential in the userinfo, query or fragment
-    cannot be recorded."""
+    cannot be recorded. An owner of several path segments is recorded only as
+    ``owner_digest`` (``owner`` null), since any segment could carry a credential."""
     identity = parse_remote_parts(url)
     if identity is None:
         return None
-    parts: dict[str, str | int] = {"host": identity.host}
+    parts: dict[str, str | int | None] = {"host": identity.host}
     if identity.port is not None:
         parts["port"] = identity.port
+    if identity.owner_digest is not None:
+        parts["owner_digest"] = identity.owner_digest
     parts["owner"] = identity.owner
     parts["name"] = identity.name
     return parts

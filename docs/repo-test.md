@@ -157,9 +157,11 @@ with `test report --summary`.
 
 Every run records: the repository (top-level path, name, and the origin remote as parsed
 parts `remote: {host, port, owner, name}`, with `port` present only when the URL names one and
-`owner` the whole path before the last segment (a GitLab subgroup `group/sub`, an Azure DevOps
-`org/project/_git`), or null when the remote is not an accepted URL shape; URL text, userinfo, query and
-fragment are never recorded, so no credential in them can be), the HEAD commit, whether the tree had uncommitted
+`owner` the single path segment before the name; an owner of several segments (a GitLab subgroup
+`group/sub`, an Azure DevOps `org/project/_git`) is recorded as `owner_digest`, the sha256 of its
+lowercased `/`-joined segments, with `owner` null, because a path segment can carry a credential; the
+record is null when the remote is not an accepted URL shape; URL text, userinfo, query, fragment and nested
+owner text are never recorded, so no credential in them can be), the HEAD commit, whether the tree had uncommitted
 changes, the base commit when one was used, the declared command, the command's exit code,
 and the counts.
 

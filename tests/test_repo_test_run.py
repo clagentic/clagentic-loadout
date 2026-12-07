@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import stat
 import subprocess
@@ -13,6 +14,10 @@ from _repo_test_support import FAKE_RUNNER, git, make_repo, profile_text, record
 
 from clagentic_loadout.repo_test import exits, store
 from clagentic_loadout.repo_test.verb import main
+
+
+def _sha(owner: str) -> str:
+    return hashlib.sha256(owner.encode()).hexdigest()
 
 
 @pytest.fixture
@@ -278,14 +283,18 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
         ("https://git.example.test/o/r.git#secret-value", None),
         (
             "https://user:secret-value@gitlab.example.test/group/sub/repo.git",
-            {"host": "gitlab.example.test", "owner": "group/sub", "name": "repo"},
+            {"host": "gitlab.example.test", "owner": None, "owner_digest": _sha("group/sub"), "name": "repo"},
         ),
         (
             "https://secret-value@dev.example.test/org/project/_git/repo",
-            {"host": "dev.example.test", "owner": "org/project/_git", "name": "repo"},
+            {"host": "dev.example.test", "owner": None, "owner_digest": _sha("org/project/_git"), "name": "repo"},
+        ),
+        (
+            "https://git.example.test/secret-value/o/r.git",
+            {"host": "git.example.test", "owner": None, "owner_digest": _sha("secret-value/o"), "name": "r"},
         ),
     ],
-    ids=["userinfo-password-port", "userinfo-token", "query", "fragment", "gitlab-subgroup", "azure-git"],
+    ids=["userinfo-password-port", "userinfo-token", "query", "fragment", "gitlab-subgroup", "azure-git", "path"],
 )
 def test_the_remote_is_recorded_as_parts_and_never_as_text(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], origin: str, recorded: dict[str, str] | None
@@ -300,6 +309,8 @@ def test_the_remote_is_recorded_as_parts_and_never_as_text(
     assert run.provenance["schema"] == 3
     assert "secret-value" not in json.dumps(dict(run.provenance))
     assert "secret-value" not in json.dumps(summary)
+    if recorded and recorded.get("owner_digest"):
+        assert not any(segment in json.dumps(run.repo["remote"]) for segment in ("group", "sub", "org", "project"))
 
 
 def test_a_malformed_remote_is_recorded_as_null_and_the_run_proceeds(

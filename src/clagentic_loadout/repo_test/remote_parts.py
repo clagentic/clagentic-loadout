@@ -13,6 +13,7 @@ and fragment are never recorded: a URL carrying a query or fragment names nothin
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -24,17 +25,25 @@ _AZURE_GIT_SEGMENT = "_git"
 
 
 class RemoteIdentity(NamedTuple):
-    """Lowercased host, port (None when the URL names none), the owner path (every
-    segment but the last, joined with ``/``) and the name (``.git`` removed)."""
+    """Lowercased host, port (None when the URL names none), the owner and the name
+    (``.git`` removed).
+
+    An owner of one segment is ``owner`` text. An owner of several segments (a GitLab
+    subgroup, an Azure DevOps path) is never text: ``owner`` is None and
+    ``owner_digest`` is the sha256 of its lowercased, ``/``-joined segments, because
+    a path segment can carry a credential."""
 
     host: str
     port: int | None
-    owner: str
+    owner: str | None
     name: str
+    owner_digest: str | None = None
 
     @property
     def label(self) -> str:
         host = self.host if self.port is None else f"{self.host}:{self.port}"
+        if self.owner is None:
+            return f"{host}/.../{self.name}"
         return f"{host}/{self.owner}/{self.name}"
 
 
@@ -42,7 +51,8 @@ def _segment_ok(segment: str) -> bool:
     return segment == _AZURE_GIT_SEGMENT or _SEGMENT_RE.match(segment) is not None
 
 
-def _owner_and_name(path: str) -> tuple[str, str] | None:
+def _owner_and_name(path: str) -> tuple[str | None, str | None, str] | None:
+    """(owner text, owner digest, name); exactly one of the first two is set."""
     segments = path.strip("/").split("/")
     if len(segments) < 2:
         return None
@@ -50,7 +60,11 @@ def _owner_and_name(path: str) -> tuple[str, str] | None:
         segments[-1] = segments[-1][: -len(".git")]
     if not all(_segment_ok(segment) for segment in segments):
         return None
-    return "/".join(segments[:-1]), segments[-1]
+    owner = segments[:-1]
+    if len(owner) == 1:
+        return owner[0], None, segments[-1]
+    digest = hashlib.sha256("/".join(owner).lower().encode("utf-8")).hexdigest()
+    return None, digest, segments[-1]
 
 
 def parse_remote_parts(url: str | None) -> RemoteIdentity | None:
@@ -80,21 +94,27 @@ def parse_remote_parts(url: str | None) -> RemoteIdentity | None:
         host = match.group("host").lower()
     if pair is None:
         return None
-    return RemoteIdentity(host, port, pair[0], pair[1])
+    return RemoteIdentity(host, port, pair[0], pair[2], pair[1])
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 def identity_from_record(remote: object) -> RemoteIdentity | None:
     """The identity of a recorded ``remote`` parts object (schema 2 or 3), or None
-    when it is not one. A record without ``port`` names no port."""
+    when it is not one. A record without ``port`` names no port; a nested owner is
+    recorded as ``owner_digest`` with a null ``owner``."""
     if not isinstance(remote, Mapping):
         return None
-    host, owner, name = remote.get("host"), remote.get("owner"), remote.get("name")
-    if not all(isinstance(part, str) and part for part in (host, owner, name)):
+    host, owner, name = _text(remote.get("host")), _text(remote.get("owner")), _text(remote.get("name"))
+    digest = _text(remote.get("owner_digest"))
+    if host is None or name is None or (owner is None) == (digest is None):
         return None
     port = remote.get("port")
     if port is not None and (isinstance(port, bool) or not isinstance(port, int)):
         return None
-    return RemoteIdentity(host, port, owner, name)  # type: ignore[arg-type]
+    return RemoteIdentity(host, port, owner, name, digest)
 
 
 __all__ = ["RemoteIdentity", "identity_from_record", "parse_remote_parts"]

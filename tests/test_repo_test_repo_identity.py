@@ -202,6 +202,11 @@ def test_two_clones_of_a_nested_path_remote_diff_as_one_repository_and_ports_dif
     assert code == exits.EXIT_DIFF_REFUSED and "different repositories" in err
     assert "secret-value" not in err
 
+    wanted = "https://gitlab.example.test/group/sub/repo.git"
+    assert _main(capsys, "report", run_ids[0], "--repo", wanted)[0] == exits.EXIT_OK
+    assert _main(capsys, "report", run_ids[0], "--repo", "gitlab.example.test/group/sub/repo")[0] == exits.EXIT_OK
+    assert _main(capsys, "report", run_ids[0], "--repo", wanted.replace("sub", "other"))[0] != exits.EXIT_OK
+
 
 def test_latest_in_a_git_work_tree_with_no_run_for_it_does_not_return_another_repository(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
