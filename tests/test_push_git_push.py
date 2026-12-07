@@ -466,8 +466,7 @@ class TestGitPushWithToken:
         assert exc_info.value.reached_transport is False
         assert "PLATFORM MISMATCH" not in message
         assert PERMISSION_DENIED_HINT in message
-        assert "Permission to" not in message
-        assert "some-agent" not in message
+        assert "Permission to synthetic-owner/synthetic-repo.git denied to some-agent." in message
         assert "github.example.invalid" not in message
 
     def test_pre_receive_rejection_surfaces_remote_message(self, tmp_path):
@@ -492,9 +491,8 @@ class TestGitPushWithToken:
 
         message = str(exc_info.value)
         assert "pre-receive-rejected" in message
-        assert "policy: direct pushes to protected branches are rejected" not in message
+        assert "policy: direct pushes to protected branches are rejected" in message
         assert "policy: direct pushes to protected branches are rejected" in exc_info.value.remote_lines
-        assert "1 remote line(s) and 0 local pre-push hook line(s) withheld" in message
         assert "--verbose" not in message
 
     def test_forgejo_401_auth_failure_classifies_as_auth_failed_not_pre_receive(self):
@@ -593,9 +591,8 @@ class TestGitPushWithToken:
         message = str(exc_info.value)
         assert "local-hook-rejected" in message
         assert "unknown" not in message
-        assert "docs-staleness gate: CHANGELOG.md was not updated" not in message
+        assert "docs-staleness gate: CHANGELOG.md was not updated" in message
         assert "docs-staleness gate: CHANGELOG.md was not updated" in exc_info.value.local_hook_lines
-        assert "0 remote line(s) and 1 local pre-push hook line(s) withheld" in message
 
     def test_local_pre_push_hook_stdout_only_message_is_not_dropped(self, tmp_path):
         """lr-91bac6 comment #2, case (d): a local pre-push hook that writes
@@ -627,8 +624,7 @@ class TestGitPushWithToken:
         assert exc.sub_cause != SUB_CAUSE_UNKNOWN
         assert exc.reached_transport is False
         assert "VERSION was not bumped for newly shipped files" in exc.local_hook_lines
-        assert "VERSION was not bumped for newly shipped files" not in message
-        assert "0 remote line(s) and 1 local pre-push hook line(s) withheld" in message
+        assert "VERSION was not bumped for newly shipped files" in message
         assert "unknown" not in message
 
     def test_local_pre_push_hook_mixed_stdout_and_stderr_both_surface(self, tmp_path):

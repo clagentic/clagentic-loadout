@@ -1107,25 +1107,34 @@ def git_push_with_token(
                     f"platform if the host doesn't match."
                 )
 
-            reject_reason = _parse_reject_reason(result.stderr)
-            remote_lines = tuple(_extract_remote_lines(result.stderr))
-            local_hook_lines = tuple(_extract_local_hook_lines(result.stderr, result.stdout))
-            reached_transport = _has_to_line(result.stderr)
-
             # A server's "remote: " lines and a local hook's lines are free text
             # that can echo a remote location a credential rides in (a hook is
             # handed the remote URL as an argument; a server can repeat the path
-            # it received), and regex redaction cannot mask a path or query
-            # credential in every form. No failure path prints them: the message
-            # carries only their counts, and the lines stay on the exception's
-            # structured fields for a programmatic caller.
-            withheld_note = ""
-            if remote_lines or local_hook_lines:
-                withheld_note = (
-                    f" {len(remote_lines)} remote line(s) and {len(local_hook_lines)} "
-                    f"local pre-push hook line(s) withheld because they can quote the "
-                    f"remote URL."
-                )
+            # it received). They are shown, with every remote location replaced
+            # whole -- the same rule as the dry-run transcript -- at this one
+            # site: the message, the structured fields and the verb's failure
+            # envelope all carry these masked copies. GitPushError then masks
+            # the token. Known limit: a hook line that echoes a lone piece of a
+            # credential-bearing location (not the whole location) is shown.
+            locations = push_locations(remote, git_cwd=git_cwd, temp_parent=temp_parent)
+
+            def _mask(text: str) -> str:
+                return redact_remote_locations(text, locations)
+
+            reject_reason = _parse_reject_reason(result.stderr)
+            if reject_reason is not None:
+                reject_reason = _mask(reject_reason)
+            masked_remote_lines = tuple(_mask(line) for line in _extract_remote_lines(result.stderr))
+            masked_local_hook_lines = tuple(
+                _mask(line) for line in _extract_local_hook_lines(result.stderr, result.stdout)
+            )
+            reached_transport = _has_to_line(result.stderr)
+
+            shown_lines_note = ""
+            if masked_remote_lines:
+                shown_lines_note += f" remote output: {' | '.join(masked_remote_lines)}."
+            if masked_local_hook_lines:
+                shown_lines_note += f" local pre-push hook output: {' | '.join(masked_local_hook_lines)}."
 
             # REPORTING RESOLVED FACTS, NOT GUESSES (module docstring;
             # CLAUDE.md hard rule 4): every field here is something this
@@ -1157,7 +1166,7 @@ def git_push_with_token(
             message = (
                 f"git push failed (exit {result.returncode}, {sub_cause}); git's own "
                 f"output is withheld because it can quote the remote URL."
-                f"{withheld_note}{mismatch_hint}{remedy_note}{facts_note}"
+                f"{shown_lines_note}{mismatch_hint}{remedy_note}{facts_note}"
             )
 
             raise GitPushError(
@@ -1166,8 +1175,8 @@ def git_push_with_token(
                 sub_cause=sub_cause,
                 raw_stderr=result.stderr,
                 reject_reason=reject_reason,
-                remote_lines=remote_lines,
-                local_hook_lines=local_hook_lines,
+                remote_lines=masked_remote_lines,
+                local_hook_lines=masked_local_hook_lines,
                 reached_transport=reached_transport,
                 remote=remote,
                 refspec=refspec,

@@ -29,6 +29,10 @@ TRANSPORT_VERBS = frozenset({"fetch", "push", "ls-remote"})
 TRANSPORT_CALL_MARKERS = ("ls_remote", "fetch_with_token", "push_with_token")
 LINE_EXTRACTORS = frozenset({"_extract_remote_lines", "_extract_local_hook_lines"})
 GIT_TEXT_ATTRIBUTES = frozenset({"remote_lines", "local_hook_lines", "raw_stderr"})
+#: git push output text may be shown only once masked at the single site that
+#: binds a `masked_*` name from the `_mask` helper (redact_remote_locations).
+MASKED_PREFIX = "masked_"
+MASK_HELPER = "_mask"
 
 #: (path under src/clagentic_loadout, function, snippet of the offending
 #: expression) -> why it is not a leak. Keep this empty unless the output is an
@@ -119,6 +123,16 @@ def _remote_value_names(function: ast.AST) -> set[str]:
     return names
 
 
+def _is_masked_binding(node: ast.Assign) -> bool:
+    """True for the one sanctioned masking site: every target is named
+    `masked_*` and the value runs each element through the `_mask` helper (which
+    replaces every remote location whole). A `masked_*` name bound any other way
+    stays tainted, so the prefix alone proves nothing."""
+    return all(isinstance(t, ast.Name) and t.id.startswith(MASKED_PREFIX) for t in node.targets) and any(
+        isinstance(inner, ast.Call) and _call_name(inner) == MASK_HELPER for inner in ast.walk(node.value)
+    )
+
+
 def _git_text_names(function: ast.AST) -> set[str]:
     """Names holding free text lifted out of a git push's output: bound from a
     line extractor, or from an expression built on such a name. A server's
@@ -130,6 +144,8 @@ def _git_text_names(function: ast.AST) -> set[str]:
         grew = False
         for node in ast.walk(function):
             if not isinstance(node, ast.Assign):
+                continue
+            if _is_masked_binding(node):
                 continue
             tainted = any(
                 (isinstance(inner, ast.Call) and _call_name(inner) in LINE_EXTRACTORS)
@@ -286,3 +302,26 @@ def test_the_guard_passes_text_that_names_no_remote_and_ignores_unrelated_stderr
     assert find_violations(counted, "x.py") == []
 
     assert find_violations(clean, "x.py") == []
+
+
+def test_the_guard_accepts_only_the_masked_form_of_git_push_text():
+    masked = (
+        "def f(result):\n"
+        "    masked_remote_lines = tuple(_mask(l) for l in _extract_remote_lines(result.stderr))\n"
+        "    raise E(f'remote output: {\" | \".join(masked_remote_lines)}')\n"
+    )
+    assert find_violations(masked, "x.py") == []
+
+    unmasked = (
+        "def f(result):\n"
+        "    remote_lines = tuple(_extract_remote_lines(result.stderr))\n"
+        "    raise E(f'remote output: {\" | \".join(remote_lines)}')\n"
+    )
+    assert find_violations(unmasked, "x.py")
+
+    prefix_only = (
+        "def f(result):\n"
+        "    masked_remote_lines = tuple(_extract_remote_lines(result.stderr))\n"
+        "    raise E(f'remote output: {masked_remote_lines}')\n"
+    )
+    assert find_violations(prefix_only, "x.py")

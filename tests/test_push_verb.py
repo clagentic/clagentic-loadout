@@ -1908,9 +1908,8 @@ class TestCreatePrForgejo:
         assert code == verb.EXIT_PUSH_FAILED
         captured = capsys.readouterr()
 
-        # Channel 1: human-readable stderr text carries the classification
-        # but never the hook's text, even under --verbose.
-        assert distinctive_marker not in captured.err
+        # Channel 1: the human-readable stderr line carries the hook's text.
+        assert distinctive_marker in captured.err
         assert "local-hook-rejected" in captured.err
 
         # Channel 2: the structured JSON failure envelope -- the LAST
@@ -1923,19 +1922,17 @@ class TestCreatePrForgejo:
         assert envelope["reached_transport"] is False
         # --verbose adds git trace lines, so the count is a lower bound here.
         assert envelope["local_hook_line_count"] >= 1
-        assert "local_hook_lines" not in envelope
-        assert distinctive_marker not in captured.out + captured.err
+        assert distinctive_marker in envelope["local_hook_lines"]
+        assert captured.out == "" or distinctive_marker not in captured.out
 
-    def test_local_hook_text_is_withheld_from_default_output(
-        self, repo_with_remote, monkeypatch, capsys
-    ):
-        """By default the hook's text reaches neither the message nor the
-        failure envelope, which carries only the line count."""
-        repo, _remote = repo_with_remote
-        marker = "DEFAULT-OUTPUT-HOOK-MARKER"
-        pre_push_hook = repo / ".git" / "hooks" / "pre-push"
-        pre_push_hook.write_text(f'#!/bin/sh\necho "{marker}" 1>&2\nexit 1\n')
-        pre_push_hook.chmod(0o755)
+    def test_server_refusal_reason_reaches_the_caller(self, repo_with_remote, monkeypatch, capsys):
+        """A server refusal's remote: reason shows in the failure line and the
+        envelope, with a remote location the server repeats masked."""
+        repo, remote = repo_with_remote
+        reason = "policy: direct pushes to protected branches are rejected"
+        pre_receive = remote / "hooks" / "pre-receive"
+        pre_receive.write_text(f'#!/bin/sh\necho "{reason}" 1>&2\necho "received in $(pwd)" 1>&2\nexit 1\n')
+        pre_receive.chmod(0o755)
 
         code = _run_main(
             ["--repo-path", str(repo), "--platform", "forgejo", "--title", "feat: t", "--body-stdin"],
@@ -1945,11 +1942,56 @@ class TestCreatePrForgejo:
         )
 
         assert code == verb.EXIT_PUSH_FAILED
+        err = capsys.readouterr().err
+        assert reason in err
+        assert str(remote) not in err
+        envelope = json.loads([line for line in err.splitlines() if line.strip()][-1])
+        assert reason in envelope["remote_lines"]
+        assert envelope["remote_line_count"] == len(envelope["remote_lines"])
+        assert all(str(remote) not in line for line in envelope["remote_lines"])
+
+    #: Where the fake credential sits in a push location that is a local path
+    #: (so the push reaches the pre-push hook offline): a userinfo-shaped
+    #: directory name, a path segment, a query-shaped suffix, or a
+    #: percent-encoded path segment.
+    _CREDENTIAL_PUSH_PATHS = {
+        "userinfo": ("user:FAKECRED0123@host", "r.git"),
+        "path": ("FAKECRED0123", "r.git"),
+        "query": ("o", "r.git?token=FAKECRED0123"),
+        "percent-encoded": ("FAKE%43RED0123", "r.git"),
+    }
+
+    @pytest.mark.parametrize("placement", sorted(_CREDENTIAL_PUSH_PATHS))
+    def test_hook_echoing_the_remote_url_shows_no_location_or_token(
+        self, placement, repo_with_remote, monkeypatch, capsys, tmp_path
+    ):
+        repo, remote = repo_with_remote
+        minted = "MINTEDTOKEN-9f8e7d6c"
+        directory, leaf = self._CREDENTIAL_PUSH_PATHS[placement]
+        credential_remote = tmp_path / "creds" / directory / leaf
+        credential_remote.parent.mkdir(parents=True)
+        _git(["clone", "-q", "--bare", str(remote), str(credential_remote)], tmp_path)
+        _git(["config", "remote.origin.pushurl", str(credential_remote)], repo)
+        pre_push_hook = repo / ".git" / "hooks" / "pre-push"
+        pre_push_hook.write_text(
+            f'#!/bin/sh\necho "refusing push to $2 (HOOKTEXT {minted})" 1>&2\nexit 1\n'
+        )
+        pre_push_hook.chmod(0o755)
+
+        code = _run_main(
+            ["--repo-path", str(repo), "--platform", "forgejo", "--title", "feat: t", "--body-stdin"],
+            token_provider=_RecordingTokenProvider(token=minted),
+            stdin_text=json.dumps({"body": "some body"}),
+            monkeypatch=monkeypatch,
+        )
+
+        assert code == verb.EXIT_PUSH_FAILED
         captured = capsys.readouterr()
-        assert marker not in captured.out + captured.err
-        envelope = json.loads([line for line in captured.err.splitlines() if line.strip()][-1])
-        assert envelope["local_hook_line_count"] == 1
-        assert "local_hook_lines" not in envelope
+        shown = captured.out + captured.err
+        assert "HOOKTEXT" in captured.err
+        assert "refusing push to" in captured.err
+        for text in ("FAKECRED0123", "FAKE%43RED0123", minted):
+            assert text not in shown
 
 
 class TestCleanlinessCheck:

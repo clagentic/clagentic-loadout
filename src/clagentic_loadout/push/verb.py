@@ -3025,8 +3025,9 @@ def _run_create_pr(
         # structurally at construction (see push.errors.GitPushError) --
         # so this envelope carries no unredacted text a plain-text stderr
         # reader wasn't already going to see.
-        # The lines are free text that can quote the remote URL, so, like the
-        # message, the envelope carries only their counts on every path.
+        # The lines are the same remote-location-masked copies the message
+        # shows (masked once in push.git_push); the counts stay for callers
+        # that already read them.
         envelope = {
             "sub_cause": exc.sub_cause,
             "exit_code": exc.exit_code,
@@ -3034,6 +3035,8 @@ def _run_create_pr(
             "reject_reason": exc.reject_reason,
             "remote_line_count": len(exc.remote_lines),
             "local_hook_line_count": len(exc.local_hook_lines),
+            "remote_lines": list(exc.remote_lines),
+            "local_hook_lines": list(exc.local_hook_lines),
         }
         _fail(str(exc), code=EXIT_PUSH_FAILED, envelope=envelope)
 
