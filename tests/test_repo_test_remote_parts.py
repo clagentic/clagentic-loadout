@@ -19,6 +19,8 @@ SHAPES = [
     (f"https://{H}/o/r", H, None, "o", "r"),
     (f"https://User:tok-en@{H.upper()}/o/r.git", H, None, "o", "r"),
     (f"https://{H}:8443/o/r.git", H, 8443, "o", "r"),
+    (f"https://{H}:443/o/r", H, None, "o", "r"),
+    (f"ssh://{H}:22/o/r", H, None, "o", "r"),
     (f"https://{H}/group/sub/repo.git", H, None, "group/sub", "repo"),
     (f"https://{H}/a/b/c/repo", H, None, "a/b/c", "repo"),
     (f"https://tok-en@{H}/org/project/_git/repo", H, None, "org/project/_git", "repo"),

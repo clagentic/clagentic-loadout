@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from clagentic_loadout.git_origin import _SCP_RE, _SEGMENT_RE, _URL_SCHEMES
 
 _AZURE_GIT_SEGMENT = "_git"
+_DEFAULT_PORTS = {"https": 443, "http": 80, "ssh": 22, "git": 9418}
 
 
 class RemoteIdentity(NamedTuple):
@@ -80,8 +81,12 @@ def parse_remote_parts(url: str | None) -> RemoteIdentity | None:
             port = parts.port
         except ValueError:
             return None
-        if parts.scheme.lower() not in _URL_SCHEMES or not hostname:
+        scheme = parts.scheme.lower()
+        if scheme not in _URL_SCHEMES or not hostname:
             return None
+        # The scheme's default port names the same remote as no port at all.
+        if port == _DEFAULT_PORTS.get(scheme):
+            port = None
         if parts.query or parts.fragment:
             return None
         pair = _owner_and_name(parts.path)
