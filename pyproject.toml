@@ -75,7 +75,6 @@ loadout-interface = "clagentic_loadout.interface.verb:main"
 loadout-identity = "clagentic_loadout.identity.verb:main"
 loadout-session = "clagentic_loadout.session.verb:main"
 loadout-transcript = "clagentic_loadout.transcript.verb:main"
-loadout-config = "clagentic_loadout.config_show.verb:main"
 
 [build-system]
 requires = ["setuptools>=68", "wheel"]

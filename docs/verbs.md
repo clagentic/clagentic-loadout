@@ -4261,7 +4261,6 @@ counts, `1` usage, `118` when a transcript cannot be read. Full reference:
 
 ```
 clagentic-loadout config show [--section NAME] [--json] [--config-root DIR]
-loadout-config show [--section NAME] [--json] [--config-root DIR]
 ```
 
 Prints the user-level config file loadout reads, so a deployment can see what is configured

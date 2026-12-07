@@ -1,6 +1,6 @@
-"""config_show.verb -- `loadout-config`: show the effective user-level config.
+"""config_show.verb -- `clagentic-loadout config show`: the effective user-level config.
 
-  loadout-config show [--section NAME] [--json] [--config-root DIR]
+  clagentic-loadout config show [--section NAME] [--json] [--config-root DIR]
 
 `show` prints the user-level config file loadout reads (the path the shared
 resolver in transport.provider_config gives, named in the output), whole or one
@@ -54,10 +54,10 @@ PATH_SOURCE_FLAG = "--config-root"
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="loadout-config",
+        prog="clagentic-loadout config",
         description="Show the user-level config file loadout reads, with secrets masked.",
     )
-    parser.add_argument("--version", action="version", version=f"loadout-config {get_version()}")
+    parser.add_argument("--version", action="version", version=f"clagentic-loadout config {get_version()}")
     sub = parser.add_subparsers(dest="command", required=True)
     show = sub.add_parser(
         "show",
@@ -119,11 +119,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_user_config_strict(root or None)
     except UserConfigError as exc:
-        print(f"loadout-config: {exc.path}: {exc.detail}", file=sys.stderr)
+        print(f"clagentic-loadout config: {exc.path}: {exc.detail}", file=sys.stderr)
         return EXIT_CONFIG_INVALID
     document, problem = _document(path, path_source, config, args.section)
     if document is None:
-        print(f"loadout-config: {problem}", file=sys.stderr)
+        print(f"clagentic-loadout config: {problem}", file=sys.stderr)
         return EXIT_SECTION_NOT_FOUND
     print(render(document, as_json=args.json))
     return EXIT_OK
