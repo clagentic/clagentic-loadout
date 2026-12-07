@@ -52,6 +52,35 @@ def test_setup_fails(failing_setup):
 """
 
 
+_STALE_SHIM_TESTS = """
+import os
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _stale_shim(tmp_path_factory):
+    stale = tmp_path_factory.getbasetemp() / "test_stale_shim0-sandbox-shim"
+    (stale / "__pycache__").mkdir(parents=True)
+
+
+def test_stale_shim(tmp_path):
+    shim = tmp_path.parent / (tmp_path.name + "-sandbox-shim")
+    assert (shim / "sitecustomize.py").is_file()
+    assert os.environ["PYTHONPATH"].split(os.pathsep)[0] == str(shim)
+"""
+
+
+def test_preexisting_sandbox_shim_dir_does_not_fail_setup(pytester: pytest.Pytester) -> None:
+    pytester.makeconftest(_CONFTEST.read_text(encoding="utf-8"))
+    pytester.makepyfile(test_stale=_STALE_SHIM_TESTS)
+    basetemp = pytester.path / "bt"
+
+    result = pytester.runpytest_inprocess(f"--basetemp={basetemp}", "-p", "no:cacheprovider")
+    result.assert_outcomes(passed=1)
+
+
 def test_tmp_path_and_siblings_follow_all_phases_passed(pytester: pytest.Pytester) -> None:
     pytester.makeconftest(_CONFTEST.read_text(encoding="utf-8"))
     pytester.makepyfile(test_inner=_INNER_TESTS)

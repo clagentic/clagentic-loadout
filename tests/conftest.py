@@ -435,7 +435,9 @@ def _children_run_unsandboxed_unless_asked(request, monkeypatch, tmp_path):
     # A detached run's supervisor, or a verb a test starts with -m, is a separate
     # process the patches above cannot reach.
     shim_dir = tmp_path.parent / f"{tmp_path.name}-sandbox-shim"
-    shim_dir.mkdir()
+    # A detached child of an earlier test can recreate this sibling after its
+    # cleanup, and pytest reuses the freed tmp_path number, so it may exist.
+    shim_dir.mkdir(exist_ok=True)
     (shim_dir / "sitecustomize.py").write_text(_UNSANDBOXED_VERB_SITECUSTOMIZE)
     monkeypatch.setenv("LOADOUT_TEST_SANDBOX_CONFIG_ROOT", str(config_root))
     monkeypatch.setenv(
