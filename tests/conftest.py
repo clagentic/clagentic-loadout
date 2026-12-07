@@ -328,9 +328,14 @@ def _isolate_user_config_root(monkeypatch, tmp_path):
 def _no_real_read_retry_sleep(monkeypatch):
     """Autouse repo-wide: the read retry's default backoff wait is a no-op, so
     a test whose fake opener fails a GET never waits for real. A test of the
-    retry itself injects its own `sleep` and records the waits."""
+    retry itself injects its own `sleep` and records the waits.
+
+    The suite default is no retry: many tests script exactly one 5xx GET
+    response through a fake opener and assert one-shot behaviour. The product
+    default for a real caller stays `read_retry.DEFAULT_RETRIES`. A test of the
+    retry sets or deletes the variable itself, which wins."""
     monkeypatch.setattr(read_retry, "_sleep", lambda seconds: None)
-    monkeypatch.delenv(read_retry.RETRIES_ENV_VAR, raising=False)
+    monkeypatch.setenv(read_retry.RETRIES_ENV_VAR, "0")
 
 
 @pytest.fixture(autouse=True)
