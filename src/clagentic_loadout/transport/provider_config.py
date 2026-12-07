@@ -263,9 +263,9 @@ def load_user_config_strict(config_root: str | Path | None = None) -> dict | Non
     lenient behaviour unchanged.
     """
     config_path = user_config_path(config_root)
-    if not config_path.exists():
-        return None
     try:
+        if not config_path.exists():
+            return None
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError) as exc:
         raise UserConfigError(config_path, f"cannot read the file: {exc}") from exc
