@@ -1508,3 +1508,96 @@ def test_install_sh_dry_run_reports_consumers_file_without_writing(tmp_path: Pat
     assert "rules.consumers_file=/tmp/x/consumers.yaml" in result.stderr
     assert "rules.groups_file" not in result.stderr
     assert not _config_yaml_path(fake_home).exists()
+
+
+# ---------------------------------------------------------------------------
+# A step's exit status is read, not its output: a failing git status is never
+# a clean tree, a failing awk rewrite never replaces config.yaml, and a repeat
+# install over a template-only config changes nothing.
+# ---------------------------------------------------------------------------
+
+_TEMPLATE_MARKER = (
+    "# TEMPLATE -- fill in your git host's base URL and uncomment, e.g. https://git.example.com"
+)
+
+
+def _shim_run(
+    data_dir: Path, tmp_path: Path, fake_home: Path, shim_body: str, shim_name: str, source: Path, *extra: str
+) -> subprocess.CompletedProcess[str]:
+    """A real venv install with a shim first on PATH. The shim delegates to the
+    real tool (resolved before PATH is changed) unless its body exits first."""
+    real = shutil.which(shim_name)
+    assert real, shim_name
+    shim_dir = tmp_path / f"shim-{shim_name}"
+    shim_dir.mkdir(exist_ok=True)
+    shim = shim_dir / shim_name
+    shim.write_text(f'#!/bin/sh\n{shim_body}\nexec "{real}" "$@"\n')
+    shim.chmod(0o755)
+    env = {**os.environ, "HOME": str(fake_home), "PATH": f"{shim_dir}:{os.environ['PATH']}"}
+    return _run(
+        "--installer", "venv", "--source", str(source),
+        "--data-dir", str(data_dir), "--bin-dir", str(tmp_path / "bin"), *extra,
+        env=env,
+    )
+
+
+def test_install_sh_failed_git_status_is_read_as_dirty(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+    fake_home = _fresh_home(tmp_path)
+    source = git_source(tmp_path, "src-status")
+    sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=source, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    fail_status = 'for a in "$@"; do [ "$a" = status ] && exit 128; done'
+
+    result = _shim_run(shared_venv_data_dir, tmp_path, fake_home, fail_status, "git", source)
+    assert result.returncode == 0, result.stderr
+    assert "git status failed (exit 128)" in result.stderr
+    assert f"recorded source commit {sha} (dirty=true)" in result.stderr
+    assert "dirty=false" not in result.stderr
+    assert not (shared_venv_data_dir / "venvs" / sha[:12]).exists()
+
+
+def test_install_sh_template_only_config_is_byte_identical_on_repeat(
+    tmp_path: Path, shared_venv_data_dir: Path
+) -> None:
+    fake_home = _fresh_home(tmp_path)
+    config = _config_yaml_path(fake_home)
+    config.parent.mkdir(parents=True)
+    original = (
+        f"forgejo:\n  {_TEMPLATE_MARKER}\n  # base_url: 'https://git.example.com'\n"
+        "other:\n  keep: 1\nzeta:\n  last: 2\n"
+    )
+    config.write_text(original)
+
+    for _ in range(2):
+        result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+        assert result.returncode == 0, result.stderr
+        assert config.read_text() == original
+
+
+@pytest.mark.parametrize(
+    "flag,value,awk_marker,label",
+    [
+        ("--git-host-base-url", "https://git.example.com", "!in_section { print }", "forgejo.base_url"),
+        ("--groups-file", "/tmp/x/groups.yaml", "function flush", "rules.groups_file"),
+    ],
+)
+def test_install_sh_failed_awk_rewrite_leaves_config_untouched(
+    tmp_path: Path, shared_venv_data_dir: Path, flag: str, value: str, awk_marker: str, label: str
+) -> None:
+    fake_home = _fresh_home(tmp_path)
+    config = _config_yaml_path(fake_home)
+    config.parent.mkdir(parents=True)
+    # A real base_url keeps the other seeder from rewriting the file in the
+    # groups-file row; the git-host row replaces it through the flag.
+    original = "forgejo:\n  base_url: 'https://old.example.com'\nrules:\n  keep: yes\n"
+    config.write_text(original)
+    fail_rewrite = f'case "$*" in *"{awk_marker}"*) exit 2;; esac'
+
+    result = _shim_run(shared_venv_data_dir, tmp_path, fake_home, fail_rewrite, "awk", installable_source(), flag, value)
+    assert result.returncode == 0, result.stderr
+    assert config.read_text() == original
+    assert f"{label} not seeded" in result.stderr
+    assert "seeded forgejo.base_url" not in result.stderr
+    assert f"seeded {label}" not in result.stderr
+    assert [p.name for p in config.parent.iterdir()] == ["config.yaml"]

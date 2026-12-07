@@ -917,7 +917,15 @@ _source_git_state() {
         if [ -n "$_top_real" ] && [ "$_top_real" = "$_src_real" ]; then
             _sha="$(git -C "$SOURCE_PATH" rev-parse HEAD 2>/dev/null || true)"
             if [ -n "$_sha" ]; then
-                _gstatus="$(git -C "$SOURCE_PATH" status --porcelain --untracked-files=all 2>/dev/null || true)"
+                # A failed probe (corrupt index, held index.lock) prints nothing,
+                # which is indistinguishable from a clean tree; read it as dirty
+                # so the release id is fresh and the record never says clean.
+                _gstatus_rc=0
+                _gstatus="$(git -C "$SOURCE_PATH" status --porcelain --untracked-files=all 2>/dev/null)" || _gstatus_rc=$?
+                if [ "$_gstatus_rc" -ne 0 ]; then
+                    echo "$PROG: git status failed (exit $_gstatus_rc) in $SOURCE_PATH -- reading the tree as dirty (fresh release id)." >&2
+                    _gstatus="status-failed"
+                fi
                 if [ -n "$_gstatus" ]; then
                     echo "$_sha 1"
                 else
@@ -1698,6 +1706,7 @@ _seed_git_host_config() {
     fi
 
     _existing_real_value=""
+    _read_rc=0
     if [ -f "$_CONFIG_FILE" ]; then
         # A real (non-template, non-comment) base_url line under a
         # forgejo: section (or, pre-rename, a legacy git_host: section --
@@ -1707,14 +1716,29 @@ _seed_git_host_config() {
         # value already exist," which is all this idempotency check needs;
         # the actual read at resolve time goes through the real YAML loader
         # in provider_config.load_user_config_section.
-        _existing_real_value="$(awk '
+        # Read to a variable (no pipe) so awk's exit status is seen: a failed
+        # read must not look like "no value yet" and trigger a rewrite.
+        _existing_all="$(awk '
             /^(forgejo|git_host):[ \t]*$/ { in_section=1; next }
             /^[A-Za-z_][A-Za-z0-9_]*:/ { in_section=0 }
             in_section && /^[ \t]+base_url:[ \t]*/ && !/^[ \t]*#/ {
                 sub(/^[ \t]+base_url:[ \t]*/, "");
                 if ($0 !~ /^[ \t]*$/) print;
             }
-        ' "$_CONFIG_FILE" | head -n1)"
+        ' "$_CONFIG_FILE")" || _read_rc=$?
+        _existing_real_value="$(printf '%s\n' "$_existing_all" | sed -n '1p')"
+    fi
+    if [ "$_read_rc" -ne 0 ]; then
+        echo "$PROG: forgejo.base_url not seeded: could not read $_CONFIG_FILE (awk exit $_read_rc); the file is left untouched." >&2
+        return 0
+    fi
+
+    # Template-only file and no URL supplied: the rewrite would only re-emit the
+    # template (moving its section to the end), so leave the file as it is.
+    if [ -z "$_existing_real_value" ] && [ -z "$GIT_HOST_BASE_URL" ] && [ -f "$_CONFIG_FILE" ] \
+        && grep -F -q -- "$_GIT_HOST_TEMPLATE_MARKER" "$_CONFIG_FILE"; then
+        echo "$PROG: $_CONFIG_FILE already has the forgejo.base_url template -- leaving it untouched." >&2
+        return 0
     fi
 
     if [ -n "$_existing_real_value" ] && [ -z "$GIT_HOST_BASE_URL" ]; then
@@ -1747,11 +1771,17 @@ _seed_git_host_config() {
         rm -f "$_tmp_rewrite"
         : > "$_tmp_rewrite"
         chmod 600 "$_tmp_rewrite"
+        _rewrite_rc=0
         awk '
             /^(forgejo|git_host):[ \t]*$/ { in_section=1; next }
             /^[A-Za-z_][A-Za-z0-9_]*:/ { in_section=0 }
             !in_section { print }
-        ' "$_CONFIG_FILE" >> "$_tmp_rewrite"
+        ' "$_CONFIG_FILE" >> "$_tmp_rewrite" || _rewrite_rc=$?
+        if [ "$_rewrite_rc" -ne 0 ]; then
+            rm -f "$_tmp_rewrite"
+            echo "$PROG: forgejo.base_url not seeded: rewriting $_CONFIG_FILE failed (awk exit $_rewrite_rc); the file is left untouched." >&2
+            return 0
+        fi
         {
             echo "forgejo:"
             echo "$_base_url_line"
@@ -1860,6 +1890,11 @@ _seed_rules_key() {
             if (inline_map) exit 10
         }
     ' "$_seed_src" >> "$_seed_tmp" || _seed_rc=$?
+    if [ "$_seed_rc" -ne 0 ] && [ "$_seed_rc" -ne 10 ]; then
+        rm -f "$_seed_tmp"
+        echo "$PROG: rules.$_seed_key not seeded: rewriting $_CONFIG_FILE failed (awk exit $_seed_rc); the file is left untouched." >&2
+        return 0
+    fi
     rm -f "$_CONFIG_FILE"
     mv "$_seed_tmp" "$_CONFIG_FILE"
     chmod 600 "$_CONFIG_FILE"
