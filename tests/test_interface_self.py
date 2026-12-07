@@ -83,6 +83,7 @@ UMBRELLA_VERB_EXIT_MODULES: dict[str, tuple[tuple[str, str], ...]] = {
         ("repo_checks/exits.py", ""),
         ("repo_test/exits.py", "test_"),
         ("ci/exits.py", "ci_"),
+        ("config_show/verb.py", "config_show_"),
     ),
 }
 
