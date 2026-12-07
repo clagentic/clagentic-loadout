@@ -174,6 +174,9 @@ PUSH_HOST_CONFIG_SECTION = "push_host_guard"
 #: transport.read_host_guard.READ_HOST_CONFIG_KEY.
 PUSH_HOST_CONFIG_KEY = "allowed_hosts"
 
+#: Secret-key disposition of `push_host_guard:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": PUSH_HOST_CONFIG_SECTION, "reason": "an allowed host list only"},)
+
 
 def resolve_allowed_hosts(
     explicit: frozenset[str] | None = None,

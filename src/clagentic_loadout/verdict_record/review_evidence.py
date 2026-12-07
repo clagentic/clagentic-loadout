@@ -41,6 +41,8 @@ from clagentic_loadout.verdict_record.review_record import COMMENT_ID_RE
 REVIEW_EVIDENCE_DIR_ENV_VAR = "CLAGENTIC_LOADOUT_REVIEW_EVIDENCE_DIR"
 CONFIG_SECTION = "review_evidence"
 CONFIG_KEY_DIR = "dir"
+#: Secret-key disposition of `review_evidence:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION, "reason": "a store directory path only"},)
 
 _REVIEW_EVIDENCE_KIND = StoreKind(
     label="review evidence",

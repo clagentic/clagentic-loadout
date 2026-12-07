@@ -275,6 +275,9 @@ READ_HOST_CONFIG_SECTION = "read_host_guard"
 #: "scheme://host[:port]") and same parsing rule as ALLOWED_HOSTS_ENV_VAR.
 READ_HOST_CONFIG_KEY = "allowed_hosts"
 
+#: Secret-key disposition of `read_host_guard:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": READ_HOST_CONFIG_SECTION, "reason": "an allowed host list only"},)
+
 
 class InvalidReadHostConfigError(Exception):
     """Raised when READ_HOST_CONFIG_SECTION.READ_HOST_CONFIG_KEY in the

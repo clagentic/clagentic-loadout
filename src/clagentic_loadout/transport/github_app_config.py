@@ -119,6 +119,11 @@ CONFIG_KEY_CALLERS = "callers"
 #: decides which account a verdict is trusted from.
 CONFIG_KEY_ROLE_CALLERS = "role_callers"
 
+#: Secret-key disposition of `github_app:` for `config show`.
+CONFIG_SECRET_KEYS = (
+    {"section": CONFIG_SECTION_GITHUB_APP, "reason": "app slugs and caller or role names only"},
+)
+
 
 class GithubAppSlugNotConfiguredError(ValueError):
     """Raised when a GitHub App installation token needs its bot login

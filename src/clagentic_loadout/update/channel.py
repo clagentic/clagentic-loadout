@@ -29,6 +29,11 @@ ENV_INSTALL_CHANNEL = "CLAGENTIC_LOADOUT_INSTALL_CHANNEL"
 LIVE_CHANNEL = "live"
 CONFIG_SECTION = "update"
 CONFIG_KEY_CHANNEL = "channel"
+#: Secret-key disposition of `update:` for `config show`: a channel name and a
+#: source location. URL credentials in the source go through push redaction.
+CONFIG_SECRET_KEYS = (
+    {"section": CONFIG_SECTION, "reason": "a channel name and a source location only"},
+)
 
 SOURCE_FLAG = "flag"
 SOURCE_ENV = "env"

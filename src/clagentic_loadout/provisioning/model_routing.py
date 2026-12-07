@@ -81,6 +81,11 @@ from clagentic_loadout.repo_config import (
 #: file. This module owns `model_routing:`.
 CONFIG_SECTION_MODEL_ROUTING = "model_routing"
 
+#: Secret-key disposition of `model_routing:` for `config show`.
+CONFIG_SECRET_KEYS = (
+    {"section": CONFIG_SECTION_MODEL_ROUTING, "reason": "role names mapped to opaque model ids only"},
+)
+
 #: Bare role/model-id token grammar — same shape as provisioning.roles'
 #: _TOKEN_RE (alphanumeric plus hyphen/underscore, 1-64 chars, no leading
 #: hyphen). Model ids are opaque strings from this module's point of view

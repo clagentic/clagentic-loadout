@@ -32,6 +32,8 @@ KIND = StoreKind(
     default_subdir="check-reports",
 )
 REPORT_FILE = "report.json"
+#: Secret-key disposition of `checks:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": KIND.section, "reason": "a reports directory path only"},)
 
 _MAX_REPORT_BYTES = 8 * 1024 * 1024
 # A second run started in the same second by the same process takes the next

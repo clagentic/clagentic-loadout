@@ -42,6 +42,16 @@ from clagentic_loadout.repo_config import (
 
 CONFIG_SECTION_PUSH = "push"
 CONFIG_KEY_VERIFY = "verify"
+#: Secret-key disposition of `push:` for `config show`: a verify entry is a
+#: command whose arguments can carry a secret; the other push keys are patterns,
+#: flags and branch names.
+CONFIG_SECRET_KEYS = (
+    {
+        "section": CONFIG_SECTION_PUSH,
+        "argv_paths": (f"{CONFIG_KEY_VERIFY}.*.argv",),
+        "reason": "verify command argv after argv[0] can carry a secret",
+    },
+)
 
 #: Applied when an entry omits `timeout_seconds`. Generous on purpose: the
 #: first consumers run real builds, and a too-tight silent default would turn

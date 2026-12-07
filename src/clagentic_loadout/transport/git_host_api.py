@@ -615,6 +615,13 @@ LEGACY_GIT_HOST_CONFIG_SECTION = "git_host"
 #: lr-08b451 section rename; only the top-level section name moved.
 GIT_HOST_CONFIG_KEY_BASE_URL = "base_url"
 
+#: Secret-key disposition of `forgejo:` and `git_host:` for `config show`. A base
+#: URL with embedded credentials is masked by the shared push redaction pass.
+CONFIG_SECRET_KEYS = (
+    {"section": GIT_HOST_CONFIG_SECTION, "reason": "a base URL only; URL credentials go through push redaction"},
+    {"section": LEGACY_GIT_HOST_CONFIG_SECTION, "reason": "a base URL only; URL credentials go through push redaction"},
+)
+
 
 class GitHostApiError(Exception):
     """Raised for any git_host_api failure that should terminate the process

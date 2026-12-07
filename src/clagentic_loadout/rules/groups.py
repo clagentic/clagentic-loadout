@@ -55,6 +55,10 @@ GROUPS_FILE_ENV_VAR = "CLAGENTIC_LOADOUT_GROUPS_FILE"
 CONFIG_SECTION_RULES = "rules"
 CONFIG_KEY_GROUPS_FILE = "groups_file"
 CONFIG_KEY_STEPS = "steps"
+#: Secret-key disposition of `rules:` for `config show`.
+CONFIG_SECRET_KEYS = (
+    {"section": CONFIG_SECTION_RULES, "reason": "a groups file path and step names only"},
+)
 SCHEMA_VERSION = 1
 
 # The step vocabulary every deployment starts with; rules.steps in the user

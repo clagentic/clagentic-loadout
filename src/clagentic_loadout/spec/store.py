@@ -46,6 +46,8 @@ from clagentic_loadout.spec.model import (
 SPECS_DIR_ENV_VAR = "CLAGENTIC_LOADOUT_SPECS_DIR"
 CONFIG_SECTION = "specs"
 CONFIG_KEY_DIR = "dir"
+#: Secret-key disposition of `specs:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION, "reason": "a store directory path only"},)
 
 _SPECS_KIND = StoreKind(
     label="specs",

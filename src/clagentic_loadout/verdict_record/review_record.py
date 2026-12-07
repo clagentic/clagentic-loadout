@@ -57,6 +57,8 @@ from clagentic_loadout.verdict_record.record import is_full_sha, utc_timestamp
 REVIEW_RECORDS_DIR_ENV_VAR = "CLAGENTIC_LOADOUT_REVIEW_RECORDS_DIR"
 CONFIG_SECTION = "review_records"
 CONFIG_KEY_DIR = "dir"
+#: Secret-key disposition of `review_records:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION, "reason": "a store directory path only"},)
 SCHEMA_VERSION = 1
 
 #: Stamped on the record of a review of more than one pass, which carries

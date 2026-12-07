@@ -35,6 +35,12 @@ from clagentic_loadout.transport.provider_config import load_user_config_section
 
 SECTION = "identity"
 PROVIDER_KEY = "identity.provider"
+#: Secret-key disposition of `identity:` for `config show`: provider names, key-set
+#: locators (public keys), actors and roles. Any key named like a secret is masked
+#: by the key-name rule.
+CONFIG_SECRET_KEYS = (
+    {"section": SECTION, "reason": "provider names, key-set locators, actors and roles; no secret key declared"},
+)
 
 PROVIDER_GATEKEEPER = "gatekeeper"
 PROVIDER_JWKS = "jwks"

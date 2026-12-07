@@ -65,6 +65,9 @@ CONFIG_SECTION_WAIT = "wait"
 #: regex pattern strings.
 CONFIG_KEY_SCOPED_TEST_PATTERNS = "scoped_test_patterns"
 
+#: Secret-key disposition of `wait:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION_WAIT, "reason": "regular expression patterns only"},)
+
 # Default scoped build/test/lint command shapes — generic toolchain
 # invocations, not tied to any one project or agent. A caller may override
 # this set entirely via config; this is the baked-in fallback.
