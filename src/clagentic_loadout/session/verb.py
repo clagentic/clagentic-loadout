@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import Callable, Sequence
@@ -176,8 +177,11 @@ def _apply_channel(channel: str | None, data_dir: str | None, env: dict[str, str
     except (ChannelError, DataDirError) as exc:
         _say(str(exc))
         return EXIT_USAGE
-    if not (bin_dir / BIN_NAME).is_file():
-        _say(f"channel {name!r} has no {BIN_NAME} in {bin_dir}")
+    # The same lookup the runtime's descendants use, so a file PATH would skip
+    # (not executable) is refused here instead of silently running another build.
+    if shutil.which(BIN_NAME, path=str(bin_dir)) is None:
+        reason = "it is not an executable file" if (bin_dir / BIN_NAME).exists() else "none found"
+        _say(f"channel {name!r} has no executable {BIN_NAME} in {bin_dir} ({reason})")
         return EXIT_CHANNEL_NOT_FOUND
     env["PATH"] = os.pathsep.join([str(bin_dir), *([env["PATH"]] if env.get("PATH") else [])])
     return None

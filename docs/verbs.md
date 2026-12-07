@@ -4222,7 +4222,7 @@ built from the user-level `session_profile` config section. `launch --channel NA
 to PATH, the data dir being `--data-dir`, else `CLAGENTIC_LOADOUT_HOME`, else
 `$HOME/.local/share/clagentic/loadout`; without `--channel` the environment is passed
 unchanged and `update.channel` is not read. A channel bin dir that is missing or holds no
-`clagentic-loadout` exits `115` naming the resolved path; an invalid or empty channel name
+executable `clagentic-loadout` exits `115` naming the resolved path; an invalid or empty channel name
 exits `1`. Exit codes: `0` ok (a missing
 config is reported on stderr, exit `0`, no layer), `1` usage, `114`-`117` one per failure
 kind. Full reference: [session-profile.md](session-profile.md).

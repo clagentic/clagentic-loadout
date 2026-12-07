@@ -122,7 +122,15 @@ def test_launch_without_config_reports_and_starts_nothing(tmp_path, capsys):
 
 
 def _channel_run(
-    tmp_path, monkeypatch, args, *, bins=("cand",), env=None, update_channel=None, data_dir=None
+    tmp_path,
+    monkeypatch,
+    args,
+    *,
+    bins=("cand",),
+    env=None,
+    update_channel=None,
+    data_dir=None,
+    bin_mode=0o755,
 ):
     """Drive main() with a recording exec_fn; returns (rc, calls, home, data dir,
     runtime bin dir). The environment is exactly PATH, HOME, KEEP plus *env*."""
@@ -140,7 +148,9 @@ def _channel_run(
     for name in bins:
         bin_dir = data_dir / "channels" / name / "bin"
         bin_dir.mkdir(parents=True)
-        (bin_dir / "clagentic-loadout").write_text("", encoding="utf-8")
+        binary = bin_dir / "clagentic-loadout"
+        binary.write_text("", encoding="utf-8")
+        binary.chmod(bin_mode)
     base_env = {"PATH": f"{runtime_bin}{os.pathsep}/usr/bin", "HOME": str(home), "KEEP": "1"}
     base_env.update(env or {})
     monkeypatch.delenv("CLAGENTIC_LOADOUT_HOME", raising=False)
@@ -204,21 +214,24 @@ def test_launch_channel_live_changes_nothing(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "args,bins,rc_expected,stderr_has",
+    "args,bins,rc_expected,stderr_has,bin_mode",
     [
-        (["--channel", "ghost", "--data-dir", "DATA"], ("cand",), 115, "channels/ghost/bin"),
-        (["--channel", "cand", "--data-dir", "DATA"], (), 115, "channels/cand/bin"),
-        (["--channel", "bad/name", "--data-dir", "DATA"], ("cand",), 1, "'bad/name'"),
-        (["--channel", "", "--data-dir", "DATA"], ("cand",), 1, "empty value"),
+        (["--channel", "ghost", "--data-dir", "DATA"], ("cand",), 115, "channels/ghost/bin", 0o755),
+        (["--channel", "cand", "--data-dir", "DATA"], (), 115, "channels/cand/bin", 0o755),
+        (["--channel", "bad/name", "--data-dir", "DATA"], ("cand",), 1, "'bad/name'", 0o755),
+        (["--channel", "", "--data-dir", "DATA"], ("cand",), 1, "empty value", 0o755),
+        (["--channel", "cand", "--data-dir", "DATA"], ("cand",), 115, "not an executable", 0o644),
     ],
-    ids=["missing-dir", "missing-binary", "invalid-name", "empty"],
+    ids=["missing-dir", "missing-binary", "invalid-name", "empty", "not-executable"],
 )
 def test_launch_channel_failures_exec_nothing_and_write_nothing(
-    tmp_path, monkeypatch, capsys, args, bins, rc_expected, stderr_has
+    tmp_path, monkeypatch, capsys, args, bins, rc_expected, stderr_has, bin_mode
 ):
     if not bins:
         (tmp_path / "data" / "channels" / "cand" / "bin").mkdir(parents=True)
-    rc, calls, home, _, _ = _channel_run(tmp_path, monkeypatch, args, bins=bins)
+    rc, calls, home, _, _ = _channel_run(
+        tmp_path, monkeypatch, args, bins=bins, bin_mode=bin_mode
+    )
     assert rc == rc_expected
     assert calls == []
     assert stderr_has in capsys.readouterr().err

@@ -311,8 +311,9 @@ every variable is passed unchanged except PATH, which becomes
   `CLAGENTIC_LOADOUT_HOME`, else `$HOME/.local/share/clagentic/loadout`.
 - The name follows the install channel rule (letters, digits, `_` and `-`, starting with
   a letter or digit). `--channel live` prepends nothing, since `live` is the default bin dir.
-- A bin dir that does not exist, or has no `clagentic-loadout`, is a launcher usage failure:
-  stderr names the resolved path, nothing is started, no layer file is written, and the
+- A bin dir that does not exist, or has no executable `clagentic-loadout` (a regular file the caller can run, as PATH
+  lookup requires), is a launcher usage failure:
+  stderr names the resolved path and the reason, nothing is started, no layer file is written, and the
   exit code is 115. An invalid or empty name exits 1.
 - Without `--channel`, argv and environment are exactly as before, and the `update.channel`
   config key is never read by `launch`.
@@ -368,6 +369,6 @@ refused. Whether that scope is acceptable is the deployment's decision; set
 | 0 | ok, including the missing-config report |
 | 1 | usage error |
 | 114 | a `session_profile` value is malformed |
-| 115 | the runtime command is not on PATH, or the `--channel` bin dir has no `clagentic-loadout` |
+| 115 | the runtime command is not on PATH, or the `--channel` bin dir has no executable `clagentic-loadout` |
 | 116 | the layer could not be written |
 | 117 | the runtime could not be started |
