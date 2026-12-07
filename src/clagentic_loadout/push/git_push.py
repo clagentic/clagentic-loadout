@@ -1124,17 +1124,17 @@ def git_push_with_token(
             reject_reason = _parse_reject_reason(result.stderr)
             if reject_reason is not None:
                 reject_reason = _mask(reject_reason)
-            remote_lines = tuple(_mask(line) for line in _extract_remote_lines(result.stderr))
-            local_hook_lines = tuple(
+            masked_remote_lines = tuple(_mask(line) for line in _extract_remote_lines(result.stderr))
+            masked_local_hook_lines = tuple(
                 _mask(line) for line in _extract_local_hook_lines(result.stderr, result.stdout)
             )
             reached_transport = _has_to_line(result.stderr)
 
             shown_lines_note = ""
-            if remote_lines:
-                shown_lines_note += f" remote output: {' | '.join(remote_lines)}."
-            if local_hook_lines:
-                shown_lines_note += f" local pre-push hook output: {' | '.join(local_hook_lines)}."
+            if masked_remote_lines:
+                shown_lines_note += f" remote output: {' | '.join(masked_remote_lines)}."
+            if masked_local_hook_lines:
+                shown_lines_note += f" local pre-push hook output: {' | '.join(masked_local_hook_lines)}."
 
             # REPORTING RESOLVED FACTS, NOT GUESSES (module docstring;
             # CLAUDE.md hard rule 4): every field here is something this
@@ -1175,8 +1175,8 @@ def git_push_with_token(
                 sub_cause=sub_cause,
                 raw_stderr=result.stderr,
                 reject_reason=reject_reason,
-                remote_lines=remote_lines,
-                local_hook_lines=local_hook_lines,
+                remote_lines=masked_remote_lines,
+                local_hook_lines=masked_local_hook_lines,
                 reached_transport=reached_transport,
                 remote=remote,
                 refspec=refspec,
