@@ -361,7 +361,7 @@ def _install_hook(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
-def test_pre_push_hook_echoing_the_remote_location_stays_out_of_the_message(
+def test_pre_push_hook_echoing_the_remote_location_is_shown_masked(
     tree_with_credential_path_remote, capsys
 ):
     tree, remote = tree_with_credential_path_remote
@@ -371,11 +371,11 @@ def test_pre_push_hook_echoing_the_remote_location_stays_out_of_the_message(
         git_push_with_token(str(remote), "main", "tok", tree)
 
     assert excinfo.value.local_hook_lines
-    assert "1 local pre-push hook line(s) withheld" in str(excinfo.value)
+    assert "pushing to" in str(excinfo.value)
     _assert_clean(excinfo, capsys)
 
 
-def test_pre_receive_hook_echoing_the_remote_path_stays_out_of_the_message(
+def test_pre_receive_hook_echoing_the_remote_path_is_shown_masked(
     tree_with_credential_path_remote, capsys
 ):
     tree, remote = tree_with_credential_path_remote
@@ -385,11 +385,11 @@ def test_pre_receive_hook_echoing_the_remote_path_stays_out_of_the_message(
         git_push_with_token(str(remote), "main", "tok", tree)
 
     assert excinfo.value.remote_lines
-    assert "1 remote line(s)" in str(excinfo.value)
+    assert "received in" in str(excinfo.value)
     _assert_clean(excinfo, capsys)
 
 
-def test_withheld_hook_lines_print_on_no_failing_path(tree_with_credential_path_remote, capsys):
+def test_hook_lines_are_masked_with_and_without_verbose(tree_with_credential_path_remote, capsys):
     tree, remote = tree_with_credential_path_remote
     _install_hook(tree / ".git" / "hooks" / "pre-push", 'echo "pushing to $2"')
 
@@ -397,9 +397,8 @@ def test_withheld_hook_lines_print_on_no_failing_path(tree_with_credential_path_
         with pytest.raises(GitPushError) as excinfo:
             git_push_with_token(str(remote), "main", "tok", tree, **kwargs)
         assert excinfo.value.local_hook_lines
-        captured = capsys.readouterr()
-        assert "pushing to" not in captured.out + captured.err
-        assert "pushing to" not in str(excinfo.value)
+        assert "pushing to" in str(excinfo.value)
+        _assert_clean(excinfo, capsys)
 
 
 def test_stray_merge_commit_error_names_no_remote(tmp_path, capsys):

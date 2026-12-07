@@ -2337,12 +2337,13 @@ opt-in `CLAGENTIC_LOADOUT_PUSH_GIT_TRACE` passthrough).
 **On a `git push` failure (`EXIT_PUSH_FAILED`), a caller gets the same evidence on TWO
 channels, both on stderr — never only the coarse classification:** the
 human-readable `push: git push failed (exit N, <sub_cause>): ...` line (which carries the
-counts of the extracted `remote: `-prefixed / local-hook lines; the lines themselves are
-printed by no default or `--verbose` path, because they can quote the remote URL),
-immediately followed by a single JSON line — the structured fields documented in
-[push-failure-reporting.md](push-failure-reporting.md) (`sub_cause`, `exit_code`,
-`reached_transport`, `reject_reason`, `remote_line_count`, `local_hook_line_count`) — for a caller that
-parses JSON instead of scraping text. Both channels are redacted through the identical
+text of the extracted `remote: `-prefixed and local pre-push hook lines, each remote location
+replaced and the token masked), immediately followed by a single JSON line — the structured
+fields documented in [push-failure-reporting.md](push-failure-reporting.md) (`sub_cause`,
+`exit_code`, `reached_transport`, `reject_reason`, `remote_line_count`,
+`local_hook_line_count`, and the masked line arrays `remote_lines` and `local_hook_lines`) —
+for a caller that parses JSON instead of scraping text. Known limit: a hook that echoes a lone
+piece of a credential-bearing remote URL (not the whole location) shows that piece. Both channels are redacted through the identical
 choke point (see [push-failure-reporting.md](push-failure-reporting.md#the-redaction-guarantee)).
 This JSON line is stderr-only, never stdout — stdout carries JSON only on a successful push
 (the `_run_create_pr`/`_run_update_pr` envelopes below), so a caller reading stdout-as-JSON

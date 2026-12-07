@@ -138,11 +138,16 @@ package and catches the exception directly. A caller that instead shells out to 
 stderr channels on `EXIT_PUSH_FAILED`, never only the coarse `sub_cause` label:
 
 1. The human-readable line `push: git push failed (exit N, <sub_cause>): ...` — this carries
-   the exit code, the sub-cause, the parsed `reject_reason`, and the COUNT of withheld remote
-   and local-hook lines. The lines themselves are withheld by default because they can quote
-   the remote URL (a hook is handed it as an argument; a server can repeat the path it
-   received), and a path or query credential cannot be reliably redacted. No default or
-   `--verbose` path prints them; they remain only on the `GitPushError` fields.
+   the exit code, the sub-cause, the parsed `reject_reason`, and the text of the server's
+   `remote: ` lines and of the local pre-push hook's lines, so a refusal's reason reaches the
+   caller. Those lines can quote the remote URL (a hook is handed it as an argument; a server
+   can repeat the path it received), so each remote location is replaced whole, in its raw,
+   percent-decoded (`unquote` and `unquote_plus`), userinfo-stripped, password-stripped and
+   bare `scheme://userinfo@host` forms, and the minted token is masked. This happens once in
+   `push.git_push`, the same rule as the `--dry-run` transcript; git's own `To <url>` and
+   `fatal:` lines stay withheld. Known limit: no piece of a location is masked on its own, so
+   a hook that echoes a lone piece of a credential-bearing remote URL (not the whole
+   location) shows that piece; the pre-push hook is the repository's own code.
 2. Immediately following it, one JSON line on stderr (never stdout — stdout carries JSON only
    on a successful push) with these keys:
 
@@ -154,6 +159,8 @@ stderr channels on `EXIT_PUSH_FAILED`, never only the coarse `sub_cause` label:
    | `reject_reason` | Same value as `GitPushError.reject_reason` (may be `null`). |
    | `remote_line_count` | Number of `GitPushError.remote_lines` entries. |
    | `local_hook_line_count` | Number of `GitPushError.local_hook_lines` entries. |
+   | `remote_lines` | Array of `GitPushError.remote_lines`, remote locations masked. |
+   | `local_hook_lines` | Array of `GitPushError.local_hook_lines`, remote locations masked. |
 
    Every value here is already redacted through the same choke point described above
    (`GitPushError.__init__` redacts before this envelope is ever built) — a caller consuming
