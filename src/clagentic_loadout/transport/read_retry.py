@@ -17,8 +17,9 @@ status and raw body, or the same exception.
 SETTING: the bound comes from the `CLAGENTIC_LOADOUT_HTTP_READ_RETRIES`
 environment variable, else the `http_read_retries` key of the `read_host_guard`
 section of the user-level config file, else 3. `0` disables the retry. A
-value that is not a non-negative integer is an `InvalidReadRetriesError`
-naming the value and where it came from.
+blank or whitespace-only environment value counts as not set, as elsewhere
+in the package; any other value that is not a non-negative integer is an
+`InvalidReadRetriesError` naming the value and where it came from.
 
 Each retry prints one stderr line naming the method, the path without its
 query string, the failure and the attempt.

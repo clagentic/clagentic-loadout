@@ -93,11 +93,32 @@ ROWS = [
     ("config-1-bounds", "GET", [500], None, 1, 2, 500, [1.0]),
     ("config-string-bounds", "GET", [500], None, "1", 2, 500, [1.0]),
     ("env-wins-over-config", "GET", [500], "0", 3, 1, 500, []),
+    ("env-blank-is-unset", "GET", [500], "  ", NO_CONFIG, 4, 500, [1.0, 2.0, 4.0]),
     ("env-malformed", "GET", [500, 200], "many", NO_CONFIG, 0, ERROR, []),
     ("env-negative", "GET", [500, 200], "-1", NO_CONFIG, 0, ERROR, []),
     ("config-malformed", "GET", [500, 200], None, "soon", 0, ERROR, []),
     ("config-bool", "GET", [500, 200], None, True, 0, ERROR, []),
 ]
+
+
+def _isolate(monkeypatch, tmp_path, env, config):
+    """Give a row its own env and its own user config root, so neither the
+    runner's environment nor a real user config changes the result."""
+    monkeypatch.delenv(read_retry.RETRIES_ENV_VAR, raising=False)
+    if env is not None:
+        monkeypatch.setenv(read_retry.RETRIES_ENV_VAR, env)
+    if config is not NO_CONFIG:
+        (tmp_path / "config.yaml").write_text(
+            yaml.safe_dump({read_retry.RETRIES_CONFIG_SECTION: {read_retry.RETRIES_CONFIG_KEY: config}}),
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(provider_config, "DEFAULT_USER_CONFIG_ROOT", tmp_path)
+
+
+def test_ambient_env_does_not_leak_into_a_no_config_row(monkeypatch, tmp_path):
+    monkeypatch.setenv(read_retry.RETRIES_ENV_VAR, "0")
+    _isolate(monkeypatch, tmp_path, None, NO_CONFIG)
+    assert read_retry.resolve_retries() == read_retry.DEFAULT_RETRIES
 
 
 @pytest.mark.parametrize("caller", sorted(CALLERS))
@@ -106,14 +127,7 @@ ROWS = [
 )
 def test_read_retry_table(row, caller, monkeypatch, tmp_path, capsys):
     _id, method, script, env, config, calls, outcome, sleeps = row
-    if env is not None:
-        monkeypatch.setenv(read_retry.RETRIES_ENV_VAR, env)
-    if config is not NO_CONFIG:
-        (tmp_path / "config.yaml").write_text(
-            yaml.safe_dump({read_retry.RETRIES_CONFIG_SECTION: {read_retry.RETRIES_CONFIG_KEY: config}}),
-            encoding="utf-8",
-        )
-        monkeypatch.setattr(provider_config, "DEFAULT_USER_CONFIG_ROOT", tmp_path)
+    _isolate(monkeypatch, tmp_path, env, config)
 
     opener = _Opener(script)
     waits: list[float] = []
