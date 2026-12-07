@@ -267,6 +267,7 @@ from clagentic_loadout.transport import caller_binding as _caller_binding
 from clagentic_loadout.transport import seam_binding as _seam_binding
 from clagentic_loadout.transport import comment_paging
 from clagentic_loadout.transport import github_client
+from clagentic_loadout.transport import read_retry
 from clagentic_loadout.transport import redirect_guard
 from clagentic_loadout.transport.attestation import (
     AttestationError,
@@ -943,8 +944,14 @@ def request(
     extra_headers: dict[str, str] | None = None,
     timeout: int = 15,
     opener=None,
+    sleep=None,
 ) -> tuple[int, bytes]:
     """Issue one authenticated git-host API call. Returns (status_code, raw_body_bytes).
+
+    A GET or HEAD is retried on a transient 5xx, connection reset or timeout
+    (transport.read_retry: the rule, the setting and the stderr line); a write
+    is sent once. `sleep` injects the backoff wait for tests. After the bound
+    the result is the single-attempt one.
 
     Write methods (POST/PATCH/PUT/DELETE) raise GitHostApiError(code=
     EXIT_CURL_FAILED) on any non-2xx status or network error -- callers must
@@ -968,40 +975,58 @@ def request(
         git_host_base, method, path, token, body_bytes=body_bytes, extra_headers=extra_headers
     )
     urlopen = opener if opener is not None else _default_opener().open
-    try:
-        with urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
-            status = getattr(resp, "status", None) or resp.getcode()
-            return status, raw
-    except urllib.error.HTTPError as exc:
-        raw = exc.read()
-        if 300 <= exc.code < 400:
-            # A 3xx here means _NoRedirectHandler refused to follow it (see
-            # above) -- this is a redirect refusal, not an ordinary HTTP
-            # error response. A GET takes exactly one credential-free hop
-            # (see _follow_get_redirect_once); every other method fails
-            # closed. A redirect is never treated as a completed call whose
-            # body a caller goes on to parse, and its Location is never named
-            # in any message so a pre-signed URL's signature cannot leak into
-            # a log.
-            if method == "GET":
-                return _follow_get_redirect_once(
-                    method, path, exc, urlopen=urlopen, timeout=timeout
+    followed_redirect = False
+
+    def send_once() -> tuple[int, bytes]:
+        nonlocal followed_redirect
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                status = getattr(resp, "status", None) or resp.getcode()
+                return status, raw
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            if 300 <= exc.code < 400:
+                # A 3xx here means _NoRedirectHandler refused to follow it (see
+                # above) -- this is a redirect refusal, not an ordinary HTTP
+                # error response. A GET takes exactly one credential-free hop
+                # (see _follow_get_redirect_once); every other method fails
+                # closed. A redirect is never treated as a completed call whose
+                # body a caller goes on to parse, and its Location is never named
+                # in any message so a pre-signed URL's signature cannot leak into
+                # a log.
+                if method == "GET":
+                    followed_redirect = True
+                    return _follow_get_redirect_once(
+                        method, path, exc, urlopen=urlopen, timeout=timeout
+                    )
+                _fail(
+                    f"git-host API {method} {path} received HTTP {exc.code} "
+                    f"(redirect) -- refused to follow; a redirect could replay "
+                    f"the request's Authorization header to a different host.",
+                    code=EXIT_CURL_FAILED,
                 )
-            _fail(
-                f"git-host API {method} {path} received HTTP {exc.code} "
-                f"(redirect) -- refused to follow; a redirect could replay "
-                f"the request's Authorization header to a different host.",
-                code=EXIT_CURL_FAILED,
-            )
-        if method in _WRITE_METHODS:
-            raise GitHostApiError(
-                f"git-host API {method} {path} returned HTTP {exc.code}: "
-                f"{raw.decode('utf-8', errors='replace')[:500]}",
-                EXIT_CURL_FAILED,
-                http_status=exc.code,
-            )
-        return exc.code, raw
+            if method in _WRITE_METHODS:
+                raise GitHostApiError(
+                    f"git-host API {method} {path} returned HTTP {exc.code}: "
+                    f"{raw.decode('utf-8', errors='replace')[:500]}",
+                    EXIT_CURL_FAILED,
+                    http_status=exc.code,
+                )
+            return exc.code, raw
+
+    try:
+        return read_retry.run_with_retry(
+            send_once,
+            method=method,
+            path=path,
+            # A result that came from a redirect hop is the hop's, not a
+            # transient failure of the original call: never retried.
+            status_of=lambda result: None if followed_redirect else result[0],
+            sleep=sleep,
+        )
+    except read_retry.InvalidReadRetriesError as exc:
+        _fail(f"git-host API {method} {path}: {exc}", code=EXIT_USAGE)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         _fail(f"git-host API {method} {path} unreachable: {exc}", code=EXIT_CURL_FAILED)
 

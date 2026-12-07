@@ -61,6 +61,11 @@ missed abstraction):
     network errors itself — each verb backend's own call site keeps doing
     that translation, matching its own pre-extraction behavior byte-for-byte.
 
+Read retry: a GET or HEAD is retried on a transient 5xx, connection reset or
+timeout through transport.read_retry, which owns the rule and the setting; a
+write is sent once. After the bound the result (or the exception) is the
+single-attempt one.
+
 Redirect hardening (lr-412f security review finding, preserved unchanged):
 every call here carries a live GitHub bearer/App-installation token in its
 Authorization header. request_json() defaults to
@@ -81,6 +86,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Literal
 
+from clagentic_loadout.transport.read_retry import run_with_retry
 from clagentic_loadout.transport.redirect_guard import no_redirect_opener
 
 #: The real public GitHub API base URL — brand-neutral, not an operator
@@ -116,6 +122,7 @@ def request_json_with_headers(
     timeout: int = 30,
     opener=None,
     opener_factory=no_redirect_opener,
+    sleep=None,
 ) -> tuple[int, Any, dict[str, str]]:
     """Make an authenticated GitHub API request. Token appears ONLY in the
     Authorization header — never in the URL, never logged.
@@ -177,41 +184,51 @@ def request_json_with_headers(
 
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     urlopen = opener if opener is not None else opener_factory().open
-    try:
-        with urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
-            status = getattr(resp, "status", None) or resp.getcode()
-            resp_headers = getattr(resp, "headers", None)
-            out_headers = (
-                {str(k).lower(): str(v) for k, v in resp_headers.items()}
-                if resp_headers is not None and hasattr(resp_headers, "items")
-                else {}
-            )
-            if parse_mode == "content_type":
-                content_type = (
-                    resp.headers.get("Content-Type", "") if hasattr(resp, "headers") else ""
-                )
-                if "json" in content_type:
-                    return status, json.loads(raw.decode("utf-8")) if raw else {}, out_headers
-                return status, raw.decode("utf-8", errors="replace"), out_headers
-            return status, json.loads(raw.decode("utf-8")) if raw else {}, out_headers
-    except urllib.error.HTTPError as exc:
-        if 300 <= exc.code < 400:
-            # A 3xx here means no_redirect_opener()'s handler refused to
-            # follow it (see this module's docstring) -- a redirect refusal,
-            # not an ordinary HTTP error response. Every caller checks for a
-            # specific success status before treating a result as success,
-            # so returning the bare 3xx status here already fails closed,
-            # and never even attempts to read/parse a body whose content
-            # (e.g. a Location-bearing redirect page) was never meant for
-            # this caller.
-            return exc.code, {}, {}
+
+    def send_once() -> tuple[int, Any, dict[str, str]]:
         try:
-            raw = exc.read().decode("utf-8", errors="replace")
-            body: Any = json.loads(raw) if raw else {}
-        except Exception:
-            body = {}
-        return exc.code, body, {}
+            with urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                status = getattr(resp, "status", None) or resp.getcode()
+                resp_headers = getattr(resp, "headers", None)
+                out_headers = (
+                    {str(k).lower(): str(v) for k, v in resp_headers.items()}
+                    if resp_headers is not None and hasattr(resp_headers, "items")
+                    else {}
+                )
+                if parse_mode == "content_type":
+                    content_type = (
+                        resp.headers.get("Content-Type", "") if hasattr(resp, "headers") else ""
+                    )
+                    if "json" in content_type:
+                        return status, json.loads(raw.decode("utf-8")) if raw else {}, out_headers
+                    return status, raw.decode("utf-8", errors="replace"), out_headers
+                return status, json.loads(raw.decode("utf-8")) if raw else {}, out_headers
+        except urllib.error.HTTPError as exc:
+            if 300 <= exc.code < 400:
+                # A 3xx here means no_redirect_opener()'s handler refused to
+                # follow it (see this module's docstring) -- a redirect refusal,
+                # not an ordinary HTTP error response. Every caller checks for a
+                # specific success status before treating a result as success,
+                # so returning the bare 3xx status here already fails closed,
+                # and never even attempts to read/parse a body whose content
+                # (e.g. a Location-bearing redirect page) was never meant for
+                # this caller.
+                return exc.code, {}, {}
+            try:
+                raw = exc.read().decode("utf-8", errors="replace")
+                body: Any = json.loads(raw) if raw else {}
+            except Exception:
+                body = {}
+            return exc.code, body, {}
+
+    return run_with_retry(
+        send_once,
+        method=method,
+        path=url,
+        status_of=lambda result: result[0],
+        sleep=sleep,
+    )
 
 
 def request_json(
@@ -226,6 +243,7 @@ def request_json(
     timeout: int = 30,
     opener=None,
     opener_factory=no_redirect_opener,
+    sleep=None,
 ) -> tuple[int, Any]:
     """Return (status_code, parsed_body); the full contract is
     request_json_with_headers()'s, which this wraps minus the headers."""
@@ -237,6 +255,7 @@ def request_json(
         timeout=timeout,
         opener=opener,
         opener_factory=opener_factory,
+        sleep=sleep,
     )
     return status, body
 

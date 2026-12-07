@@ -64,6 +64,28 @@ answers `302` to pre-signed storage):
 loadout-git-host-api --caller <role> GET https://api.github.com/repos/<owner>/<repo>/actions/jobs/<job-id>/logs
 ```
 
+**Read retry — a transient server failure on a read is retried:** every
+git-host REST call that goes through `transport.github_client` or
+`transport.git_host_api` (review, merge, push readback, this verb) retries a
+`GET` or `HEAD` that fails with HTTP `500`, `502`, `503` or `504`, a
+connection reset, or a timeout with no response. The default is 3 retries,
+waiting 1, 2 and 4 seconds. Each retry prints one stderr line naming the
+method, the path without its query string, the failure and the attempt, for
+example `retrying GET /api/v1/repos/o/r/pulls after HTTP 503 (attempt 2, retry
+1 of 3, waiting 1s)`. After the last retry the result is the one a single
+attempt would have given: the same status and raw body, or the same error
+exit. A `POST`, `PATCH`, `PUT` or `DELETE` is never retried, so a merge call is
+never repeated; a `3xx` is never retried and the redirect rules above are
+unchanged; a refused connection or any other status is not retried.
+
+The bound is a setting: the `CLAGENTIC_LOADOUT_HTTP_READ_RETRIES` environment
+variable, else the `http_read_retries` key of the `read_host_guard` section in
+the user-level `~/.config/clagentic/loadout/config.yaml`, else 3. `0` disables
+the retry. A value that is not a non-negative integer is an error that names
+the value and where it came from (the environment variable or the config key);
+`loadout-git-host-api` exits `1` for it. A bound above 3 reuses the 4 second
+wait.
+
 **`--anonymous-fallback` — read a public GitHub repository outside the
 credential provider's reach:** the GitHub read path mints a token scoped to the
 target repository, and for a public repository outside the provider's
