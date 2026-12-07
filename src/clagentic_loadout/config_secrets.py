@@ -30,10 +30,26 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Mapping
 
-SECRET_KEY_NAME_RE = re.compile(
-    r"(?:^|[_-])(?:password|passwd|secret|private[_-]?key|api[_-]?key|token)(?:[_-]|$)",
-    re.IGNORECASE,
-)
+#: One word of a key name: a lower-case run, an upper-case run (an acronym, or the
+#: initial of a camelCase word), or digits. Separators (_ - . space) fall between.
+_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+SECRET_WORDS = frozenset({"password", "passwd", "secret", "token", "privatekey", "apikey"})
+#: Secret terms written as two words (private_key, privateKey, API-Key).
+SECRET_WORD_PAIRS = frozenset({("private", "key"), ("api", "key")})
+
+
+def key_name_is_secret(name: str) -> bool:
+    """True when a key name carries a secret term as a whole word.
+
+    The name is split at separators, camelCase transitions and digits, so
+    ``accessToken``, ``db_password`` and ``API-KEY`` match while ``tokenizer`` and
+    ``channelName`` do not.
+    """
+    words = [w.lower() for w in _WORD_RE.findall(name)]
+    if any(w in SECRET_WORDS for w in words):
+        return True
+    return any(pair in SECRET_WORD_PAIRS for pair in zip(words, words[1:]))
 
 KeyPath = tuple[str, ...]
 
@@ -97,4 +113,4 @@ class SecretKeys:
     def masks_by_name(self, path: KeyPath) -> bool:
         if not path or any(path_matches(p, path) for p in self.plain):
             return False
-        return SECRET_KEY_NAME_RE.search(path[-1]) is not None
+        return key_name_is_secret(path[-1])

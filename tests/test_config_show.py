@@ -140,6 +140,17 @@ def test_lenient_reader_still_degrades_a_bad_file_to_empty(text, tmp_path) -> No
         provider_config.load_user_config_strict(tmp_path)
 
 
+def test_unreadable_path_is_a_user_config_error_exit_82(tmp_path, monkeypatch, capsys) -> None:
+    def refuse(self) -> bool:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "exists", refuse)
+    rc = umbrella_main(["config", "show", "--config-root", str(tmp_path)])
+    err = capsys.readouterr().err
+    assert rc == 82
+    assert str(tmp_path / "config.yaml") in err
+
+
 def test_yaml_error_names_position_not_file_text(tmp_path) -> None:
     (tmp_path / "config.yaml").write_text(f"token: {FAKE_SECRET}\nbad: [oops\n", encoding="utf-8")
     with pytest.raises(provider_config.UserConfigError) as raised:
@@ -171,6 +182,12 @@ MASK_ROWS = [
      ["review.profiles.r.carrier.1", "review.profiles.r.carrier.2"]),
     ("key-name-rule", "identity", {"static": {"api_token": "abc", "actor": "a"}},
      {"static": {"api_token": MASK, "actor": "a"}}, ["identity.static.api_token"]),
+    ("key-name-camel-case", "identity",
+     {"accessToken": "a", "clientSecret": "b", "dbPassword": "c", "privateKey": "d", "apiKey": "e", "channelName": "f"},
+     {"accessToken": MASK, "clientSecret": MASK, "dbPassword": MASK, "privateKey": MASK, "apiKey": MASK,
+      "channelName": "f"},
+     ["identity.accessToken", "identity.clientSecret", "identity.dbPassword", "identity.privateKey",
+      "identity.apiKey"]),
     ("credentials-plain-names", "credentials", {"token_provider_github": "command", "token_command_emits_json_github": True},
      {"token_provider_github": "command", "token_command_emits_json_github": True}, []),
     ("redaction-pass-url", "forgejo", {"base_url": "https://user:hunter2pass@git.example.test/"},
