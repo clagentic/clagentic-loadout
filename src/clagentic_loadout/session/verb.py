@@ -2,12 +2,15 @@
 runtime with it.
 
   loadout-session layer  --role ROLE [--write]
-  loadout-session launch --role ROLE [--runtime COMMAND] [-- RUNTIME_ARGS...]
+  loadout-session launch --role ROLE [--runtime COMMAND] [--channel NAME]
+                         [--data-dir DIR] [-- RUNTIME_ARGS...]
 
 `layer` prints the layer as one JSON object. With `--write` it writes the layer to
 ``~/.clagentic/loadout/session/<role>.json`` and prints only that path. `launch`
 builds and writes the layer exactly as `layer --write` does, then execs
-``<runtime> --settings <that path> <runtime args>``. The layer is carried by the
+``<runtime> --settings <that path> <runtime args>``. With `--channel NAME` (not
+`live`) the exec'd environment has ``<data dir>/channels/NAME/bin`` prepended to
+PATH; without it the environment is passed unchanged. The layer is carried by the
 settings flag only; nothing here writes a user-level settings file or a file in a
 repository, and nothing calls another tool but the runtime `launch` execs.
 
@@ -20,7 +23,8 @@ Exit codes (the reserved range for this verb):
   0    ok, including the missing-config report
   1    usage error
   114  a `session_profile` value is malformed
-  115  the runtime command is not on PATH
+  115  the runtime command is not on PATH, or the --channel bin dir has no
+       clagentic-loadout
   116  the layer could not be written
   117  the runtime could not be started
 """
@@ -44,6 +48,8 @@ from clagentic_loadout.session.config import (
 )
 from clagentic_loadout.session.layer import BuiltLayer, build_layer
 from clagentic_loadout.session.pin import LocalCheck, Resolver
+from clagentic_loadout.update.channel import LIVE_CHANNEL, ChannelError, resolve_channel
+from clagentic_loadout.update.data_dir import DataDirError, channel_bin_dir, resolve_data_dir
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -51,10 +57,14 @@ EXIT_CONFIG_INVALID = 114
 EXIT_RUNTIME_NOT_FOUND = 115
 EXIT_WRITE_FAILED = 116
 EXIT_EXEC_FAILED = 117
+# A channel's bin dir or its clagentic-loadout is missing: the channel's runtime
+# install is not found, so it shares the runtime-not-found code.
+EXIT_CHANNEL_NOT_FOUND = EXIT_RUNTIME_NOT_FOUND
 
 _PROG = "loadout-session"
+BIN_NAME = "clagentic-loadout"
 
-ExecFn = Callable[[str, list[str]], None]
+ExecFn = Callable[[str, list[str], dict[str, str]], None]
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -74,7 +84,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "The same file `layer --write` prints serves any launcher that accepts a "
             "settings file.\n"
             "Exit codes: 0 ok (or config missing, reported), 1 usage, 114 malformed config "
-            "value, 115 runtime not on PATH, 116 layer not writable, 117 runtime not startable."
+            "value, 115 runtime not on PATH or channel bin missing, 116 layer not writable, 117 runtime not startable."
         ),
     )
     parser.add_argument(
@@ -101,6 +111,20 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--runtime",
         default=None,
         help="Runtime command to exec; overrides the config value (default: claude).",
+    )
+    launch.add_argument(
+        "--channel",
+        default=None,
+        metavar="NAME",
+        help="Install channel whose bin dir is prepended to the runtime's PATH. "
+        "`live` prepends nothing. Without it the environment is passed unchanged.",
+    )
+    launch.add_argument(
+        "--data-dir",
+        default=None,
+        metavar="DIR",
+        help="Install data dir holding channels/NAME/bin (default: CLAGENTIC_LOADOUT_HOME, "
+        "else $HOME/.local/share/clagentic/loadout). Used only with --channel.",
     )
     return parser
 
@@ -137,6 +161,26 @@ def _load_and_build(
     for warning in built.warnings:
         _say(f"warning: {warning}")
     return loaded.profile, built
+
+
+def _apply_channel(channel: str | None, data_dir: str | None, env: dict[str, str]) -> int | None:
+    """Prepend the channel's bin dir to PATH in *env*. None on success (and when
+    no channel, or `live`, was asked for); an exit code once reported."""
+    if channel is None:
+        return None
+    try:
+        name = resolve_channel(channel, flag_name="--channel").name
+        if name == LIVE_CHANNEL:
+            return None
+        bin_dir = channel_bin_dir(resolve_data_dir(data_dir, env=env), name)
+    except (ChannelError, DataDirError) as exc:
+        _say(str(exc))
+        return EXIT_USAGE
+    if not (bin_dir / BIN_NAME).is_file():
+        _say(f"channel {name!r} has no {BIN_NAME} in {bin_dir}")
+        return EXIT_CHANNEL_NOT_FOUND
+    env["PATH"] = os.pathsep.join([str(bin_dir), *([env["PATH"]] if env.get("PATH") else [])])
+    return None
 
 
 def _split_runtime_args(argv: Sequence[str]) -> tuple[list[str], list[str]]:
@@ -185,9 +229,14 @@ def main(
         print(json.dumps(built.layer, indent=2))
         return EXIT_OK
 
-    # Resolve the runtime before writing, so a missing command leaves no file behind.
+    # Resolve the runtime and channel before writing, so a missing command or
+    # channel bin leaves no file behind.
     runtime_path = command = ""
+    child_env = dict(os.environ)
     if args.command == "launch":
+        failed = _apply_channel(args.channel, args.data_dir, child_env)
+        if failed is not None:
+            return failed
         try:
             runtime_path, command = launcher.resolve_runtime(
                 args.runtime, profile.runtime_command
@@ -206,9 +255,13 @@ def main(
         print(settings_path)
         return EXIT_OK
 
-    run = exec_fn or os.execv
+    run = exec_fn or os.execve
     try:
-        run(runtime_path, [command, "--settings", str(settings_path), *runtime_args])
+        run(
+            runtime_path,
+            [command, "--settings", str(settings_path), *runtime_args],
+            child_env,
+        )
     except OSError as exc:
         _say(f"cannot start {runtime_path!r}: {exc}")
         return EXIT_EXEC_FAILED
