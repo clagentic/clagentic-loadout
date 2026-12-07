@@ -270,12 +270,14 @@ def load_user_config_strict(config_root: str | Path | None = None) -> dict | Non
     except (OSError, UnicodeDecodeError) as exc:
         raise UserConfigError(config_path, f"cannot read the file: {exc}") from exc
     except yaml.YAMLError as exc:
-        # A parser message quotes the offending file lines, which may hold a
-        # secret; report the problem and its position only.
-        problem = getattr(exc, "problem", None) or type(exc).__name__
+        # Parser text (`problem`, `context`) quotes file content such as an
+        # unknown tag, which may be a secret; report the error class and its
+        # position only, never any parser-provided string.
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
-        raise UserConfigError(config_path, f"not valid YAML: {problem}{where}") from exc
+        raise UserConfigError(
+            config_path, f"not valid YAML: {type(exc).__name__}{where}"
+        ) from exc
     if not isinstance(raw, dict):
         shape = "empty" if raw is None else type(raw).__name__
         raise UserConfigError(config_path, f"top level is not a mapping (found {shape})")

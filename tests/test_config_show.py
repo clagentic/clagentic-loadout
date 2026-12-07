@@ -57,6 +57,7 @@ CLI_ROWS = [
         [FAKE_SECRET, "plain looking text"],
     ),
     ("ac3-not-yaml", BAD_YAML, [], 82, [], ["config.yaml", "not valid YAML"], ["{}"]),
+    ("ac3-unknown-tag", "credentials: !SECRET_TOKEN value\n", [], 82, [], ["config.yaml", "not valid YAML"], ["SECRET_TOKEN"]),
     ("ac3-top-level-list", LIST_TOP, [], 82, [], ["config.yaml", "not a mapping (found list)"], ["{}"]),
     ("ac3-empty-file", EMPTY, [], 82, [], ["config.yaml", "found empty"], ["{}"]),
     ("ac4-absent", ABSENT, [], 0, ["present: false", "config.yaml"], [], []),
