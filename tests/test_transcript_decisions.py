@@ -144,6 +144,11 @@ CLASS_ROWS = [
     ("accept", "user_temporary", "rule", "session", "rule-or-config"),
     ("reject", "user_reject", None, None, "person-asked"),
     ("user_reject", "user_temporary", "other", None, "person-asked"),
+    ("reject", "config", "mode", None, "rule-or-config"),
+    ("reject", "config", "other", None, "unclassified"),
+    ("reject", "config", KEY_MISSING, None, "unclassified"),
+    ("reject", "config", None, None, "unclassified"),
+    ("deny", "config", "mode", None, "unclassified"),
 ]
 
 
@@ -457,8 +462,34 @@ def test_answered_card_is_person_asked_beside_hook_allows(tmp_path, capsys):
     assert '    input: {"command": "touch card"}' in out
 
 
+def test_a_dont_ask_mode_refusal_is_rule_or_config_and_still_a_config_denial(tmp_path, capsys):
+    lead = _lead(
+        tmp_path,
+        [
+            _use("a1", "Read", {"file_path": "a.txt"}), _result("a1", "config", "rule"),
+            _use("a2", "Read", {"file_path": "b.txt"}), _result("a2", "config", "subcommandResults"),
+            _use("r1", "Bash", {"command": "uncovered"}), _result("r1", "config", "mode", "reject"),
+        ],
+    )
+
+    rc, raw, _ = _run(["decisions", str(lead), "--json"], capsys)
+    _, text, _ = _run(["decisions", str(lead)], capsys)
+
+    data = json.loads(raw)
+    assert rc == EXIT_OK
+    assert data["counts_by_class"] == {"person-asked": 0, "unclassified": 0, "rule-or-config": 3}
+    assert data["denials"]["total"] == 1
+    assert data["denials"]["by_source"] == {"hook": 0, "config": 1, "user": 0, "network": 0, "unclassified": 0}
+    assert data["denials"]["unclassified_listed"] == [] and data["listed_decisions"] == []
+    assert {"class": "rule-or-config", "decision": "reject", "source": "config",
+            "reasonType": "mode", "count": 1} in data["counts_by_combination"]
+    assert "person-asked: 0" in text and "unclassified: 0" in text
+    assert "reject/config/mode: 1 (rule-or-config)" in text
+    assert text.splitlines()[-8:] == denial_tail(total=1, config=1)
+
+
 API = "api.example.test"
-SIDE = "side.example.test"
+SIDE ="side.example.test"
 
 
 def _deny(host: str, reason: str = "user denied") -> str:
