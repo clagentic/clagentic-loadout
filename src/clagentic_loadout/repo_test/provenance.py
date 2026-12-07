@@ -4,7 +4,7 @@ Recorded with every run: the repository (top-level path, name and remote), the
 HEAD commit, whether the tree had uncommitted changes, and the base commit when
 one was given. Every field is best effort and never fails the run: a repository
 outside a git work tree, an unreadable remote or a git failure leaves the
-affected fields null. The remote is recorded as parsed parts (host, owner, name);
+affected fields null. The remote is recorded as parsed parts (host, port, owner, name);
 if it cannot be parsed it is recorded as null, never as URL text.
 """
 
@@ -15,13 +15,14 @@ from pathlib import Path
 from typing import Any
 
 from clagentic_loadout.child_sandbox import resolve_tool, tool_env
-from clagentic_loadout.git_origin import parse_origin_url
+from clagentic_loadout.repo_test.remote_parts import parse_remote_parts
 from clagentic_loadout.sha import FULL_SHA_RE
 
 # Version 2 records the remote as parsed parts (``repo.remote``) in place of
-# ``repo.remote_url`` text. A record with no ``schema`` key, or 1, is the older
-# form; readers accept both and old records are never rewritten.
-PROVENANCE_SCHEMA = 2
+# ``repo.remote_url`` text. Version 3 adds ``port`` and allows a nested ``owner``.
+# A record with no ``schema`` key, or 1 or 2, is an older form; readers accept all
+# of them and old records are never rewritten.
+PROVENANCE_SCHEMA = 3
 _GIT_TIMEOUT_SECONDS = 30
 
 
@@ -47,14 +48,20 @@ def _git(root: Path, *args: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def remote_parts(url: str | None) -> dict[str, str] | None:
-    """The host, owner and name *url* names, or None when it is not an accepted
-    remote shape. Only parsed parts leave this function, never any of the URL text,
-    so a credential in the userinfo, query, fragment or path cannot be recorded."""
-    target = parse_origin_url(url) if url else None
-    if target is None:
+def remote_parts(url: str | None) -> dict[str, str | int] | None:
+    """The host, port (when the URL names one), owner and name *url* names, or None
+    when it is not an accepted remote shape. Only parsed parts leave this function,
+    never any of the URL text, so a credential in the userinfo, query or fragment
+    cannot be recorded."""
+    identity = parse_remote_parts(url)
+    if identity is None:
         return None
-    return {"host": target.host, "owner": target.owner, "name": target.name}
+    parts: dict[str, str | int] = {"host": identity.host}
+    if identity.port is not None:
+        parts["port"] = identity.port
+    parts["owner"] = identity.owner
+    parts["name"] = identity.name
+    return parts
 
 
 def resolve_commit(root: Path, revision: str) -> str | None:

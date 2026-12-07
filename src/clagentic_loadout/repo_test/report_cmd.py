@@ -513,8 +513,8 @@ def _recorded(run: RunRecord, key: str) -> str | None:
 
 
 def _remote_shown(run: RunRecord) -> str:
-    parts = recorded_remote(run.repo)
-    return "/".join(parts) if parts else "an unparsed remote"
+    identity = recorded_remote(run.repo)
+    return identity.label if identity else "an unparsed remote"
 
 
 def _refuse_different(head: RunRecord, base: RunRecord, head_id: str, base_id: str) -> ReportRefused:

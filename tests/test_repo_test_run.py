@@ -269,13 +269,23 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
 @pytest.mark.parametrize(
     ("origin", "recorded"),
     [
-        ("https://user:secret-value@git.example.test:8443/o/r.git", {"host": "git.example.test", "owner": "o", "name": "r"}),
+        (
+            "https://user:secret-value@git.example.test:8443/o/r.git",
+            {"host": "git.example.test", "port": 8443, "owner": "o", "name": "r"},
+        ),
         ("https://secret-value@git.example.test/o/r.git", {"host": "git.example.test", "owner": "o", "name": "r"}),
         ("https://git.example.test/o/r.git?access_token=secret-value", None),
         ("https://git.example.test/o/r.git#secret-value", None),
-        ("https://git.example.test/secret-value/o/r.git", None),
+        (
+            "https://user:secret-value@gitlab.example.test/group/sub/repo.git",
+            {"host": "gitlab.example.test", "owner": "group/sub", "name": "repo"},
+        ),
+        (
+            "https://secret-value@dev.example.test/org/project/_git/repo",
+            {"host": "dev.example.test", "owner": "org/project/_git", "name": "repo"},
+        ),
     ],
-    ids=["userinfo-password", "userinfo-token", "query", "fragment", "path"],
+    ids=["userinfo-password-port", "userinfo-token", "query", "fragment", "gitlab-subgroup", "azure-git"],
 )
 def test_the_remote_is_recorded_as_parts_and_never_as_text(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], origin: str, recorded: dict[str, str] | None
@@ -287,7 +297,7 @@ def test_the_remote_is_recorded_as_parts_and_never_as_text(
 
     run = store.load_run(reports, summary["run_id"])
     assert run.repo["remote"] == recorded and "remote_url" not in run.repo
-    assert run.provenance["schema"] == 2
+    assert run.provenance["schema"] == 3
     assert "secret-value" not in json.dumps(dict(run.provenance))
     assert "secret-value" not in json.dumps(summary)
 

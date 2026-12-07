@@ -340,6 +340,22 @@ def test_diff_compares_an_old_format_run_with_a_new_format_run_of_the_same_remot
     assert code == exits.EXIT_OK and json.loads(out)["repo"]["remote_url"] == "https://h.example.test/o/alpha.git"
 
 
+def test_diff_reads_schema_2_and_3_records_and_distinct_ports_are_distinct_repositories(
+    reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    nested = {"host": "h.example.test", "owner": "g/s", "name": "alpha"}
+    write_run(reports, "20260101T000000Z-10", failing=["t::a"], remote=PARTS)
+    write_run(reports, "20260102T000000Z-11", failing=["t::a"], remote={**PARTS, "port": 8443})
+    write_run(reports, "20260103T000000Z-12", failing=["t::a"], remote=nested)
+    write_run(reports, "20260104T000000Z-13", failing=["t::a"], remote=nested, repo_path="/elsewhere/alpha")
+
+    code, out, _ = _report(capsys, "20260104T000000Z-13", "--diff", "20260103T000000Z-12")
+    assert code == exits.EXIT_OK and json.loads(out)["repo_check"] == "same"
+
+    code, _, err = _report(capsys, "20260102T000000Z-11", "--diff", "20260101T000000Z-10")
+    assert code == exits.EXIT_DIFF_REFUSED and "h.example.test:8443/o/alpha" in err
+
+
 def test_diff_refuses_runs_from_different_repositories(reports: Path, capsys: pytest.CaptureFixture[str]) -> None:
     write_run(reports, "20260101T000000Z-10", remote_url="https://h.example.test/o/alpha.git")
     write_run(reports, "20260102T000000Z-11", remote_url="https://h.example.test/o/beta.git")
