@@ -62,6 +62,9 @@ from clagentic_loadout.repo_config import (
 #: file. This module owns `roles:`.
 CONFIG_SECTION_ROLES = "roles"
 
+#: Secret-key disposition of `roles:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION_ROLES, "reason": "role names mapped to verb labels only"},)
+
 #: Every verb label a role may declare, mirroring the umbrella CLI's own
 #: verb registry (clagentic_loadout.cli._SIMPLE_VERBS / _GROUPED_VERBS,
 #: flattened to "parent-child" labels) plus the wait primitives, which are

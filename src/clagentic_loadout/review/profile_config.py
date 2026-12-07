@@ -98,6 +98,16 @@ from clagentic_loadout.transport.provider_config import load_user_config_section
 CONFIG_SECTION_REVIEW = "review"
 CONFIG_KEY_PROFILES = "profiles"
 CONFIG_KEY_RUN_ROOT = "run_root"
+#: Secret-key disposition of `review:` for `config show`: a profile's carrier and
+#: fallback are commands whose arguments can carry a secret. The other keys are
+#: numbers, flags, labels, hosts and paths.
+CONFIG_SECRET_KEYS = (
+    {
+        "section": CONFIG_SECTION_REVIEW,
+        "argv_paths": (f"{CONFIG_KEY_PROFILES}.*.carrier", f"{CONFIG_KEY_PROFILES}.*.fallback"),
+        "reason": "engine command argv after argv[0] can carry a secret",
+    },
+)
 
 DEFAULT_TIMEOUT_SECONDS = 480.0
 DEFAULT_MAX_ATTEMPTS = 3

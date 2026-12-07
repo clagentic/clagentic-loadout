@@ -53,6 +53,8 @@ from clagentic_loadout.verdict_record.record import (
 RECORDS_DIR_ENV_VAR = "CLAGENTIC_LOADOUT_VERDICT_RECORDS_DIR"
 CONFIG_SECTION = "verdict_records"
 CONFIG_KEY_DIR = "dir"
+#: Secret-key disposition of `verdict_records:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION, "reason": "a store directory path only"},)
 
 _RECORDS_KIND = StoreKind(
     label="verdict records",

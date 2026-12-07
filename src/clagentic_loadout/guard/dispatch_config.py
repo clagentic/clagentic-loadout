@@ -31,6 +31,9 @@ CONFIG_SECTION_GUARD = "guard"
 #: Key within `guard:` listing extra trivial directory segment names.
 CONFIG_KEY_TRIVIAL_DIR_SEGMENTS = "trivial_dir_segments"
 
+#: Secret-key disposition of `guard:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION_GUARD, "reason": "directory segment names only"},)
+
 
 def load_trivial_dir_segments(
     *,

@@ -215,6 +215,12 @@ def _session_launch_main(argv: list[str]) -> int:
     return session_main(["launch", *argv])
 
 
+def _config_show_main(argv: list[str]) -> int:
+    from clagentic_loadout.config_show.verb import main as config_main
+
+    return config_main(["show", *argv])
+
+
 def _ci_rerun_main(argv: list[str]) -> int:
     from clagentic_loadout.ci.verb import rerun_main
 
@@ -299,6 +305,12 @@ _SIMPLE_VERBS: dict[str, tuple[str, Callable[[list[str]], int]]] = {
 
 #: Parent verb name -> {subverb name: (summary, callable)}.
 _GROUPED_VERBS: dict[str, dict[str, tuple[str, Callable[[list[str]], int]]]] = {
+    "config": {
+        "show": (
+            "Print the user-level config file loadout reads, secret values masked.",
+            _config_show_main,
+        ),
+    },
     "ci": {
         "rerun": (
             "Re-run a CI run, or only its failed jobs (--failed-jobs).",

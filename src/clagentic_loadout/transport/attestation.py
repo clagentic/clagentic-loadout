@@ -449,6 +449,12 @@ SIDECAR_SCOPE_SESSION = "session"
 #: value selects.
 ATTESTATION_CONFIG_KEY_BOUND_IDENTITY = "bound_identity"
 
+#: Secret-key disposition of `attestation:` for `config show`: the section names
+#: env vars and sidecar locations, never an identity value.
+CONFIG_SECRET_KEYS = (
+    {"section": ATTESTATION_CONFIG_SECTION, "reason": "env var names, sidecar paths and policy words only"},
+)
+
 #: Strict policy: a caller-bound resolution that finds nothing on layer 1
 #: or the ONE discriminator-selected sidecar source is a terminal refusal
 #: -- the built-in OS-user layer is never consulted. Omitted `--caller`

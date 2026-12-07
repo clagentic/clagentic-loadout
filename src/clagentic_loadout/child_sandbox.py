@@ -57,6 +57,10 @@ PRIMITIVE_NAME = "bwrap"
 CONFIG_SECTION = "sandbox"
 KEY_EXECUTABLE = "executable"
 KEY_OUTPUT_ROOT = "output_root"
+#: Secret-key disposition of `sandbox:` for `config show`.
+CONFIG_SECRET_KEYS = (
+    {"section": CONFIG_SECTION, "reason": "executable, output root and tool directory paths only"},
+)
 
 #: The child's one writable directory: created fresh for each run under the host
 #: temp location, its name random and unlisted. Mode 0o1733: any user may enter and

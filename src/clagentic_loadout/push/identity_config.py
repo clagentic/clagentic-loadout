@@ -73,6 +73,11 @@ CONFIG_KEY_NAME = "name"
 #: Key within CONFIG_SECTION_BUILDER_IDENTITY holding the bot's commit email.
 CONFIG_KEY_EMAIL = "email"
 
+#: Secret-key disposition of `builder_identity:` for `config show`.
+CONFIG_SECRET_KEYS = (
+    {"section": CONFIG_SECTION_BUILDER_IDENTITY, "reason": "a display name and a commit email only"},
+)
+
 
 class InvalidBuilderIdentityConfigError(ValueError):
     """Raised when a `builder_identity:` section is present but malformed

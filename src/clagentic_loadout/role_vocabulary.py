@@ -66,6 +66,10 @@ LEGACY_ALIASES: dict[str, str] = {
 }
 
 CONFIG_SECTION_ROLE_CLASSES = "role_classes"
+#: Secret-key disposition of `role_classes:` for `config show`.
+CONFIG_SECRET_KEYS = (
+    {"section": CONFIG_SECTION_ROLE_CLASSES, "reason": "role names mapped to class names only"},
+)
 
 SOURCE_DEFAULT = "default"
 SOURCE_ALIAS = "alias"

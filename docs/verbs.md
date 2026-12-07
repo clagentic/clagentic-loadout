@@ -4257,6 +4257,70 @@ agent, tool and full input. It reports only: exit `0` on readable input whatever
 counts, `1` usage, `118` when a transcript cannot be read. Full reference:
 [transcript-decisions.md](transcript-decisions.md).
 
+### `clagentic-loadout config show` — the effective user config, secrets masked
+
+```
+clagentic-loadout config show [--section NAME] [--json] [--config-root DIR]
+loadout-config show [--section NAME] [--json] [--config-root DIR]
+```
+
+Prints the user-level config file loadout reads, so a deployment can see what is configured
+without opening a file that may hold secrets. The path is the one every section reader uses
+(`<config root>/config.yaml`, default `~/.config/clagentic/loadout/config.yaml`, built by
+`transport.provider_config.user_config_path`); it is named in the output. `--config-root DIR`
+reads `<DIR>/config.yaml` instead. The verb writes nothing and has no unmasked mode.
+
+**Output.** YAML in the file's own key order by default. `--json` prints one object:
+
+| Member | Meaning |
+|---|---|
+| `path` | the resolved file path |
+| `path_source` | `default`, or `--config-root` when the flag gave the root |
+| `present` | `false` when the file does not exist |
+| `sections` | every top-level section (`section` with `--section`: only that one, keyed by its name) |
+| `masked_paths` | the key path of every masked value, `section.key.sub` with a list index as its number |
+
+**Masking.** Key structure is always shown. Each section's owner declares which of its keys can
+carry a secret (a `CONFIG_SECRET_KEYS` beside the section's name constant): a command's arguments
+after the executable (`credentials.token_command_*`, `push.verify.*.argv`, the `merge` gate
+commands, `review.profiles.*.carrier` and `.fallback`, `session_profile.runtime_command`) or a
+whole value (`post_merge_env`, every value). A scalar whose key is named like a secret (token,
+password, secret, private key, api key) is masked in every section unless its owner lists it as
+plain. Every remaining string passes through the shared push redaction (URL credentials, auth
+headers, token shapes). Every leaf of a section loadout does not own is masked. A masked value
+reads `[MASKED]`; a value that cannot be taken from this output is read from its source.
+
+**Sections loadout reads, and what is masked:**
+
+| Section | Masked keys |
+|---|---|
+| `credentials` | `token_command_forgejo`, `token_command_github` after argv[0] |
+| `github_app` | none (slugs, caller and role names) |
+| `forgejo`, `git_host` | none declared (a base URL; URL credentials go through push redaction) |
+| `attestation` | none (env var names, sidecar paths, policy words) |
+| `identity` | none declared (provider names, key-set locators, actors, roles) |
+| `builder_identity` | none (name, email) |
+| `update` | none declared (channel, source location) |
+| `sandbox` | none (paths) |
+| `push` | `verify.*.argv` after argv[0] |
+| `guard` | none (directory segment names) |
+| `review` | `profiles.*.carrier`, `profiles.*.fallback` after argv[0] |
+| `review_records`, `review_evidence`, `verdict_records`, `specs`, `test`, `checks` | none (store directories) |
+| `rulings` | none (registry path, reference pattern) |
+| `rules` | none (groups file path, step names) |
+| `role_classes`, `roles`, `model_routing` | none (names) |
+| `merge` | `post_merge_steps.**.cmd`, `pre_checks.**.cmd`, `pre_merge_canary.cmd` after the executable |
+| `post_merge_env` | every value |
+| `push_host_guard`, `read_host_guard` | none (allowed hosts) |
+| `session_profile` | `runtime_command` after the executable |
+| `wait` | none (patterns) |
+
+**Exit codes.** `0` ok, including a file that does not exist (reported with `present: false`);
+`1` usage; `82` the file cannot be read, does not parse, is empty, or its top level is not a
+mapping (the path and the problem on stderr; never shown as `{}`); `83` `--section` names a
+section the file does not have (the sections present on stderr). The parse problem names its
+line and column, not the file's text.
+
 ### `clagentic-loadout lint` and `build` — run the declared lint and build commands
 
 ```

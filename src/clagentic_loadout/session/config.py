@@ -54,6 +54,17 @@ KEY_MCP_SERVERS = "mcp_servers"
 KEY_ROLES = "roles"
 KEY_REVIEW_PROFILES = "review_profiles"
 
+#: Secret-key disposition of `session_profile:` for `config show`: the runtime
+#: command is a command line whose arguments can carry a secret. Credential paths
+#: are file paths, never their contents; MCP servers are named, not configured.
+CONFIG_SECRET_KEYS = (
+    {
+        "section": CONFIG_SECTION,
+        "argv_paths": (KEY_RUNTIME_COMMAND,),
+        "reason": "runtime command arguments after the executable can carry a secret",
+    },
+)
+
 REQUIRED_KEYS = (KEY_SCRATCH_ROOT,)
 _LIST_KEYS = (KEY_HOSTS, KEY_CREDENTIAL_PATHS, KEY_TOOL_ONLY_PATHS, KEY_MCP_SERVERS)
 _KNOWN_KEYS = frozenset(

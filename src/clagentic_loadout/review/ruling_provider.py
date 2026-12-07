@@ -68,6 +68,10 @@ from clagentic_loadout.transport.provider_config import load_user_config_section
 CONFIG_SECTION_RULINGS = "rulings"
 CONFIG_KEY_PATH = "path"
 CONFIG_KEY_REFERENCE_PATTERN = "reference_pattern"
+#: Secret-key disposition of `rulings:` for `config show`.
+CONFIG_SECRET_KEYS = (
+    {"section": CONFIG_SECTION_RULINGS, "reason": "a registry path and a reference pattern only"},
+)
 RULINGS_FILE_ENV_VAR = "CLAGENTIC_LOADOUT_RULINGS_FILE"
 
 _WORLD_WRITABLE = stat.S_IWOTH

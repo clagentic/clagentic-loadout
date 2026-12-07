@@ -374,6 +374,27 @@ CONFIG_KEY_MODEL_ATTESTATION_DENYLIST = "model_attestation_denylist"
 #: mapping of env-var name -> value, e.g. `{"HOME": "/root"}`.
 CONFIG_SECTION_POST_MERGE_ENV = "post_merge_env"
 
+#: Secret-key disposition of `merge:` and `post_merge_env:` for `config show`.
+#: Every command the gate runs (post-merge steps and their probes and checks,
+#: pre-checks, the canary) is a command whose arguments can carry a secret;
+#: `post_merge_env` is a map of env var name to value, so every value is masked.
+CONFIG_SECRET_KEYS = (
+    {
+        "section": CONFIG_SECTION_MERGE,
+        "argv_paths": (
+            f"{CONFIG_KEY_POST_MERGE_STEPS}.**.cmd",
+            "pre_checks.**.cmd",
+            "pre_merge_canary.cmd",
+        ),
+        "reason": "gate command arguments after the executable can carry a secret",
+    },
+    {
+        "section": CONFIG_SECTION_POST_MERGE_ENV,
+        "paths": ("**",),
+        "reason": "environment values are masked whole; the variable names stay visible",
+    },
+)
+
 #: Prefix for the env-var tier (highest precedence): a var named
 #: `CLAGENTIC_LOADOUT_POST_MERGE_ENV_<NAME>` injects `<NAME>=<value>` into
 #: every post_merge_steps subprocess's environment for THIS invocation only —

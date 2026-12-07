@@ -13,6 +13,8 @@ verbs:
     exit_codes: {ok: 0, usage: 1, io_failed: 62}
   - name: loadout-close-pr
     exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, namespace_denied: 20, authority_denied: 21, close_failed: 26, close_readback_failed: 27, caller_invoker_mismatch: 28}
+  - name: loadout-config
+    exit_codes: {ok: 0, usage: 1, config_invalid: 82, section_not_found: 83}
   - name: loadout-doctor
     exit_codes: {ok: 0, usage: 1, checks_failed: 2}
   - name: loadout-git-host-api

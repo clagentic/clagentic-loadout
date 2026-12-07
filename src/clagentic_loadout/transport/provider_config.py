@@ -136,6 +136,24 @@ CONFIG_KEY_COMMAND_GITHUB = "token_command_github"
 CONFIG_KEY_COMMAND_EMITS_JSON_FORGEJO = "token_command_emits_json_forgejo"
 CONFIG_KEY_COMMAND_EMITS_JSON_GITHUB = "token_command_emits_json_github"
 
+#: Secret-key disposition of `credentials:` for `config show`: the token
+#: command is an argv whose arguments after the executable can carry a secret.
+#: The provider-kind and emits-json keys hold no secret; their names contain
+#: "token", so they are listed as plain to stay readable.
+CONFIG_SECRET_KEYS = (
+    {
+        "section": CONFIG_SECTION_CREDENTIALS,
+        "argv_paths": (CONFIG_KEY_COMMAND_FORGEJO, CONFIG_KEY_COMMAND_GITHUB),
+        "plain": (
+            CONFIG_KEY_PROVIDER_FORGEJO,
+            CONFIG_KEY_PROVIDER_GITHUB,
+            CONFIG_KEY_COMMAND_EMITS_JSON_FORGEJO,
+            CONFIG_KEY_COMMAND_EMITS_JSON_GITHUB,
+        ),
+        "reason": "token command argv after argv[0] can carry a secret",
+    },
+)
+
 _ENV_VARS_BY_PLATFORM = {
     PLATFORM_FORGEJO: (TOKEN_PROVIDER_ENV_VAR_FORGEJO, TOKEN_COMMAND_ENV_VAR_FORGEJO),
     PLATFORM_GITHUB: (TOKEN_PROVIDER_ENV_VAR_GITHUB, TOKEN_COMMAND_ENV_VAR_GITHUB),
@@ -211,10 +229,57 @@ def load_user_config_section(section_name: str, *, config_root: str | Path | Non
     at this layer, matching `_read_yaml_mapping`'s own degrade-to-default
     contract.
     """
-    root = Path(config_root) if config_root is not None else DEFAULT_USER_CONFIG_ROOT
-    config_path = root / USER_CONFIG_FILENAME
+    config_path = user_config_path(config_root)
     section = _read_yaml_mapping(config_path).get(section_name)
     return section if isinstance(section, dict) else {}
+
+
+def user_config_path(config_root: str | Path | None = None) -> Path:
+    """The USER-LEVEL config file path: <config_root>/config.yaml, with
+    *config_root* defaulting to DEFAULT_USER_CONFIG_ROOT. The one place the
+    path is built, shared by the lenient and the strict readers."""
+    root = Path(config_root) if config_root is not None else DEFAULT_USER_CONFIG_ROOT
+    return root / USER_CONFIG_FILENAME
+
+
+class UserConfigError(ValueError):
+    """The user-level config file exists but cannot be used as a mapping: it
+    cannot be read, does not parse, or its top level is not a mapping. Carries
+    the resolved `path` and the `detail` so a caller can report both."""
+
+    def __init__(self, path: Path, detail: str) -> None:
+        super().__init__(f"{path}: {detail}")
+        self.path = path
+        self.detail = detail
+
+
+def load_user_config_strict(config_root: str | Path | None = None) -> dict | None:
+    """Load the whole USER-LEVEL config file without degrading a failure.
+
+    Returns None when the file does not exist and the mapping otherwise.
+    Raises UserConfigError for a file that cannot be read, does not parse, is
+    empty, or whose top level is not a mapping -- the cases
+    `load_user_config_section` reads as {} for its callers, which keep that
+    lenient behaviour unchanged.
+    """
+    config_path = user_config_path(config_root)
+    if not config_path.exists():
+        return None
+    try:
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        raise UserConfigError(config_path, f"cannot read the file: {exc}") from exc
+    except yaml.YAMLError as exc:
+        # A parser message quotes the offending file lines, which may hold a
+        # secret; report the problem and its position only.
+        problem = getattr(exc, "problem", None) or type(exc).__name__
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark is not None else ""
+        raise UserConfigError(config_path, f"not valid YAML: {problem}{where}") from exc
+    if not isinstance(raw, dict):
+        shape = "empty" if raw is None else type(raw).__name__
+        raise UserConfigError(config_path, f"top level is not a mapping (found {shape})")
+    return raw
 
 
 def _load_credentials_section(config_root: str | Path | None) -> dict:
@@ -489,8 +554,11 @@ __all__ = [
     "TOKEN_PROVIDER_ENV_VAR_GITHUB",
     "USER_CONFIG_FILENAME",
     "InvalidProviderConfigError",
+    "UserConfigError",
     "has_repo_local_credentials_section",
     "load_user_config_section",
+    "load_user_config_strict",
     "resolve_platform_provider",
     "resolve_provider_kind_and_command",
+    "user_config_path",
 ]
