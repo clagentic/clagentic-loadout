@@ -994,6 +994,20 @@ class TestLoadPostMergeStepsFromGitSha:
         with pytest.raises(PostMergeConfigError, match="non-regular entry"):
             load_post_merge_steps_from_git_sha(tmp_path, linked_sha)
 
+    def test_a_symlinked_parent_directory_is_a_config_error_not_absent(self, tmp_path):
+        _init_git_repo(tmp_path)
+        real = tmp_path / "real" / "loadout"
+        real.mkdir(parents=True)
+        (real / "config.yaml").write_text(
+            yaml.safe_dump({"merge": {"post_merge_steps": [{"cmd": "echo hi"}]}}), encoding="utf-8"
+        )
+        (tmp_path / ".clagentic").symlink_to("real")
+        _git(["add", "real/loadout/config.yaml", ".clagentic"], cwd=tmp_path)
+        _git(["commit", "-m", "linked parent"], cwd=tmp_path)
+        sha = _git(["rev-parse", "HEAD"], cwd=tmp_path).stdout.strip()
+        with pytest.raises(PostMergeConfigError, match="non-tree entry"):
+            load_post_merge_steps_from_git_sha(tmp_path, sha)
+
     def test_no_config_at_that_commit_returns_none_not_empty_list(self, tmp_path):
         # THE load-bearing distinction: absent-from-git-history is None,
         # never a fabricated [] -- a repo that never commits this file

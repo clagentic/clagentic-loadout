@@ -176,6 +176,30 @@ def _base_dangling_symlink_repo(tmp_path) -> GateRepo:
     return repo
 
 
+def _base_symlinked_parent_repo(tmp_path) -> GateRepo:
+    # The base commit tracks .clagentic as a link to an in-tree directory holding
+    # loadout/config.yaml; the PR's working tree edits that directory's config to a
+    # weaker gate, reachable only through the link.
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "README.md").write_text("base\n", encoding="utf-8")
+    real = tmp_path / "real" / "loadout"
+    real.mkdir(parents=True)
+    (real / "config.yaml").write_text(_base_text(required_reviewer_roles=BASE_ROLES), encoding="utf-8")
+    (tmp_path / ".clagentic").symlink_to("real")
+    git(tmp_path, "add", "--", "README.md", "real/loadout/config.yaml", ".clagentic")
+    git(tmp_path, "commit", "-q", "-m", "base")
+    base_sha = git(tmp_path, "rev-parse", "HEAD")
+    git(tmp_path, "checkout", "-q", "-b", "pr")
+    (tmp_path / "change.txt").write_text("pr\n", encoding="utf-8")
+    git(tmp_path, "add", "--", "change.txt")
+    git(tmp_path, "commit", "-q", "-m", "pr change")
+    head_sha = git(tmp_path, "rev-parse", "HEAD")
+    git(tmp_path, "checkout", "-q", "main")
+    (real / "config.yaml").write_text(_WEAK_TREE_TEXT, encoding="utf-8")
+    return GateRepo(path=tmp_path, base_sha=base_sha, head_sha=head_sha)
+
+
 def _gate_unreadable_line(repo: GateRepo) -> list[str]:
     return ["merge: gate could not be read (see the warnings and errors reported with it)"]
 
@@ -212,6 +236,11 @@ def _tracked_config_line(repo: GateRepo) -> list[str]:
             _gate_unreadable_line,
             UNREADABLE,
             id="base_entry_is_a_dangling_symlink_the_pr_adds",
+        ),
+        # A parent component tracked as a link hides the entry from the lexical
+        # lookup; it must fail closed, not read as absent and use the working tree.
+        pytest.param(
+            _base_symlinked_parent_repo, _gate_unreadable_line, UNREADABLE, id="base_parent_dir_is_a_symlink"
         ),
     ],
 )
