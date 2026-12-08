@@ -15,6 +15,7 @@ read, so a cloned repository cannot steer a session's sandbox.
       credential_paths: [/etc/example/secret.env]
       tool_only_paths: [/etc/example/tool-only.env]
       mcp_servers: [notes]
+      socket_commands: ["sock-tool ipc"]     # argv prefixes that need a local unix socket
       roles:
         builder:
           hosts: [git.example.test:443]
@@ -31,6 +32,7 @@ instead, so the verb can say what is missing and still exit 0.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,6 +53,7 @@ KEY_HOSTS = "hosts"
 KEY_CREDENTIAL_PATHS = "credential_paths"
 KEY_TOOL_ONLY_PATHS = "tool_only_paths"
 KEY_MCP_SERVERS = "mcp_servers"
+KEY_SOCKET_COMMANDS = "socket_commands"
 KEY_ROLES = "roles"
 KEY_REVIEW_PROFILES = "review_profiles"
 
@@ -66,7 +69,20 @@ CONFIG_SECRET_KEYS = (
 )
 
 REQUIRED_KEYS = (KEY_SCRATCH_ROOT,)
-_LIST_KEYS = (KEY_HOSTS, KEY_CREDENTIAL_PATHS, KEY_TOOL_ONLY_PATHS, KEY_MCP_SERVERS)
+_LIST_KEYS = (
+    KEY_HOSTS,
+    KEY_CREDENTIAL_PATHS,
+    KEY_TOOL_ONLY_PATHS,
+    KEY_MCP_SERVERS,
+    KEY_SOCKET_COMMANDS,
+)
+
+# A command prefix is words separated by single spaces. The first word is a bare
+# command name (never a path); later words are plain arguments. No shell
+# metacharacter and no wildcard can match: the layer appends ` *` itself.
+_FIRST_WORD = r"[A-Za-z0-9_][A-Za-z0-9_.+@-]*"
+_LATER_WORD = r"[A-Za-z0-9_.+@:=/,-]+"
+_COMMAND_PREFIX = re.compile(rf"{_FIRST_WORD}( {_LATER_WORD})*")
 _KNOWN_KEYS = frozenset(
     {
         KEY_SCRATCH_ROOT,
@@ -97,6 +113,9 @@ class RoleLists:
     credential_paths: tuple[str, ...] = ()
     tool_only_paths: tuple[str, ...] = ()
     mcp_servers: tuple[str, ...] = ()
+    #: Argv prefixes of commands that need a local unix socket; the layer runs
+    #: them outside the shell sandbox, like the gate verbs.
+    socket_commands: tuple[str, ...] = ()
     #: Review profile names whose engines this role's layer carries. None: the
     #: key is unset, which carries none, the same as an empty tuple. Only an
     #: explicit list grants engine access. Per-role only, never shared.
@@ -175,6 +194,20 @@ def _check_str_list(value: object, key: str, *, absolute: bool = False) -> tuple
     return tuple(out)
 
 
+def _check_command_prefixes(value: object, key: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise SessionConfigError(f"{CONFIG_SECTION}.{key} must be a list, got {value!r}")
+    for item in value:
+        if not isinstance(item, str) or not _COMMAND_PREFIX.fullmatch(item):
+            raise SessionConfigError(
+                f"{CONFIG_SECTION}.{key} entries must be a bare command name followed by "
+                f"plain words (no path, wildcard or shell metacharacter), got {item!r}"
+            )
+    return tuple(value)
+
+
 def _role_lists(raw: dict, where: str) -> RoleLists:
     return RoleLists(
         hosts=_check_str_list(raw.get(KEY_HOSTS), f"{where}{KEY_HOSTS}"),
@@ -185,6 +218,9 @@ def _role_lists(raw: dict, where: str) -> RoleLists:
             raw.get(KEY_TOOL_ONLY_PATHS), f"{where}{KEY_TOOL_ONLY_PATHS}", absolute=True
         ),
         mcp_servers=_check_str_list(raw.get(KEY_MCP_SERVERS), f"{where}{KEY_MCP_SERVERS}"),
+        socket_commands=_check_command_prefixes(
+            raw.get(KEY_SOCKET_COMMANDS), f"{where}{KEY_SOCKET_COMMANDS}"
+        ),
         review_profiles=(
             _check_str_list(raw.get(KEY_REVIEW_PROFILES), f"{where}{KEY_REVIEW_PROFILES}")
             if where and raw.get(KEY_REVIEW_PROFILES) is not None

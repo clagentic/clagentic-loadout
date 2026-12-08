@@ -21,6 +21,10 @@ lists exactly those argv prefixes in ``sandbox.excludedCommands`` and as exact-p
 The verb runs the repository's own command inside a sandbox of its own
 (``child_sandbox``) and writes its record from fixed code; no write root on the gate
 stores is granted for it.
+
+The optional ``socket_commands`` list (shared plus the role's) adds the same two
+entries for each prefix it names, after the gate verbs: the sandbox refuses AF_UNIX
+socket creation on some runtimes, so a verb that needs a local socket runs outside it.
 """
 
 from __future__ import annotations
@@ -185,6 +189,13 @@ def build_layer(
     hosts = _merged(profile.shared.hosts, role_lists.hosts, engine_hosts)
     paths = credential_paths_for(profile, role)
     servers = _merged(profile.shared.mcp_servers, role_lists.mcp_servers)
+    socket_commands = _merged(profile.shared.socket_commands, role_lists.socket_commands)
+    excluded = _merged(
+        gate_verbs.excluded_commands(), [gate_verbs.excluded_entry(c) for c in socket_commands]
+    )
+    bash_allow = _merged(
+        gate_verbs.allow_rules(), [gate_verbs.allow_rule(c) for c in socket_commands]
+    )
 
     allowed, web_rules = host_rules(hosts)
     if profile.pin_same_host:
@@ -212,14 +223,14 @@ def build_layer(
             "enableWeakerNestedSandbox": profile.weaker_nested_sandbox,
             "network": {"allowedDomains": allowed},
             "filesystem": {"denyRead": deny_read},
-            "excludedCommands": gate_verbs.excluded_commands(),
+            "excludedCommands": excluded,
         },
         "permissions": {
             "defaultMode": profile.default_mode,
             "additionalDirectories": _merged(
                 [scratch], state_roots_for(role, config_root=config_root), engine_roots
             ),
-            "allow": [*web_rules, *(f"mcp__{name}" for name in servers), *gate_verbs.allow_rules()],
+            "allow": [*web_rules, *(f"mcp__{name}" for name in servers), *bash_allow],
             "deny": deny_rules,
         },
     }

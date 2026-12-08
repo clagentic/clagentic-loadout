@@ -30,16 +30,26 @@ GATE_STORE_VERBS: tuple[tuple[str, ...], ...] = (
 )
 
 
-def excluded_commands() -> list[str]:
-    """The ``sandbox.excludedCommands`` entries: each prefix followed by `` *``, the
+def excluded_entry(prefix: str) -> str:
+    """One ``sandbox.excludedCommands`` entry: the prefix followed by `` *``, the
     form the runtime matches as a command prefix (a bare prefix, without the
     wildcard, matches nothing)."""
-    return [f"{' '.join(prefix)} *" for prefix in GATE_STORE_VERBS]
+    return f"{prefix} *"
+
+
+def allow_rule(prefix: str) -> str:
+    """One exact-prefix ``Bash`` rule for *prefix*."""
+    return f"Bash({prefix} *)"
+
+
+def excluded_commands() -> list[str]:
+    """The ``sandbox.excludedCommands`` entries of the gate verbs."""
+    return [excluded_entry(" ".join(prefix)) for prefix in GATE_STORE_VERBS]
 
 
 def allow_rules() -> list[str]:
     """The ``permissions.allow`` rules: one exact-prefix ``Bash`` rule per verb."""
-    return [f"Bash({' '.join(prefix)} *)" for prefix in GATE_STORE_VERBS]
+    return [allow_rule(" ".join(prefix)) for prefix in GATE_STORE_VERBS]
 
 
 def is_gate_verb(argv: Sequence[str]) -> bool:
@@ -48,4 +58,11 @@ def is_gate_verb(argv: Sequence[str]) -> bool:
     return any(tuple(argv[: len(prefix)]) == prefix for prefix in GATE_STORE_VERBS)
 
 
-__all__ = ["GATE_STORE_VERBS", "allow_rules", "excluded_commands", "is_gate_verb"]
+__all__ = [
+    "GATE_STORE_VERBS",
+    "allow_rule",
+    "allow_rules",
+    "excluded_commands",
+    "excluded_entry",
+    "is_gate_verb",
+]
