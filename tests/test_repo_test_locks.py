@@ -279,6 +279,21 @@ def test_prepare_is_skipped_only_when_its_declared_inputs_are_unchanged(
         assert second["prepare"]["exit_code"] == 0 and "skipped" not in second["prepare"]
 
 
+def test_a_run_with_a_declared_prepare_leaves_the_reports_root_holding_run_directories_only(
+    tmp_path: Path, reports: Path
+) -> None:
+    repo = _repo(tmp_path / "repo", prepare_pause=0.0, prepare_when=["inputs/a.txt"])
+    (repo / "inputs").mkdir()
+    (repo / "inputs" / "a.txt").write_text("one")
+
+    code, _ = _finish(_start(repo))
+
+    assert code == exits.EXIT_OK
+    entries = [entry.name for entry in reports.iterdir()]
+    assert entries and all(store.RUN_ID_RE.match(name) for name in entries)
+    assert locks.prepared_path(reports, repo).is_file()
+
+
 # errno the flock reports, and what the acquire does about it (a deadline already past,
 # so a contended lock ends the wait at once and an unsupported one must not wait at all)
 _FLOCK_ROWS = [

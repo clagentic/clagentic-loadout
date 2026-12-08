@@ -85,7 +85,8 @@ test:
   prepare: a prepare that does not rebuild its output from scratch shares state across runs.
 - `prepare_when` is optional (a non-empty list of repo-relative file paths, needs `prepare`). After
   a successful prepare the run records, per checkout, a digest of those files' content and of the
-  prepare argv. A later run whose digest matches skips the prepare step and records
+  prepare argv, in the `prepared` subdirectory of `<reports root>-locks` (outside the reports
+  root, so the run store holds runs only). A later run whose digest matches skips the prepare step and records
   `prepare: {command, skipped: true, reason}` in its result instead of `exit_code`. A changed,
   missing or unreadable input, or no recorded digest, runs prepare; a prepare that fails or is
   interrupted forgets the digest. Without the key prepare runs every time. A path may not be

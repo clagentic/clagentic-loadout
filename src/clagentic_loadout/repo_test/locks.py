@@ -18,7 +18,7 @@ timeout, and then ends as ``timed_out`` like any run that passes its limit. An
 ``flock`` belongs to the open file, so the kernel releases it when the process ends,
 by any route, including a kill.
 
-``.prepared`` beside it holds, per checkout, the digest of the declared
+``prepared`` inside that directory holds, per checkout, the digest of the declared
 ``test.prepare_when`` inputs as they were when a prepare last succeeded.
 """
 
@@ -50,7 +50,8 @@ _MAX_SLOTS = 1024
 # Appended to the reports root's own name, so the locks resolve wherever the reports
 # root does (environment, user config, default) yet the store holds runs only.
 LOCKS_DIR_SUFFIX = "-locks"
-PREPARED_DIR = ".prepared"
+# A subdirectory of the locks sibling: the prepare records are not runs either.
+PREPARED_DIR = "prepared"
 _POLL_SECONDS = 0.05
 # What a non-blocking flock reports when another holder has the lock; EACCES is how
 # some platforms say it.
@@ -131,8 +132,12 @@ def checkout_key(root: Path) -> str:
     return hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:32]
 
 
+def _locks_path(reports: Path) -> Path:
+    return reports.parent / f"{reports.name}{LOCKS_DIR_SUFFIX}"
+
+
 def _lock_dir(reports: Path) -> Path:
-    path = reports.parent / f"{reports.name}{LOCKS_DIR_SUFFIX}"
+    path = _locks_path(reports)
     try:
         ensure_private_dir(path)
     except OSError as exc:
@@ -191,7 +196,7 @@ def acquire_host_slot(held: Held, reports: Path, slots: int, deadline: float | N
 
 
 def prepared_path(reports: Path, root: Path) -> Path:
-    return reports / PREPARED_DIR / f"{checkout_key(root)}.json"
+    return _locks_path(reports) / PREPARED_DIR / f"{checkout_key(root)}.json"
 
 
 def inputs_digest(root: Path, inputs: tuple[str, ...], prepare: tuple[str, ...]) -> str | None:
