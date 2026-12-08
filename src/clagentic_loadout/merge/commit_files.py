@@ -162,6 +162,32 @@ def read_file_at_commit(
 
 
 _REGULAR_BLOB_MODES = frozenset({"100644", "100755"})
+_TREE_MODE = "040000"
+
+
+def _refuse_non_tree_parent(git_tree: Path, sha: str, relative_path: str) -> None:
+    """Raise when a parent component of *relative_path* exists at *sha* as
+    anything but a tree. `git ls-tree` cannot walk through a symlinked or
+    gitlinked directory, so the lexical entry reads as absent there even though
+    the commit tracks the component; the caller must not take that as "declares
+    nothing" and fall back to the working tree."""
+    parts = [part for part in relative_path.split("/") if part]
+    for depth in range(1, len(parts)):
+        prefix = "/".join(parts[:depth])
+        listed = _git(["ls-tree", "--full-tree", sha, "--", prefix], cwd=git_tree)
+        if listed.returncode != 0:
+            raise CommitFileReadError(
+                f"git ls-tree {sha} {prefix} failed (exit {listed.returncode}) in "
+                f"{git_tree}: {listed.stderr.strip()[:400]}"
+            )
+        fields = listed.stdout.split(None, 1)
+        if not fields:
+            return
+        if fields[0] != _TREE_MODE:
+            raise CommitFileReadError(
+                f"{prefix} at {sha} (a parent of {relative_path}) is tracked as a non-tree entry "
+                f"(mode {fields[0]}); it is not followed, so track it as a real directory"
+            )
 
 
 def read_blob_at_commit(
@@ -192,6 +218,7 @@ def read_blob_at_commit(
         )
     fields = listed.stdout.split(None, 1)
     if not fields:
+        _refuse_non_tree_parent(git_tree, sha, relative_path)
         return None
     if fields[0] not in _REGULAR_BLOB_MODES:
         raise CommitFileReadError(
