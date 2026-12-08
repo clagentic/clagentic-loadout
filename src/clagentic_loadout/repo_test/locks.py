@@ -1,8 +1,8 @@
 """repo_test.locks — advisory locks that keep concurrent test runs from breaking each
 other, and the per-checkout record that lets a repository skip its prepare step.
 
-Two bounds, both advisory ``flock`` files under ``<reports root>/.locks`` (a name
-that never matches a run id, so the readers of the store skip it):
+Two bounds, both advisory ``flock`` files in ``<reports root>-locks``, a sibling of
+the reports root so the run store holds runs only:
 
 * one lock per checkout, keyed by the resolved repository root, held from the start
   of the prepare step until the test command ends. A second run in the same checkout
@@ -47,7 +47,9 @@ CONFIG_KEY_MAX_CONCURRENT_FULL = "max_concurrent_full"
 DEFAULT_MAX_CONCURRENT_FULL = 2
 _MAX_SLOTS = 1024
 
-LOCKS_DIR = ".locks"
+# Appended to the reports root's own name, so the locks resolve wherever the reports
+# root does (environment, user config, default) yet the store holds runs only.
+LOCKS_DIR_SUFFIX = "-locks"
 PREPARED_DIR = ".prepared"
 _POLL_SECONDS = 0.05
 # What a non-blocking flock reports when another holder has the lock; EACCES is how
@@ -130,7 +132,7 @@ def checkout_key(root: Path) -> str:
 
 
 def _lock_dir(reports: Path) -> Path:
-    path = reports / LOCKS_DIR
+    path = reports.parent / f"{reports.name}{LOCKS_DIR_SUFFIX}"
     try:
         ensure_private_dir(path)
     except OSError as exc:

@@ -11,7 +11,6 @@ the tracked files only."""
 from __future__ import annotations
 
 import atexit
-import functools
 import os
 import shutil
 import subprocess
@@ -65,16 +64,16 @@ def source_copy(tmp_path: Path, name: str = "src-copy") -> Path:
     return copy_tracked(CHECKOUT, tmp_path / name)
 
 
-@functools.cache
 def installable_source() -> Path:
-    """One writable tracked-files copy of this checkout per test process, for a
-    real pip install.
+    """A fresh writable tracked-files copy of this checkout, for a real pip install.
 
-    pip builds a local directory in place and setuptools writes its metadata into
-    that directory, so a run whose filesystem is read-only outside its temp
-    directory (the sandbox of `test run`) cannot install straight from the live
-    checkout, and a build there would collide with any other run in it. The copy
-    lives under the temp directory and is removed at exit."""
+    pip builds a local directory in place and setuptools writes its metadata
+    (build/, *.egg-info) into that directory, so a run whose filesystem is read-only
+    outside its temp directory (the sandbox of `test run`) cannot install straight
+    from the live checkout, and a build there would collide with any other run in
+    it. Each call gets its own copy, so one install's build output never shows up
+    in another caller's source. The copy lives under the temp directory and is
+    removed at exit."""
     root = Path(tempfile.mkdtemp(prefix="loadout-src-"))
     atexit.register(shutil.rmtree, root, ignore_errors=True)
     return copy_tracked(CHECKOUT, root / "checkout")

@@ -173,7 +173,7 @@ and the counts.
 
 ## Concurrent runs
 
-Two advisory `flock` locks, kept under `<reports root>/.locks`, keep concurrent `test run`
+Two advisory `flock` locks, kept in `<reports root>-locks` (a sibling of the reports root, so the run store holds runs only), keep concurrent `test run`
 invocations from breaking each other. A wait never refuses a run: it lasts at most the run's own
 `--timeout` (shared by both locks), and a run still waiting then ends `timed_out` (exit `73`)
 with the wait named in `problem`, as any run that passes its limit does. A lock belongs to the
