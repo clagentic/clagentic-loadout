@@ -1829,12 +1829,54 @@ class ClaimedBody:
     data: bytes
     _body: Path
     _stamp: Path
+    _public_body: Path | None = None
+    _public_stamp: Path | None = None
 
     def consume(self) -> None:
         """Delete the claimed pair. Only ever touches this invocation's
         private names, so a pair staged since the claim is never affected."""
         self._body.unlink(missing_ok=True)
         self._stamp.unlink(missing_ok=True)
+
+    def _unlink_own_public_body(self) -> None:
+        """Remove the public body link restore created, if it is still the
+        claimed body's inode."""
+        try:
+            if os.path.samestat(self._body.stat(), self._public_body.stat()):
+                self._public_body.unlink()
+        except FileNotFoundError:
+            pass
+
+    def restore(self) -> bool:
+        """Return the claimed pair to its public slot, for a failure that
+        happened before anything was written remotely. True when the pair is
+        back; False when the public slot already held a newer stage, which
+        is left untouched and wins, and the claimed copy is deleted.
+
+        The public names are filled by hard link, which refuses an existing
+        name, so a stage that lands during the restore is never overwritten.
+        The body goes first and the stamp second, the order a stage writes
+        them. Raises OSError when the pair cannot be returned for another
+        reason; the claimed copy is then left for the caller to consume."""
+        if self._public_body is None or self._public_stamp is None:
+            raise OSError("claimed pair carries no public slot to return to")
+        try:
+            os.link(self._body, self._public_body)
+        except FileExistsError:
+            self.consume()
+            return False
+        try:
+            os.link(self._stamp, self._public_stamp)
+        except FileExistsError:
+            # A stage is mid-write over the slot: it owns the slot now. The
+            # body link made above is this call's own, so take it back, but
+            # only while it is still the claimed inode: a newer stage may
+            # have replaced it, and that file is never touched.
+            self._unlink_own_public_body()
+            self.consume()
+            return False
+        self.consume()
+        return True
 
 
 def claim_caller_body(
@@ -1882,7 +1924,7 @@ def claim_caller_body(
                 + _other_binding_note(caller=caller, own_stamp_path=public_stamp, **binding)
             ) from None
         raise changed from None
-    claim = ClaimedBody(b"", claimed_body, claimed_stamp)
+    claim = ClaimedBody(b"", claimed_body, claimed_stamp, public_body, public_stamp)
     try:
         os.rename(public_stamp, claimed_stamp)
         claimed_data = claimed_body.read_bytes()

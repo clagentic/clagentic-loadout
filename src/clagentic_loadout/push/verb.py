@@ -341,6 +341,7 @@ from clagentic_loadout.transport.attestation import (
 from clagentic_loadout.transport.body_env import (
     BODY_ENV_NOT_EPHEMERAL_NOTE,
     BodyEnvError,
+    ClaimedBody,
     StagedPair,
     claim_caller_body,
     peek_caller_body,
@@ -1079,25 +1080,76 @@ class _StagedBody:
         self.pair: StagedPair | None = None
         self.caller: str | None = None
         self.env: dict[str, str] | None = None
+        self._claimed: ClaimedBody | None = None
+        self._claimed_pair: StagedPair | None = None
+        self._spent_note: str | None = None
 
     @property
     def pending(self) -> bool:
         return self.pair is not None
 
-    def consume(self) -> None:
-        """No-op when nothing was read (--body-stdin, no body, or already
-        consumed). Exits 28 when the pair changed since it was read."""
+    def claim(self) -> None:
+        """Claim the pair read at the start so no other invocation can use
+        it; it stays recoverable until `consume` or `restore`. No-op when
+        nothing was read. Exits 28 when the pair changed since it was read."""
         pair, self.pair = self.pair, None
         if pair is None:
             return
         try:
-            claim_caller_body(caller=self.caller, expected=pair, env=self.env).consume()
+            self._claimed = claim_caller_body(caller=self.caller, expected=pair, env=self.env)
         except BodyEnvError as exc:
             _fail(str(exc), code=EXIT_BODY_ENV_UNAVAILABLE)
+        self._claimed_pair = pair
+
+    def consume(self, reason: str | None = None) -> None:
+        """Delete the pair (claiming it first when not yet claimed). No-op
+        when nothing was read or it was already spent. *reason*, when given,
+        is what the failure message says about why the pair was not kept."""
+        if self._claimed is None:
+            self.claim()
+        claimed, self._claimed = self._claimed, None
+        if claimed is None:
+            return
+        claimed.consume()
+        if reason is not None:
+            self._spent_note = f"push: the staged --body-env pair was not kept: {reason}"
+
+    def discard_claim(self) -> None:
+        """Delete a pair that is claimed but not yet spent or restored; a
+        no-op otherwise, and never claims by itself."""
+        claimed, self._claimed = self._claimed, None
+        if claimed is not None:
+            claimed.consume()
+
+    def restore(self) -> None:
+        """Return a claimed pair to its public slot after a failure before
+        any ref reached the remote, so a retry reads it again. A newer stage
+        in the slot wins and the claimed copy is deleted."""
+        claimed, self._claimed = self._claimed, None
+        if claimed is None:
+            return
+        try:
+            if claimed.restore():
+                self.pair, self._claimed_pair = self._claimed_pair, None
+                return
+            self._spent_note = (
+                "push: the staged --body-env pair was not kept: a newer pair was "
+                "staged for this binding after this push started; that newer pair "
+                "is untouched and the pair this push read was deleted"
+            )
+        except OSError as exc:
+            claimed.consume()
+            self._spent_note = (
+                f"push: the staged --body-env pair was not kept: it could not be "
+                f"returned to its slot ({exc.strerror or exc}); re-stage via "
+                f"loadout-stage-body before retrying"
+            )
 
     def refusal_note(self) -> str | None:
-        """What is true about the still-staged pair after a refusal that
-        happened before any remote write; None when there is no pair."""
+        """What is true about the pair after a refusal: kept (with its
+        expiry) or why it was not; None when there is nothing to say."""
+        if self._spent_note is not None:
+            return self._spent_note
         if self.pair is None:
             return None
         expires = datetime.fromtimestamp(self.pair.expires_at, tz=timezone.utc)
@@ -2090,9 +2142,11 @@ def main(
         print(f"push: {exc}", file=sys.stderr)
         return EXIT_VERIFY_CONFIG_INVALID
     finally:
-        # A pair still held here was never claimed: no remote write was
-        # attempted. Say what is actually true about it, but only on a
-        # refusal -- never on a successful --dry-run.
+        # An unexpected error mid-push leaves a claim nobody will use.
+        staged.discard_claim()
+        # A pair still held here is on disk as staged. Say what is actually
+        # true about it (or why it was spent), but only on a refusal -- never
+        # on a successful --dry-run.
         note = None if completed else staged.refusal_note()
         if note is not None:
             print(note, file=sys.stderr)
@@ -3000,8 +3054,10 @@ def _run_create_pr(
     other_platform_label = PLATFORM_FORGEJO if args.platform == PLATFORM_GITHUB else PLATFORM_GITHUB
     # The push is the first remote write: spend the staged pair here and on
     # every path after. A dry run writes nothing, so it keeps the pair.
+    # The pair is claimed here but only deleted once a ref may have moved:
+    # a failure before git reached the remote returns it to its slot.
     if not args.dry_run:
-        staged.consume()
+        staged.claim()
     try:
         git_push_with_token(
             remote_name, branch, token, project_root,
@@ -3012,8 +3068,16 @@ def _run_create_pr(
             **temp_parent_kwargs(temp_parent),
         )
     except (GitVersionTooOldError, RepoLocalConfigHazardError) as exc:
+        staged.restore()
         _fail(str(exc), code=EXIT_HERMETICITY_FAILED)
     except GitPushError as exc:
+        if exc.reached_transport:
+            staged.consume(
+                "the push reached the remote transport, so a ref may have moved; "
+                "re-stage via loadout-stage-body before retrying"
+            )
+        else:
+            staged.restore()
         # lr-1fb18b: the human-readable str(exc) already folds the hook's
         # own message text into the printed line (see push.git_push's
         # message-building, which this exception's __str__ derives from
@@ -3039,6 +3103,9 @@ def _run_create_pr(
             "local_hook_lines": list(exc.local_hook_lines),
         }
         _fail(str(exc), code=EXIT_PUSH_FAILED, envelope=envelope)
+
+    # The push went through: from here a PR call may run, so the pair is spent.
+    staged.discard_claim()
 
     if args.dry_run:
         # --DRY-RUN STOPS HERE (lr-68039e): nothing was pushed to the
