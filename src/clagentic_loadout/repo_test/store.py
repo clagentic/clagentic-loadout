@@ -90,6 +90,10 @@ _RESULT_SCHEMA = 1
 
 _MAX_RECORD_BYTES = 8 * 1024 * 1024
 
+# The reason recorded when a scratch directory was kept because the test command was
+# still alive; a later read matches it to know the reap is worth retrying.
+_COMMAND_ALIVE_PROBLEM = "the run's test command is still running, so its scratch was left in place"
+
 # How far ahead of the reader's clock a run may be dated before it counts as
 # future-dated: enough for clock drift between the hosts sharing a reports root.
 FUTURE_TOLERANCE = timedelta(minutes=5)
@@ -319,7 +323,7 @@ def _reap_scratch(run_dir: Path) -> dict[str, Any] | None:
     path = Path(recorded)
     problem = _scratch_problem(path)
     if problem is None and not _command_gone(run_dir):
-        problem = "the run's test command is still running, so its scratch was left in place"
+        problem = _COMMAND_ALIVE_PROBLEM
     if problem is None:
         try:
             shutil.rmtree(path)
@@ -328,6 +332,28 @@ def _reap_scratch(run_dir: Path) -> dict[str, Any] | None:
         except OSError as exc:
             problem = f"cannot remove the scratch directory: {exc}"
     return {"path": recorded, "removed": problem is None, "problem": problem}
+
+
+def _retry_scratch_reap(run_dir: Path, result: dict[str, Any]) -> dict[str, Any]:
+    """A persisted result that kept the scratch because the command was alive: once the
+    command is gone, reap it with the same guards and record the outcome. Any other
+    result is returned unchanged, as is one whose directory another user owns."""
+    scratch = result.get("scratch")
+    if not isinstance(scratch, dict) or scratch.get("removed") is not False:
+        return result
+    if scratch.get("problem") != _COMMAND_ALIVE_PROBLEM:
+        return result
+    try:
+        if run_dir.stat().st_uid != os.getuid():
+            return result
+        outcome = _reap_scratch(run_dir)
+        if outcome is None or outcome == scratch:
+            return result
+        updated = {**result, "scratch": outcome}
+        write_json_atomic(run_dir / RESULT_FILE, updated)
+    except OSError:
+        return result
+    return updated
 
 
 def _open_unfinished(
@@ -396,6 +422,8 @@ def load_run(
     except OSError as exc:
         raise StoreError(f"run {run_id}: cannot inspect {str(candidate)!r}: {exc}") from exc
     result = _read_json_object(result_path, run_id)
+    if persist_interrupted:
+        result = _retry_scratch_reap(candidate, result)
     provenance = _read_json_object(provenance_path, run_id) if provenance_path.is_file() else {}
     return RunRecord(run_id=run_id, result=result, provenance=provenance)
 
