@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from clagentic_loadout.identity import Actor, IdentityError, resolve
-from clagentic_loadout.identity import errors
+from clagentic_loadout.identity import errors, verifier
 from tests._support.identity_support import ISSUER, Issuer, clean_env, make_delivery, write_config
 
 DIR_VAR = "CLAGENTIC_IDENTITY_DIR"
@@ -387,10 +389,18 @@ def _outcome(env: dict, cfg: Path):
         return (exc.code, str(exc))
 
 
+def _stable(outcome):
+    """Drop the verification second an `expired` message embeds."""
+    if isinstance(outcome, tuple):
+        return (outcome[0], re.sub(r"now \d+", "now <t>", outcome[1]))
+    return outcome
+
+
+@pytest.mark.parametrize("tick", [0, 1])
 @pytest.mark.parametrize("kind", ["gatekeeper", "jwks"])
 @pytest.mark.parametrize("case", ["valid", "expired", "malformed", "wrong_dir", "unsafe_mode"])
 def test_assertion_or_legacy_with_the_directory_equals_the_assertion_provider(
-    tmp_path: Path, issuer: Issuer, kind: str, case: str
+    tmp_path: Path, issuer: Issuer, monkeypatch, kind: str, case: str, tick: int
 ) -> None:
     directory = str(tmp_path / "delivery")
     claims = issuer.claims(directory)
@@ -407,8 +417,13 @@ def test_assertion_or_legacy_with_the_directory_equals_the_assertion_provider(
     combined = _assertion_cfg(
         tmp_path, issuer, kind, provider="assertion-or-legacy", identity_env="LEGACY_WHO"
     )
+    # One shared clock, advanced by `tick` seconds between the two resolutions: the
+    # expired message embeds the verification second, which is not part of the contract.
+    clock = [int(time.time())]
+    monkeypatch.setattr(verifier, "time", SimpleNamespace(time=lambda: clock[0]))
     expected = _outcome(env, plain)
-    assert _outcome(env, combined) == expected
+    clock[0] += tick
+    assert _stable(_outcome(env, combined)) == _stable(expected)
     if case == "valid":
         assert isinstance(expected, Actor) and expected.origin != "legacy"
     else:
