@@ -48,6 +48,7 @@ from clagentic_loadout.push.host_guard import (
 from clagentic_loadout.sha import validate_sha
 from clagentic_loadout.transport import body_env, provider_config, stage_body_verb
 from clagentic_loadout.transport.credential_provider import CredentialProviderError
+from tests._support.identity_support import token_command_seen_dir
 from tests._support.push_verb import (  # noqa: F401  (isolate_user_config_root is an autouse fixture)
     FakeResponse as _FakeResponse,
     RecordingTokenProvider as _RecordingTokenProvider,
@@ -2666,22 +2667,9 @@ class TestIdentityDirReachesTokenCommand:
     def test_create_pr_token_command_environment(
         self, repo_with_remote, monkeypatch, tmp_path, with_dir
     ):
-        import shlex
-        import sys
-
         repo, remote = repo_with_remote
         _use_local_fetch_url(repo, remote)
-        seen = tmp_path / "seen"
-        script = tmp_path / "mint.py"
-        script.write_text(
-            "import os\n"
-            f"open({str(seen)!r}, 'w').write(os.environ.get('CLAGENTIC_IDENTITY_DIR', '<absent>'))\n"
-            "print('tok')\n"
-        )
-        monkeypatch.setenv(provider_config.TOKEN_PROVIDER_ENV_VAR_GITHUB, "command")
-        monkeypatch.setenv(
-            provider_config.TOKEN_COMMAND_ENV_VAR_GITHUB, shlex.join([sys.executable, str(script)])
-        )
+        seen = token_command_seen_dir(monkeypatch, tmp_path)
         monkeypatch.delenv("CLAGENTIC_IDENTITY_DIR", raising=False)
         argv = [
             "--repo-path", str(repo), "--platform", "github", "--repo", "some-owner/some-repo",

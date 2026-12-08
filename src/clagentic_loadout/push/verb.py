@@ -2223,8 +2223,9 @@ def _run(
     # always was.
     resolve_identity_fn = identity_provider if identity_provider is not None else _resolve_identity
     seam_kwargs: dict[str, object] = {}
-    # The environment the token command runs with: the folded identity
-    # mapping under --identity-dir, else None (inherit the process env).
+    # The configured mint command reads CLAGENTIC_IDENTITY_DIR from its own
+    # environment, so the identity folded from --identity-dir must reach that
+    # child; without --identity-dir it inherits the process env (None).
     token_child_env: dict[str, str] | None = None
     if args.identity_dir is not None:
         # Folded once, before any resolution or mint, and the folded mapping is

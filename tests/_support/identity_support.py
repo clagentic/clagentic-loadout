@@ -75,6 +75,28 @@ def write_config(config_root: Path, identity: dict | None = None, **sections: di
     return config_root
 
 
+def token_command_seen_dir(monkeypatch, tmp_path: Path) -> Path:
+    """Configure a GitHub command token provider whose mint script records the
+    identity-dir variable it sees; returns the file the script writes."""
+    import shlex
+    import sys
+
+    from clagentic_loadout.transport import provider_config
+
+    seen = tmp_path / "seen"
+    script = tmp_path / "mint.py"
+    script.write_text(
+        "import os\n"
+        f"open({str(seen)!r}, 'w').write(os.environ.get('CLAGENTIC_IDENTITY_DIR', '<absent>'))\n"
+        "print('tok')\n"
+    )
+    monkeypatch.setenv(provider_config.TOKEN_PROVIDER_ENV_VAR_GITHUB, "command")
+    monkeypatch.setenv(
+        provider_config.TOKEN_COMMAND_ENV_VAR_GITHUB, shlex.join([sys.executable, str(script)])
+    )
+    return seen
+
+
 def clean_env(**extra: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAGENTIC", "LOGNAME", "USER"))}
     env.update(extra)
