@@ -456,6 +456,7 @@ def resolve_platform_provider(
     config_root: str | Path | None = None,
     env: dict[str, str] | None = None,
     static_config_root: Path | None = None,
+    child_env: dict[str, str] | None = None,
 ) -> TokenProvider:
     """Resolve the TokenProvider configured for *platform* ("forgejo" |
     "github").
@@ -484,6 +485,10 @@ def resolve_platform_provider(
             to os.environ.
         static_config_root: passed through to StaticTokenProvider when the
             resolved kind is "static" (mainly for tests).
+        child_env: the complete environment a command provider's child
+            process runs with. Separate from *env*, which only selects the
+            provider kind and command. None (default) inherits the process
+            environment. Ignored for the static provider.
 
     Raises:
         InvalidProviderConfigError: unrecognized provider kind, or "command"
@@ -534,7 +539,9 @@ def resolve_platform_provider(
     emits_json = _resolve_command_emits_json(
         platform, env=active_env, config_section=config_section
     )
-    return CommandTokenProvider(argv, emit_structured_output=emits_json)
+    return CommandTokenProvider(
+        argv, emit_structured_output=emits_json, child_env=child_env
+    )
 
 
 __all__ = [

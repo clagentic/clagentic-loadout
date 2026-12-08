@@ -48,6 +48,7 @@ from clagentic_loadout.push.host_guard import (
 from clagentic_loadout.sha import validate_sha
 from clagentic_loadout.transport import body_env, provider_config, stage_body_verb
 from clagentic_loadout.transport.credential_provider import CredentialProviderError
+from tests._support.identity_support import token_command_seen_dir
 from tests._support.push_verb import (  # noqa: F401  (isolate_user_config_root is an autouse fixture)
     FakeResponse as _FakeResponse,
     RecordingTokenProvider as _RecordingTokenProvider,
@@ -2656,6 +2657,31 @@ class TestRepoContextReachesProvider:
         )
         assert code == verb.EXIT_OK
         assert provider.calls == [(verb.DEFAULT_ROLE, "some-owner/some-repo")]
+
+
+class TestIdentityDirReachesTokenCommand:
+    """--identity-dir folds into the environment the configured token command
+    runs with on the create path; without it the command inherits."""
+
+    @pytest.mark.parametrize("with_dir", [True, False], ids=["identity-dir", "inherits-ambient"])
+    def test_create_pr_token_command_environment(
+        self, repo_with_remote, monkeypatch, tmp_path, with_dir
+    ):
+        repo, remote = repo_with_remote
+        _use_local_fetch_url(repo, remote)
+        seen = token_command_seen_dir(monkeypatch, tmp_path)
+        monkeypatch.delenv("CLAGENTIC_IDENTITY_DIR", raising=False)
+        argv = [
+            "--repo-path", str(repo), "--platform", "github", "--repo", "some-owner/some-repo",
+            "--title", "feat: t", "--body-stdin",
+        ]
+        if with_dir:
+            argv += ["--identity-dir", str(tmp_path)]
+        _run_main(
+            argv, opener=_github_create_opener(),
+            stdin_text=json.dumps({"body": "some body"}), monkeypatch=monkeypatch,
+        )
+        assert seen.read_text() == (str(tmp_path) if with_dir else "<absent>")
 
 
 class TestHeadShaEnvelope:

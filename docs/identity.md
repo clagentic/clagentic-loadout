@@ -61,7 +61,11 @@ matching a sandbox exclusion where an appended argument does not. The directory
 goes through the same checks (absolute, not a symlink, owned by the reading user,
 mode 0700, assertion present) as the variable's. When both are set to different
 values the verb refuses before any credential is minted, naming both; the same
-value in both is accepted. With neither set, nothing changes.
+value in both is accepted. The folded value also reaches a configured token
+command: with `--identity-dir`, the command runs with `CLAGENTIC_IDENTITY_DIR`
+set to that directory, so a provider that mints from the variable mints for the
+attested caller. With neither set, nothing changes and the command inherits the
+process environment.
 
 ## The provider interface
 

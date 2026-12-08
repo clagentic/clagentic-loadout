@@ -33,7 +33,14 @@ from clagentic_loadout.transport.seam_binding import (
     provider_fields,
     staging_env,
 )
-from tests._support.identity_support import ISSUER, Issuer, clean_env, make_delivery, write_config
+from tests._support.identity_support import (
+    ISSUER,
+    Issuer,
+    clean_env,
+    make_delivery,
+    token_command_seen_dir,
+    write_config,
+)
 from tests.test_caller_binding_conformance import (
     _MINIMAL_ARGV_BY_SCRIPT,
     _NO_MINT_NO_AUTHORITY_ENTRY_POINTS,
@@ -967,6 +974,32 @@ def test_identity_dir_argument_conflicting_with_the_variable_refuses_naming_both
     assert rc == verb.EXIT_CALLER_INVOKER_MISMATCH
     for fragment in ("--identity-dir", DIR_VAR, repr(gatekeeper_dirs["good"]), repr(arg_dir)):
         assert fragment in err
+
+
+@pytest.mark.parametrize("conflict", [False, True], ids=["update-path", "conflict-path"])
+def test_identity_dir_and_the_token_command(
+    monkeypatch, tmp_path, git_tree, capsys, gatekeeper_dirs, conflict
+) -> None:
+    """--identity-dir reaches the token command on the PR update path; a conflict
+    with the variable refuses before any token command runs."""
+    from clagentic_loadout.push import verb
+
+    seen = token_command_seen_dir(monkeypatch, tmp_path)
+    if conflict:
+        rc, _err = _push_with_dir(
+            monkeypatch, tmp_path, git_tree, capsys,
+            env_dir=gatekeeper_dirs["good"], arg_dir=gatekeeper_dirs["other"],
+        )
+        assert rc != 0 and not seen.exists()
+        return
+    monkeypatch.delenv(DIR_VAR, raising=False)
+    argv = [
+        "--caller", "builder", "--repo-path", str(git_tree), "--platform", "github", "--repo", "o/r",
+        "--update-pr", "--pr", "1", "--title", "feat: x", "--identity-dir", gatekeeper_dirs["good"],
+    ]
+    capsys.readouterr()
+    verb.main(argv, opener=_benign_success_opener)
+    assert seen.read_text() == gatekeeper_dirs["good"], capsys.readouterr().err
 
 
 def test_identity_dir_is_listed_by_both_push_entry_points(capsys) -> None:

@@ -2223,6 +2223,10 @@ def _run(
     # always was.
     resolve_identity_fn = identity_provider if identity_provider is not None else _resolve_identity
     seam_kwargs: dict[str, object] = {}
+    # The configured mint command reads CLAGENTIC_IDENTITY_DIR from its own
+    # environment, so the identity folded from --identity-dir must reach that
+    # child; without --identity-dir it inherits the process env (None).
+    token_child_env: dict[str, str] | None = None
     if args.identity_dir is not None:
         # Folded once, before any resolution or mint, and the folded mapping is
         # the one every identity read below sees: a conflict with the variable
@@ -2231,6 +2235,7 @@ def _run(
             identity_env = dict(env_with_identity_dir(os.environ, args.identity_dir))
         except IdentityError as exc:
             _fail(f"attested-identity resolution FAILED -- {exc}", code=EXIT_CALLER_INVOKER_MISMATCH)
+        token_child_env = identity_env
         if identity_provider is None:
             resolve_identity_fn = lambda: _resolve_identity(env=identity_env)  # noqa: E731
         seam_kwargs["seam_actor_fn"] = lambda: _configured_actor(env=identity_env)
@@ -2375,6 +2380,7 @@ def _run(
             host_config_is_set=host_config_is_set,
             token_provider=token_provider, opener=opener,
             staged=staged, identity_fields=identity_fields,
+            token_child_env=token_child_env,
         )
 
     return _run_create_pr(
@@ -2384,6 +2390,7 @@ def _run(
         token_provider=token_provider, opener=opener,
         builder_identity_config_root=builder_identity_config_root,
         staged=staged, identity_fields=identity_fields, temp_parent=temp_parent,
+        token_child_env=token_child_env,
     )
 
 
@@ -2521,6 +2528,7 @@ def _run_update_pr(
     opener,
     staged: _StagedBody,
     identity_fields: dict | None = None,
+    token_child_env: dict[str, str] | None = None,
 ) -> int:
     try:
         owner, repo, api_base = _resolve_owner_repo_for_update(args, project_root)
@@ -2560,7 +2568,7 @@ def _run_update_pr(
             active_provider = (
                 token_provider
                 if token_provider is not None
-                else resolve_platform_provider(args.platform)
+                else resolve_platform_provider(args.platform, child_env=token_child_env)
             )
             try:
                 token_cache.append(
@@ -2779,6 +2787,7 @@ def _run_create_pr(
     staged: _StagedBody,
     identity_fields: dict | None = None,
     temp_parent: str | None = None,
+    token_child_env: dict[str, str] | None = None,
 ) -> int:
     branch = git_coords.current_branch(project_root)
     if branch in git_coords.PROTECTED_BRANCHES:
@@ -2888,7 +2897,7 @@ def _run_create_pr(
     active_provider = (
         token_provider
         if token_provider is not None
-        else resolve_platform_provider(args.platform)
+        else resolve_platform_provider(args.platform, child_env=token_child_env)
     )
     try:
         resolved = _resolve_token_result(caller, active_provider, repo=f"{owner}/{repo}")
