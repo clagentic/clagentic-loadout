@@ -682,6 +682,13 @@ def test_a_gate_verb_entry_is_not_sandboxed_a_second_time(
         (("clagentic-loadout", "build", "run", "--only", "x"), True),
         (("clagentic-loadout", "push", "--title", "t"), True),
         (("loadout-push", "--caller", "builder"), True),
+        (("loadout-review", "post", "--caller", "reviewer"), True),
+        (("loadout-review", "keep-evidence", "--repo", "o/r"), True),
+        (("loadout-review-post", "--caller", "reviewer"), True),
+        (("loadout-review",), False),
+        (("loadout-review", "run", "--caller", "reviewer"), False),
+        (("loadout-review", "open"), False),
+        (("loadout-review", "evaluate"), False),
         (("clagentic-loadout", "test", "report", "latest"), False),
         (("/tmp/elsewhere/clagentic-loadout", "test", "run"), False),
         (("python3", "-m", "pytest"), False),
@@ -695,7 +702,7 @@ def test_only_the_declared_gate_store_verbs_are_recognised(argv: tuple[str, ...]
 def test_the_declared_verbs_are_real_entry_points() -> None:
     from clagentic_loadout import cli
 
-    scripts = {"loadout-push"}
+    scripts = {"loadout-push", "loadout-review", "loadout-review-post"}
     for prefix in gate_verbs.GATE_STORE_VERBS:
         if prefix[0] == "clagentic-loadout":
             assert prefix[1] in cli._SIMPLE_VERBS, prefix
