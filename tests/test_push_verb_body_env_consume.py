@@ -690,6 +690,24 @@ class TestPeekAndClaimCallerBody:
         assert not body_env.resolve_caller_body_path(caller="builder", target_pr=1).exists()
         claim.consume()
 
+    def test_restore_with_only_a_newer_stamp_in_the_slot_leaves_no_orphan_body(self):
+        body_env.stage_caller_body(caller="builder", body_bytes=b"old", target_pr=1)
+        staged = verb._StagedBody()
+        staged.caller = "builder"
+        staged.pair = body_env.peek_caller_body(caller="builder", expect_target_pr=1)
+        staged.claim()
+        stamp = body_env._resolve_caller_stamp_path(caller="builder", target_pr=1)
+        stamp.write_bytes(b"newer stamp")
+
+        staged.restore()
+
+        assert not body_env.resolve_caller_body_path(caller="builder", target_pr=1).exists()
+        assert stamp.read_bytes() == b"newer stamp"
+        assert not [p for p in body_env._resolve_staging_dir().iterdir() if ".claim-" in p.name]
+        note = staged.refusal_note()
+        assert "was not kept" in note
+        assert "newer pair" in note
+
     def test_restage_after_the_peek_is_refused_and_the_claimed_pair_deleted(self):
         body_env.stage_caller_body(caller="builder", body_bytes=b"old", target_pr=1)
         pair = body_env.peek_caller_body(caller="builder", expect_target_pr=1)

@@ -1838,6 +1838,15 @@ class ClaimedBody:
         self._body.unlink(missing_ok=True)
         self._stamp.unlink(missing_ok=True)
 
+    def _unlink_own_public_body(self) -> None:
+        """Remove the public body link restore created, if it is still the
+        claimed body's inode."""
+        try:
+            if os.path.samestat(self._body.stat(), self._public_body.stat()):
+                self._public_body.unlink()
+        except FileNotFoundError:
+            pass
+
     def restore(self) -> bool:
         """Return the claimed pair to its public slot, for a failure that
         happened before anything was written remotely. True when the pair is
@@ -1859,7 +1868,11 @@ class ClaimedBody:
         try:
             os.link(self._stamp, self._public_stamp)
         except FileExistsError:
-            # A stage is mid-write over the slot: it owns the slot now.
+            # A stage is mid-write over the slot: it owns the slot now. The
+            # body link made above is this call's own, so take it back, but
+            # only while it is still the claimed inode: a newer stage may
+            # have replaced it, and that file is never touched.
+            self._unlink_own_public_body()
             self.consume()
             return False
         self.consume()
