@@ -24,6 +24,12 @@ command of any run mode or tier. It is an argv like the others but carries no
 ``{junit}`` placeholder: it writes no report. A prepare that fails ends the run
 as unrunnable without running the tests.
 
+``prepare_when`` (optional, needs ``prepare``) lists input files by repo-relative
+path. After a successful prepare the run records a digest of those files (and of the
+prepare argv) for the checkout; a later run in it whose digest matches skips prepare
+and records why. A changed, missing or unreadable input runs prepare. Absent means
+prepare always runs. Loadout reads the files as bytes and names no tool or file type.
+
 ``network`` (default false) declares that the commands need the network. They run in
 a sandbox (``child_sandbox``) with the filesystem read-only and no network; ``true``
 turns the network on for the block, and the run record names that widening. The
@@ -108,6 +114,7 @@ KEY_PATHS = "paths"
 KEY_RATIO_WARN = "ratio_warn"
 KEY_RATIO_FLOOR_LINES = "ratio_floor_lines"
 KEY_PREPARE = "prepare"
+KEY_PREPARE_WHEN = "prepare_when"
 KEY_REPORT_FORMAT = "report_format"
 KEY_TIMEOUT_SECONDS = "timeout_seconds"
 KEY_NETWORK = "network"
@@ -116,6 +123,7 @@ KEY_ENV_PASSTHROUGH = "env_passthrough"
 _ALLOWED_KEYS = (
     *MODES,
     KEY_PREPARE,
+    KEY_PREPARE_WHEN,
     KEY_NETWORK,
     KEY_CACHE_ENV,
     KEY_ENV_PASSTHROUGH,
@@ -166,6 +174,8 @@ class DeclaredTests:
     impacted: tuple[str, ...] | None = None
     files: tuple[str, ...] | None = None
     prepare: tuple[str, ...] | None = None
+    # Repo-relative input files whose content decides whether prepare may be skipped.
+    prepare_when: tuple[str, ...] = ()
     base: str | None = None
     tiers: tuple[tuple[str, tuple[str, ...]], ...] = ()
     paths: tuple[str, ...] = ()
@@ -217,6 +227,36 @@ def _argv_items(value: Any, where: str) -> tuple[str, ...]:
             )
         out.append(item)
     return tuple(out)
+
+
+def _prepare_when(value: Any, where: str) -> tuple[str, ...]:
+    """Repo-relative file paths: no absolute path, no ``..`` segment, no option-like
+    entry, so a declared input can only name a file under the repository root."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not value or len(value) > _MAX_PATH_GLOBS:
+        raise TestBlockError(
+            f"{where} must be a non-empty list of at most {_MAX_PATH_GLOBS} repo-relative file paths"
+        )
+    out: list[str] = []
+    for position, item in enumerate(value):
+        if (
+            not isinstance(item, str)
+            or not item.strip()
+            or len(item) > _MAX_ARG_CHARS
+            or "\n" in item
+            or "\r" in item
+            or "\0" in item
+        ):
+            raise TestBlockError(f"{where}[{position}] must be a non-empty one-line path")
+        path = item.strip()
+        parts = path.split("/")
+        if path.startswith("/") or ".." in parts:
+            raise TestBlockError(
+                f"{where}[{position}] must be a path relative to the repository root with no '..', got {item!r}"
+            )
+        out.append(path)
+    return tuple(dict.fromkeys(out))
 
 
 def _report_format(value: Any, where: str) -> str | None:
@@ -307,6 +347,9 @@ def parse_test_block(block: Any, where: str = "test") -> DeclaredTests:
             raise TestBlockError(f"{where}.{KEY_BASE} must be a revision name, not an option")
         base = base.strip()
     prepare = block.get(KEY_PREPARE)
+    prepare_when = _prepare_when(block.get(KEY_PREPARE_WHEN), f"{where}.{KEY_PREPARE_WHEN}")
+    if prepare_when and prepare is None:
+        raise TestBlockError(f"{where}.{KEY_PREPARE_WHEN} needs {where}.{KEY_PREPARE}: there is no step to skip")
     network = block.get(KEY_NETWORK)
     if network is not None and not isinstance(network, bool):
         raise TestBlockError(f"{where}.{KEY_NETWORK} must be true or false")
@@ -322,6 +365,7 @@ def parse_test_block(block: Any, where: str = "test") -> DeclaredTests:
         cache_env=cache_env,
         env_passthrough=env_passthrough,
         prepare=_argv_items(prepare, f"{where}.{KEY_PREPARE}") if prepare is not None else None,
+        prepare_when=prepare_when,
         base=base,
         tiers=_tiers(block.get(KEY_TIERS), f"{where}.{KEY_TIERS}", report_format or REPORT_JUNIT),
         report_format=report_format,
@@ -392,6 +436,7 @@ __all__ = [
     "KEY_TIMEOUT_SECONDS",
     "KEY_PATHS",
     "KEY_PREPARE",
+    "KEY_PREPARE_WHEN",
     "KEY_RATIO_FLOOR_LINES",
     "KEY_RATIO_WARN",
     "KEY_NETWORK",

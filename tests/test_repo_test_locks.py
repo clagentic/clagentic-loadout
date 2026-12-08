@@ -1,0 +1,416 @@
+"""Concurrent `test run` invocations: the per-checkout lock, the per-host bound on full
+runs, and the optional `test.prepare_when` skip of the prepare step.
+
+The concurrency rows start real `clagentic-loadout test run` processes against temp
+repositories whose prepare step rebuilds a directory the test command reads."""
+
+from __future__ import annotations
+
+import errno
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from _repo_test_support import make_repo, profile_text, wait_for_file
+
+from clagentic_loadout.repo_test import exits, locks, store
+from clagentic_loadout.repo_test.spec import TestBlockError, parse_test_block
+from clagentic_loadout.repo_test.verb import main
+
+_SRC = str(Path(__file__).resolve().parents[1] / "src")
+
+# Rebuilds `built/` from scratch, slowly, so a run that read it meanwhile would see it half built.
+_PREPARE = (
+    "import os, shutil, time\n"
+    "open('prepare-started.txt', 'w').write('1')\n"
+    "if os.path.exists('prepare-fails.txt'):\n"
+    "    raise SystemExit(1)\n"
+    "shutil.rmtree('built', ignore_errors=True)\n"
+    "time.sleep(float(open('prepare-pause.txt').read()))\n"
+    "os.makedirs('built')\n"
+    "open('built/ok', 'w').write('x')\n"
+    "open('prepared-count.txt', 'a').write('x\\n')\n"
+)
+# Fails unless `built/ok` is there before and after its pause.
+_COMMAND = (
+    "import os, sys, time\n"
+    "open('command-started.txt', 'w').write(str(os.getpid()))\n"
+    "needs_build = os.path.exists('needs-build.txt')\n"
+    "ok = (not needs_build) or os.path.exists('built/ok')\n"
+    "time.sleep(float(open('command-pause.txt').read()))\n"
+    "ok = ok and ((not needs_build) or os.path.exists('built/ok'))\n"
+    "case = '' if ok else '<failure message=\"half built\"/>'\n"
+    "open(sys.argv[1], 'w').write(f'<testsuite><testcase classname=\"a\" name=\"t\">{case}</testcase></testsuite>')\n"
+)
+
+
+def _repo(
+    root: Path,
+    *,
+    prepare_pause: float | None = None,
+    command_pause: float = 0.0,
+    prepare_when: list[str] | None = None,
+) -> Path:
+    root.mkdir(parents=True)
+    (root / "prepare.py").write_text(_PREPARE)
+    (root / "command.py").write_text(_COMMAND)
+    (root / "prepare-pause.txt").write_text(str(prepare_pause or 0))
+    (root / "command-pause.txt").write_text(str(command_pause))
+    keys: dict[str, list[str]] = {"full": [sys.executable, str(root / "command.py"), "{junit}"]}
+    if prepare_pause is not None:
+        # Only a repository that declares the prepare step has a build the command needs.
+        (root / "needs-build.txt").write_text("1")
+        keys["prepare"] = [sys.executable, str(root / "prepare.py")]
+    if prepare_when is not None:
+        keys["prepare_when"] = prepare_when
+    return make_repo(root, profile=profile_text(**keys))
+
+
+@pytest.fixture
+def reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "reports"
+    monkeypatch.setenv(store.REPORTS_DIR_ENV_VAR, str(root))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [_SRC, os.environ.get("PYTHONPATH", "")])))
+    monkeypatch.delenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, raising=False)
+    return root
+
+
+def _start(repo: Path, *args: str, mode: tuple[str, ...] = ("full",)) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, "-m", "clagentic_loadout.repo_test.verb", "run", *mode, "--repo-root", str(repo), *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=dict(os.environ),
+    )
+
+
+def _finish(proc: subprocess.Popen[str], timeout: float = 60.0) -> tuple[int, dict]:
+    out, err = proc.communicate(timeout=timeout)
+    assert out.strip(), err
+    return proc.returncode, json.loads(out)
+
+
+def test_two_runs_in_one_checkout_serialize_and_the_second_records_its_wait(
+    tmp_path: Path, reports: Path
+) -> None:
+    repo = _repo(tmp_path / "repo", prepare_pause=1.0, command_pause=0.8)
+    first = _start(repo)
+    wait_for_file(repo / "prepare-started.txt")
+    second = _start(repo)
+
+    (code_a, a), (code_b, b) = _finish(first), _finish(second)
+
+    # A prepare that rebuilds `built/` while the other run's command reads it would fail one of them.
+    assert (code_a, code_b) == (exits.EXIT_OK, exits.EXIT_OK)
+    assert (a["state"], b["state"]) == ("complete", "complete")
+    assert a["counts"]["failed"] == b["counts"]["failed"] == 0
+    assert a["waited_seconds"] < 0.5
+    assert b["waited_seconds"] >= 0.8
+
+
+def test_runs_in_different_checkouts_do_not_wait(tmp_path: Path, reports: Path) -> None:
+    repos = [_repo(tmp_path / name, prepare_pause=1.0, command_pause=0.5) for name in ("one", "two")]
+    procs = [_start(repo) for repo in repos]
+
+    results = [_finish(proc) for proc in procs]
+
+    for code, summary in results:
+        assert (code, summary["state"]) == (exits.EXIT_OK, "complete")
+        assert summary["waited_seconds"] < 0.5
+        assert summary["host_waited_seconds"] < 0.5
+
+
+def test_a_wait_past_the_timeout_is_a_timed_out_run_not_a_refusal(tmp_path: Path, reports: Path) -> None:
+    repo = _repo(tmp_path / "repo", command_pause=4.0)
+    holder = _start(repo)
+    wait_for_file(repo / "command-started.txt")
+
+    code, waiter = _finish(_start(repo, "--timeout", "1"))
+    _finish(holder)
+
+    assert (code, waiter["state"]) == (exits.EXIT_UNRUNNABLE, "timed_out")
+    assert "wait for the checkout lock" in waiter["problem"] and "timed out after 1 seconds" in waiter["problem"]
+    assert waiter["waited_seconds"] >= 1.0
+
+
+def test_the_lock_is_released_when_its_holder_is_killed(tmp_path: Path, reports: Path) -> None:
+    repo = _repo(tmp_path / "repo", command_pause=30.0)
+    holder = _start(repo)
+    command_pid = int(wait_for_file(repo / "command-started.txt"))
+    (repo / "command-pause.txt").write_text("0")
+    try:
+        holder.kill()
+        holder.communicate(timeout=30)
+
+        code, waiter = _finish(_start(repo))
+    finally:
+        # The command runs in a session of its own, so it outlives its killed supervisor.
+        try:
+            os.kill(command_pid, 9)
+        except ProcessLookupError:
+            pass
+
+    assert (code, waiter["state"]) == (exits.EXIT_OK, "complete")
+    assert waiter["waited_seconds"] < 5.0
+
+
+def test_a_full_run_waits_for_the_host_slot_and_a_files_run_does_not(
+    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, "1")
+    first_repo = _repo(tmp_path / "one", command_pause=2.5)
+    second_repo = _repo(tmp_path / "two")
+    third_repo = _repo(tmp_path / "three")
+    first = _start(first_repo)
+    wait_for_file(first_repo / "command-started.txt")
+    second = _start(second_repo)
+
+    files_code, files = _finish(_start(third_repo, "test_good.py", mode=("files",)))
+    first_still_running = first.poll() is None
+    (code_a, a), (code_b, b) = _finish(first), _finish(second)
+
+    assert first_still_running
+    assert (files_code, files["state"]) == (exits.EXIT_OK, "complete")
+    assert "host_waited_seconds" not in files and files["waited_seconds"] < 0.5
+    assert (code_a, code_b) == (exits.EXIT_OK, exits.EXIT_OK)
+    assert a["host_waited_seconds"] < 0.5
+    assert b["host_waited_seconds"] >= 1.0
+
+
+def test_a_host_bound_of_zero_waits_for_nothing(tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, "0")
+    repos = [_repo(tmp_path / name, command_pause=1.0) for name in ("one", "two", "three")]
+    procs = [_start(repo) for repo in repos]
+
+    results = [_finish(proc) for proc in procs]
+
+    for code, summary in results:
+        assert (code, summary["state"]) == (exits.EXIT_OK, "complete")
+        assert "host_waited_seconds" not in summary
+
+
+@pytest.mark.parametrize("value", ["two", "-1", "1.5", "99999"])
+def test_a_malformed_host_bound_is_an_error_naming_its_value_and_source(
+    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, value)
+    repo = _repo(tmp_path / "repo")
+
+    code = main(["run", "full", "--repo-root", str(repo)])
+
+    err = capsys.readouterr().err
+    assert code == exits.EXIT_USAGE
+    assert repr(value) in err and locks.MAX_CONCURRENT_FULL_ENV_VAR in err
+    assert not reports.exists() or not any(reports.glob("2*"))
+    # Only full runs read the setting.
+    assert main(["run", "files", "test_good.py", "--repo-root", str(repo)]) == exits.EXIT_OK
+
+
+_CONFIG = "test:\n  max_concurrent_full: {value}\n"
+_LIMIT_ROWS = [
+    # env, config text, expected (slots, source) or an error fragment
+    (None, None, (locks.DEFAULT_MAX_CONCURRENT_FULL, "default")),
+    ("3", None, (3, "environment")),
+    ("0", _CONFIG.format(value=5), (0, "environment")),
+    ("", _CONFIG.format(value=4), (4, "config")),
+    (None, _CONFIG.format(value=4), (4, "config")),
+    (None, _CONFIG.format(value=0), (0, "config")),
+    (None, _CONFIG.format(value="lots"), "'lots' from the test.max_concurrent_full key of the user config"),
+    (None, _CONFIG.format(value="true"), "True from the test.max_concurrent_full key"),
+    (None, _CONFIG.format(value=-2), "-2 from the test.max_concurrent_full key"),
+    ("-1", _CONFIG.format(value=4), f"'-1' from the {locks.MAX_CONCURRENT_FULL_ENV_VAR} environment variable"),
+]
+
+
+@pytest.mark.parametrize("env_value,config_text,expected", _LIMIT_ROWS)
+def test_the_host_bound_comes_from_the_environment_then_the_user_config_then_the_default(
+    tmp_path: Path, env_value: str | None, config_text: str | None, expected: object
+) -> None:
+    if config_text is not None:
+        (tmp_path / "config.yaml").write_text(config_text)
+    env = {} if env_value is None else {locks.MAX_CONCURRENT_FULL_ENV_VAR: env_value}
+
+    if isinstance(expected, str):
+        with pytest.raises(locks.SlotLimitError) as caught:
+            locks.host_limit(env, config_root=tmp_path)
+        assert expected in str(caught.value)
+    else:
+        assert locks.host_limit(env, config_root=tmp_path) == expected
+
+
+# declared prepare_when?, how the input changes between the two runs, how many times prepare ran
+_SKIP_ROWS = [
+    pytest.param(True, None, 1, id="declared-unchanged-skips"),
+    pytest.param(True, "edit", 2, id="declared-edited-runs"),
+    pytest.param(True, "delete", 2, id="declared-missing-runs"),
+    pytest.param(False, None, 2, id="absent-always-runs"),
+]
+
+
+@pytest.mark.parametrize("declared,change,prepared_times", _SKIP_ROWS)
+def test_prepare_is_skipped_only_when_its_declared_inputs_are_unchanged(
+    tmp_path: Path, reports: Path, declared: bool, change: str | None, prepared_times: int
+) -> None:
+    repo = _repo(tmp_path / "repo", prepare_pause=0.0, prepare_when=["inputs/a.txt"] if declared else None)
+    (repo / "inputs").mkdir()
+    (repo / "inputs" / "a.txt").write_text("one")
+
+    # Separate processes: a run id is a second and a pid, so two runs of one process can collide.
+    first_code, first = _finish(_start(repo))
+    if change == "edit":
+        (repo / "inputs" / "a.txt").write_text("two")
+    elif change == "delete":
+        (repo / "inputs" / "a.txt").unlink()
+    second_code, second = _finish(_start(repo))
+
+    assert (first_code, second_code) == (exits.EXIT_OK, exits.EXIT_OK)
+    assert (repo / "prepared-count.txt").read_text().count("x") == prepared_times
+    assert first["prepare"]["exit_code"] == 0
+    if prepared_times == 1:
+        assert second["prepare"]["skipped"] is True and "unchanged" in second["prepare"]["reason"]
+        assert "exit_code" not in second["prepare"]
+    else:
+        assert second["prepare"]["exit_code"] == 0 and "skipped" not in second["prepare"]
+
+
+def test_a_run_with_a_declared_prepare_leaves_the_reports_root_holding_run_directories_only(
+    tmp_path: Path, reports: Path
+) -> None:
+    repo = _repo(tmp_path / "repo", prepare_pause=0.0, prepare_when=["inputs/a.txt"])
+    (repo / "inputs").mkdir()
+    (repo / "inputs" / "a.txt").write_text("one")
+
+    code, _ = _finish(_start(repo))
+
+    assert code == exits.EXIT_OK
+    entries = [entry.name for entry in reports.iterdir()]
+    assert entries and all(store.RUN_ID_RE.match(name) for name in entries)
+    assert locks.prepared_path(reports, repo).is_file()
+
+
+# errno the flock reports, and what the acquire does about it (a deadline already past,
+# so a contended lock ends the wait at once and an unsupported one must not wait at all)
+_FLOCK_ROWS = [
+    pytest.param(errno.EAGAIN, locks.LockWaitTimeout, id="again-is-contention"),
+    pytest.param(errno.EACCES, locks.LockWaitTimeout, id="acces-is-contention"),
+    pytest.param(errno.ENOSYS, locks.LockError, id="nosys-ends-the-acquire"),
+    pytest.param(errno.ENOTSUP, locks.LockError, id="notsup-ends-the-acquire"),
+    pytest.param(errno.EBADF, locks.LockError, id="badf-ends-the-acquire"),
+]
+
+
+@pytest.mark.parametrize("code,expected", _FLOCK_ROWS)
+def test_only_contention_is_waited_out_any_other_flock_error_ends_the_acquire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, expected: type[Exception]
+) -> None:
+    def refuse(fd: int, operation: int) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(fcntl, "flock", refuse)
+    held = locks.Held()
+
+    with pytest.raises(expected) as caught:
+        locks.acquire_checkout(held, tmp_path / "reports", tmp_path / "repo", time.monotonic() - 1)
+
+    assert held.fds == []
+    if expected is locks.LockError:
+        assert "checkout-" in str(caught.value) and errno.errorcode[code] in str(caught.value)
+
+
+def test_a_run_whose_lock_cannot_be_taken_is_unrunnable_not_a_wait(
+    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(fd: int, operation: int) -> None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+
+    monkeypatch.setattr(fcntl, "flock", refuse)
+    repo = _repo(tmp_path / "repo")
+
+    code = main(["run", "full", "--repo-root", str(repo)])
+
+    summary = json.loads(capsys.readouterr().out)
+    assert code == exits.EXIT_UNRUNNABLE
+    assert "ENOSYS" in summary["problem"] and "the tests were not run" in summary["problem"]
+
+
+def test_a_failed_prepare_leaves_no_digest_to_skip_on_even_when_the_unlink_fails(
+    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _repo(tmp_path / "repo", prepare_pause=0.0, prepare_when=["inputs/a.txt"])
+    (repo / "inputs").mkdir()
+    (repo / "inputs" / "a.txt").write_text("one")
+    assert _finish(_start(repo))[0] == exits.EXIT_OK
+
+    # Second run: the input changed, the prepare fails, and the record cannot be unlinked.
+    (repo / "inputs" / "a.txt").write_text("two")
+    (repo / "prepare-fails.txt").write_text("1")
+    real_unlink = Path.unlink
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.parent.name == locks.PREPARED_DIR:
+            raise PermissionError(errno.EPERM, "denied")
+        real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", failing_unlink)
+        failed_code = main(["run", "full", "--repo-root", str(repo)])
+    capsys.readouterr()
+    assert failed_code != exits.EXIT_OK
+
+    # Third run: the input is back to what the first prepare recorded, and prepare must run.
+    (repo / "inputs" / "a.txt").write_text("one")
+    (repo / "prepare-fails.txt").unlink()
+    code, third = _finish(_start(repo))
+
+    assert code == exits.EXIT_OK
+    assert third["prepare"]["exit_code"] == 0 and "skipped" not in third["prepare"]
+    assert (repo / "prepared-count.txt").read_text().count("x") == 2
+
+
+def test_a_record_that_can_be_neither_removed_nor_overwritten_is_reported_and_never_trusted(
+    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.txt").write_text("one")
+    digest = locks.inputs_digest(repo, ("a.txt",), ("prep",))
+    locks.record_prepared(reports, repo, digest)
+    assert locks.skip_reason(reports, repo, digest) is not None
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "denied")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    monkeypatch.setattr(locks, "write_json_atomic", refuse)
+    problem = locks.forget_prepared(reports, repo)
+    monkeypatch.setattr(os, "access", lambda *a, **k: False)
+
+    assert problem is not None and str(locks.prepared_path(reports, repo)) in problem
+    assert locks.skip_reason(reports, repo, digest) is None
+
+
+@pytest.mark.parametrize(
+    "value,fragment",
+    [
+        ("inputs/a.txt", "test.prepare_when must be a non-empty list"),
+        ([], "test.prepare_when must be a non-empty list"),
+        (["/etc/hosts"], "relative to the repository root"),
+        (["../outside"], "relative to the repository root"),
+        (["ok", 3], "test.prepare_when[1]"),
+    ],
+)
+def test_an_invalid_prepare_when_names_its_key(value: object, fragment: str) -> None:
+    with pytest.raises(TestBlockError) as caught:
+        parse_test_block({"full": ["run", "{junit}"], "prepare": ["p"], "prepare_when": value})
+    assert fragment in str(caught.value)
+
+
+def test_prepare_when_without_prepare_is_refused() -> None:
+    with pytest.raises(TestBlockError, match=r"test\.prepare_when needs test\.prepare"):
+        parse_test_block({"full": ["run", "{junit}"], "prepare_when": ["a"]})
