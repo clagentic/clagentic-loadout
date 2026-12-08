@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import sys
 import time
@@ -265,3 +266,138 @@ def test_a_reused_pid_or_another_boot_is_not_the_run(monkeypatch: pytest.MonkeyP
     identity = liveness.capture_identity(os.getpid())
     assert not liveness.is_alive({**identity, "start_ticks": identity["start_ticks"] + 1})
     assert not liveness.is_alive({**identity, "boot_id": "another-boot"})
+
+
+# Prints a marker, waits for the go file, prints again, then writes a one-test report.
+_PRINT_WAIT_PRINT = (
+    "import os, sys, time\n"
+    "go, junit = sys.argv[1], sys.argv[2]\n"
+    "print('SECRET-LOG-LINE-1', flush=True)\n"
+    "end = time.monotonic() + 30\n"
+    "while not os.path.exists(go) and time.monotonic() < end:\n"
+    "    time.sleep(0.05)\n"
+    "print('SECRET-LOG-LINE-2', flush=True)\n"
+    "open(junit, 'w').write(\"<testsuite><testcase classname='a' name='t'/></testsuite>\")\n"
+)
+
+
+def _until(condition, what: str) -> None:
+    deadline = time.monotonic() + _GOOD_ENOUGH_TO_WAIT
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert condition(), what
+
+
+def _start_printing_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tuple[dict, Path]:
+    go = tmp_path / "go"
+    repo = _script_repo(tmp_path, _PRINT_WAIT_PRINT, str(go))
+    _, started, _ = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
+    return started, go
+
+
+def test_a_running_summary_carries_the_log_activity_and_never_its_content(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started, go = _start_printing_run(tmp_path, capsys)
+    run_id, log = started["run_id"], reports / started["run_id"] / store.LOG_FILE
+    try:
+        _until(lambda: log.is_file() and b"SECRET-LOG-LINE-1" in log.read_bytes(), "the command printed")
+        _, first, _ = _call(capsys, "report", run_id, "--summary")
+        time.sleep(0.3)
+        _, second, _ = _call(capsys, "report", run_id, "--summary")
+        go.write_text("")
+        _until(lambda: b"SECRET-LOG-LINE-2" in log.read_bytes(), "the command printed again")
+        _, third, _ = _call(capsys, "report", run_id, "--summary")
+    finally:
+        go.write_text("")
+
+    assert first["state"] == "running"
+    assert first["activity"]["output_bytes"] >= len("SECRET-LOG-LINE-1")
+    # A stall reads as a growing gap since the last write.
+    assert second["activity"]["output_last_written_at"] == first["activity"]["output_last_written_at"]
+    assert second["activity"]["seconds_since_output"] > first["activity"]["seconds_since_output"]
+    if third["state"] == "running":
+        assert third["activity"]["output_bytes"] > second["activity"]["output_bytes"]
+    assert "SECRET-LOG-LINE" not in json.dumps([first, second, third])
+
+
+def test_a_running_run_without_a_log_reads_activity_null_and_finished_runs_carry_none(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, go = _gated_repo(tmp_path)
+    _, started, _ = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
+    run_id = started["run_id"]
+    try:
+        (reports / run_id / store.LOG_FILE).unlink()
+        _, running, _ = _call(capsys, "report", run_id, "--summary")
+    finally:
+        go.write_text("")
+    _call(capsys, "report", run_id, "--wait", str(_GOOD_ENOUGH_TO_WAIT))
+    _, done, _ = _call(capsys, "report", run_id, "--summary")
+
+    assert running["activity"] is None
+    assert "activity" not in done and "scratch" not in done
+
+
+@pytest.mark.parametrize("command_alive", [False, True])
+def test_an_interrupted_run_removes_its_recorded_scratch_once_its_processes_are_gone(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], command_alive: bool
+) -> None:
+    started, go = _start_printing_run(tmp_path, capsys)
+    run_dir = reports / started["run_id"]
+    _until(lambda: (run_dir / store.COMMAND_FILE).is_file() and (run_dir / store.SCRATCH_FILE).is_file(), "recorded")
+    scratch = Path(json.loads((run_dir / store.SCRATCH_FILE).read_text())["path"])
+    command_pid = json.loads((run_dir / store.COMMAND_FILE).read_text())["pid"]
+    try:
+        assert scratch.is_dir()
+        os.kill(started["pid"], signal.SIGKILL)
+        _await_exit(started["pid"])
+        if not command_alive:
+            os.killpg(command_pid, signal.SIGKILL)
+            _await_exit(command_pid)
+        _, read, _ = _call(capsys, "report", started["run_id"])
+        _, again, _ = _call(capsys, "report", started["run_id"])
+        left_in_place = scratch.exists()
+    finally:
+        go.write_text("")
+        _await_exit(command_pid)
+        shutil.rmtree(scratch, ignore_errors=True)
+
+    assert read["state"] == "interrupted"
+    assert again == read
+    assert read["scratch"]["path"] == str(scratch)
+    assert read["scratch"]["removed"] is not command_alive
+    assert (read["scratch"]["problem"] is None) is not command_alive
+    assert left_in_place is command_alive
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    ["relative/loadout-run-x", "/tmp/not-a-run-scratch", "link"],
+)
+def test_an_interrupted_read_refuses_to_remove_a_path_that_is_not_the_runs_scratch(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], recorded: str
+) -> None:
+    repo, go = _gated_repo(tmp_path)
+    _, started, _ = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
+    run_dir = reports / started["run_id"]
+    _until(lambda: (run_dir / store.SCRATCH_FILE).is_file(), "scratch recorded")
+    real_scratch = Path(json.loads((run_dir / store.SCRATCH_FILE).read_text())["path"])
+    target = tmp_path / "precious"
+    target.mkdir()
+    path = recorded
+    if recorded == "link":
+        path = str(tmp_path / "loadout-run-link")
+        os.symlink(target, path)
+    try:
+        os.kill(started["pid"], signal.SIGKILL)
+        _await_exit(started["pid"])
+        (run_dir / store.COMMAND_FILE).unlink(missing_ok=True)
+        (run_dir / store.SCRATCH_FILE).write_text(json.dumps({"path": path}))
+        _, read, _ = _call(capsys, "report", started["run_id"])
+    finally:
+        go.write_text("")
+        shutil.rmtree(real_scratch, ignore_errors=True)
+
+    assert read["scratch"]["removed"] is False and read["scratch"]["problem"]
+    assert target.is_dir()

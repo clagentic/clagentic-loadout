@@ -509,6 +509,21 @@ reader. `interrupted` is terminal. The command a killed supervisor started may s
 in its own session; `test stop` does not reach it, because a run whose supervisor is gone is
 already terminal.
 
+A `running` summary also carries `activity`, read from the size and modification time of the run's
+own `output.log` and never from its content: `output_bytes`, `output_last_written_at` (ISO UTC) and
+`seconds_since_output`. A reader tells a slow run from a stalled one by whether the first two move
+between reads. `activity` is null when the log is absent or not a regular file, and finished runs
+carry none. While a run waits for a lock or runs its prepare step the command has printed nothing,
+so those phases read as silent.
+
+A run records the path of its own writable scratch directory (`loadout-run-*` under the temp
+location) in `scratch.json` when it starts. The one-time interrupted write removes that directory
+once the run's recorded command process is also gone (the command outlives a killed supervisor),
+and records `scratch: {path, removed, problem}`. The path must be absolute, a real directory (not a
+link) with the `loadout-run-` prefix, owned by the reader; a directory already gone counts as
+removed. Otherwise `removed` is false and `problem` says why. A run that recorded no scratch has no
+`scratch` field.
+
 `--summary` of a running, interrupted, timed-out or stopped run prints that state and exits `0`.
 `--failing-ids`, `--failures`, `--collected-ids` and `--diff` of a running run exit `79` and name the state; of an
 interrupted, timed-out or stopped run they exit `78`, like an unrunnable run. `latest` and `--sha`

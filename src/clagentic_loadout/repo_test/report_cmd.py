@@ -313,6 +313,11 @@ def summary_of(run: RunRecord) -> dict[str, Any]:
     prepare = result.get("prepare")
     if isinstance(prepare, dict):
         summary["prepare"] = prepare
+    if run.state == store.STATE_RUNNING and "activity" in result:
+        summary["activity"] = result["activity"]
+    scratch = result.get("scratch")
+    if run.state == store.STATE_INTERRUPTED and isinstance(scratch, dict):
+        summary["scratch"] = scratch
     tail = result.get("failure_log_tail")
     if run.state == store.STATE_UNRUNNABLE and isinstance(tail, str) and tail:
         summary["failure_log_tail"] = tail
