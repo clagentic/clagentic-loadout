@@ -304,9 +304,12 @@ def _scratch_problem(path: Path) -> str | None:
 
 def _command_problem(run_dir: Path) -> str | None:
     """Why the scratch must stay because the test command is not confirmed gone, or
-    None once a recorded command process has ended. A command outlives a killed
-    supervisor, and the scratch is recorded before the command spawns, so a missing
-    or unreadable command record means its state is unknown, never gone."""
+    None once it is: the recorded leader process is not alive and no process remains
+    in the process group it led (the command runs in its own session, so what it
+    started can outlive it). A command outlives a killed supervisor, and the scratch
+    is recorded before the command spawns, so a missing or unreadable command record
+    means its state is unknown, never gone; so does any probe error other than the
+    group not existing."""
     record = run_dir / COMMAND_FILE
     if not record.is_file():
         return _COMMAND_UNRECORDED_PROBLEM
@@ -314,7 +317,9 @@ def _command_problem(run_dir: Path) -> str | None:
         identity = _read_json_object(record, run_dir.name)
     except StoreError:
         return _COMMAND_UNRECORDED_PROBLEM
-    return _COMMAND_ALIVE_PROBLEM if liveness.is_alive(identity) else None
+    if liveness.is_alive(identity) or not liveness.group_gone(identity.get("pid")):
+        return _COMMAND_ALIVE_PROBLEM
+    return None
 
 
 def _reap_scratch(run_dir: Path) -> dict[str, Any] | None:

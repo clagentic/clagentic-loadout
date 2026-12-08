@@ -288,9 +288,21 @@ def _until(condition, what: str) -> None:
     assert condition(), what
 
 
-def _start_printing_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tuple[dict, Path]:
+# Like _PRINT_WAIT_PRINT, with a child in the command's own process group that waits
+# for the go file too, so the group can outlive its leader.
+_PRINT_WAIT_WITH_GROUP_CHILD = (
+    "import subprocess, sys\n"
+    "child = 'import os, sys, time\\nend = time.monotonic() + 30\\n"
+    "while not os.path.exists(sys.argv[1]) and time.monotonic() < end:\\n    time.sleep(0.05)\\n'\n"
+    "subprocess.Popen([sys.executable, '-c', child, sys.argv[1]])\n" + _PRINT_WAIT_PRINT
+)
+
+
+def _start_printing_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], source: str = _PRINT_WAIT_PRINT
+) -> tuple[dict, Path]:
     go = tmp_path / "go"
-    repo = _script_repo(tmp_path, _PRINT_WAIT_PRINT, str(go))
+    repo = _script_repo(tmp_path, source, str(go))
     _, started, _ = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
     return started, go
 
@@ -342,15 +354,25 @@ def test_a_running_run_without_a_log_reads_activity_null_and_finished_runs_carry
 # command_state: the test command at the first read after the supervisor is killed.
 # "alive_then_gone" is read again after the command ends. "unrecorded" is a supervisor
 # killed after the scratch was recorded but before the command record was written.
-@pytest.mark.parametrize("command_state", ["gone", "alive", "alive_then_gone", "unrecorded"])
+# "group_outlives_leader" kills only the command's leader: a process it started stays
+# in the group and keeps the scratch until it ends.
+@pytest.mark.parametrize(
+    "command_state", ["gone", "alive", "alive_then_gone", "unrecorded", "group_outlives_leader"]
+)
 def test_an_interrupted_run_removes_its_recorded_scratch_only_once_its_command_is_confirmed_gone(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], command_state: str
 ) -> None:
-    started, go = _start_printing_run(tmp_path, capsys)
+    group = command_state == "group_outlives_leader"
+    started, go = _start_printing_run(
+        tmp_path, capsys, _PRINT_WAIT_WITH_GROUP_CHILD if group else _PRINT_WAIT_PRINT
+    )
     run_dir = reports / started["run_id"]
     _until(lambda: (run_dir / store.COMMAND_FILE).is_file() and (run_dir / store.SCRATCH_FILE).is_file(), "recorded")
     scratch = Path(json.loads((run_dir / store.SCRATCH_FILE).read_text())["path"])
     command_pid = json.loads((run_dir / store.COMMAND_FILE).read_text())["pid"]
+    # The first marker is printed after the group child is spawned.
+    log = run_dir / store.LOG_FILE
+    _until(lambda: log.is_file() and b"SECRET-LOG-LINE-1" in log.read_bytes(), "the command printed")
     later = settled = None
     try:
         assert scratch.is_dir()
@@ -361,12 +383,20 @@ def test_an_interrupted_run_removes_its_recorded_scratch_only_once_its_command_i
             _await_exit(command_pid)
         if command_state == "unrecorded":
             (run_dir / store.COMMAND_FILE).unlink()
+        if group:
+            os.kill(command_pid, signal.SIGKILL)
+            _await_exit(command_pid)
+            assert not liveness.group_gone(command_pid)
         _, read, _ = _call(capsys, "report", started["run_id"])
         _, again, _ = _call(capsys, "report", started["run_id"])
         left_in_place = scratch.exists()
         if command_state == "alive_then_gone":
             os.killpg(command_pid, signal.SIGKILL)
             _await_exit(command_pid)
+        if group:
+            go.write_text("")
+            _until(lambda: liveness.group_gone(command_pid), "the group ended")
+        if command_state in ("alive_then_gone", "group_outlives_leader"):
             _, later, _ = _call(capsys, "report", started["run_id"])
             _, settled, _ = _call(capsys, "report", started["run_id"])
         gone_after = not scratch.exists()
@@ -384,7 +414,7 @@ def test_an_interrupted_run_removes_its_recorded_scratch_only_once_its_command_i
     assert left_in_place is kept
     if command_state == "unrecorded":
         assert "not recorded" in read["scratch"]["problem"]
-    if command_state == "alive_then_gone":
+    if command_state in ("alive_then_gone", "group_outlives_leader"):
         assert later["scratch"] == {"path": str(scratch), "removed": True, "problem": None}
         assert gone_after
         assert settled == later

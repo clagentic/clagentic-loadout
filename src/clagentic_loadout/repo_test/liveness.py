@@ -78,4 +78,20 @@ def is_alive(identity: Mapping[str, Any]) -> bool:
     return True
 
 
-__all__ = ["capture_identity", "is_alive"]
+def group_gone(pgid: object) -> bool:
+    """Whether no process remains in the process group *pgid* names. True only when
+    the signal-0 probe reports no such group; a permission refusal or any other error
+    is not proof the group is empty, so it reads as not gone. A zombie still counts
+    as a member until it is reaped."""
+    if not isinstance(pgid, int) or isinstance(pgid, bool) or pgid <= 1:
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+__all__ = ["capture_identity", "group_gone", "is_alive"]
