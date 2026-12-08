@@ -373,6 +373,37 @@ def _print_help() -> None:
     print("\n".join(lines))
 
 
+def _group_usage(group: str) -> str:
+    children = _GROUPED_VERBS[group]
+    lines = [
+        f"Usage: {_PROG} {group} <subverb> [args...]",
+        "",
+        "Subverbs:",
+    ]
+    for child, (summary, _fn) in sorted(children.items()):
+        lines.append(f"  {child:<16} {summary}")
+    lines.append("")
+    lines.append(f"Run `{_PROG} {group} <subverb> --help` for a subverb's own arguments.")
+    return "\n".join(lines)
+
+
+def _group_entry(group: str, rest: list[str]) -> int | None:
+    """Answer a grouped parent verb that names no subverb: help on stdout
+    (exit 0), or usage on stderr with EXIT_UMBRELLA_USAGE. None when *rest*
+    leads with a known subverb, so normal dispatch proceeds."""
+    if rest and rest[0] in _GROUPED_VERBS[group]:
+        return None
+    if rest and rest[0] in ("--help", "-h"):
+        print(_group_usage(group))
+        return 0
+    if rest:
+        print(f"{_PROG}: {group} {rest[0]} is not a {group} subverb.", file=sys.stderr)
+    else:
+        print(f"{_PROG}: {group} needs a subverb.", file=sys.stderr)
+    print(_group_usage(group), file=sys.stderr)
+    return EXIT_UMBRELLA_USAGE
+
+
 def _resolve_dispatch(argv: list[str]) -> tuple[Callable[[list[str]], int], list[str]] | None:
     """Resolve *argv* to (entry_point_callable, remaining_argv), or None if
     *argv* does not name a registered verb (including the empty-argv and
@@ -418,6 +449,11 @@ def main(argv: list[str] | None = None) -> int:
     if argv[0] == "--source-commit":
         print(get_source_commit().render())
         return 0
+
+    if argv[0] in _GROUPED_VERBS:
+        group_rc = _group_entry(argv[0], argv[1:])
+        if group_rc is not None:
+            return group_rc
 
     resolved = _resolve_dispatch(argv)
     if resolved is None:
