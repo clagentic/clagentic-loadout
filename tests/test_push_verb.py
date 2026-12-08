@@ -2658,6 +2658,44 @@ class TestRepoContextReachesProvider:
         assert provider.calls == [(verb.DEFAULT_ROLE, "some-owner/some-repo")]
 
 
+class TestIdentityDirReachesTokenCommand:
+    """--identity-dir folds into the environment the configured token command
+    runs with on the create path; without it the command inherits."""
+
+    @pytest.mark.parametrize("with_dir", [True, False], ids=["identity-dir", "inherits-ambient"])
+    def test_create_pr_token_command_environment(
+        self, repo_with_remote, monkeypatch, tmp_path, with_dir
+    ):
+        import shlex
+        import sys
+
+        repo, remote = repo_with_remote
+        _use_local_fetch_url(repo, remote)
+        seen = tmp_path / "seen"
+        script = tmp_path / "mint.py"
+        script.write_text(
+            "import os\n"
+            f"open({str(seen)!r}, 'w').write(os.environ.get('CLAGENTIC_IDENTITY_DIR', '<absent>'))\n"
+            "print('tok')\n"
+        )
+        monkeypatch.setenv(provider_config.TOKEN_PROVIDER_ENV_VAR_GITHUB, "command")
+        monkeypatch.setenv(
+            provider_config.TOKEN_COMMAND_ENV_VAR_GITHUB, shlex.join([sys.executable, str(script)])
+        )
+        monkeypatch.delenv("CLAGENTIC_IDENTITY_DIR", raising=False)
+        argv = [
+            "--repo-path", str(repo), "--platform", "github", "--repo", "some-owner/some-repo",
+            "--title", "feat: t", "--body-stdin",
+        ]
+        if with_dir:
+            argv += ["--identity-dir", str(tmp_path)]
+        _run_main(
+            argv, opener=_github_create_opener(),
+            stdin_text=json.dumps({"body": "some body"}), monkeypatch=monkeypatch,
+        )
+        assert seen.read_text() == (str(tmp_path) if with_dir else "<absent>")
+
+
 class TestHeadShaEnvelope:
     """lr-e36dec (superseded by lr-361de3's dual-SHA fix, see below): every
     success envelope carries a validated post-push SHA value -- the tool

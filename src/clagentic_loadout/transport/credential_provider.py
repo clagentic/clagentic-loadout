@@ -173,6 +173,7 @@ import inspect
 import json
 import re
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
@@ -479,8 +480,8 @@ class CommandTokenProvider:
         deployment configured (the configured command line + the resolved
         role/placeholder substitution), never in a log line this provider
         emits, and is never written to the child process's environment
-        beyond what it already inherits from this process (no env
-        manipulation here at all).
+        beyond what it already inherits from this process, or the explicit
+        ``child_env`` the caller supplied (default None: inherit).
 
     STRUCTURED OUTPUT, OPT-IN ONLY (lr-43c8d7): `emit_structured_output`
     defaults to `False` — stdout is read as a bare token string, byte-
@@ -522,7 +523,12 @@ class CommandTokenProvider:
         *,
         timeout: float = 15.0,
         emit_structured_output: bool = False,
+        child_env: Mapping[str, str] | None = None,
     ) -> None:
+        # child_env is the complete environment the command runs with; None
+        # keeps the inherit-the-process-environment behaviour. A caller that
+        # folded an identity directory passes it here so the mint child sees
+        # the attested identity rather than the ambient one.
         if not argv:
             raise CredentialProviderError(
                 "command token provider REFUSED — configured argv is empty. "
@@ -532,6 +538,7 @@ class CommandTokenProvider:
         self._argv = list(argv)
         self._timeout = timeout
         self._emit_structured_output = emit_structured_output
+        self._child_env = dict(child_env) if child_env is not None else None
 
     def _build_argv(self, role: str, *, repo: str | None) -> list[str]:
         # Validate BEFORE any substitution -- an unvalidated role or repo
@@ -615,6 +622,7 @@ class CommandTokenProvider:
                 shell=False,
                 capture_output=True,
                 timeout=self._timeout,
+                env=self._child_env,
             )
         except FileNotFoundError as exc:
             raise CredentialProviderError(

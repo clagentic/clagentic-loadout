@@ -2146,7 +2146,9 @@ appears in an argv, a log line, or a shell string.
 an alternative to the `CLAGENTIC_IDENTITY_DIR` environment variable (see
 [identity.md](identity.md)). It is folded in before any identity resolution or
 credential mint; a value that differs from a set variable refuses before any
-mint, and the directory is checked exactly as the variable's is.
+mint, and the directory is checked exactly as the variable's is. A configured
+token command runs with the folded value as `CLAGENTIC_IDENTITY_DIR`, so the
+token is minted for the attested caller.
 
 **Supplying the PR body:** two mutually-exclusive paths,
 exactly one required to create a PR:

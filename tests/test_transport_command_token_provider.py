@@ -77,6 +77,17 @@ class TestCommandTokenProviderHappyPath:
         provider = CommandTokenProvider(_echo_argv("tok-no-newline", trailing_newline=False))
         assert provider.resolve_token("any-role") == "tok-no-newline"
 
+    @pytest.mark.parametrize(
+        "child_env,expected",
+        [({"PATH": os.environ.get("PATH", ""), "CLAGENTIC_IDENTITY_DIR": "/given"}, "/given"), (None, "<inherited>")],
+        ids=["explicit-child-env", "default-inherits"],
+    )
+    def test_child_env_is_what_the_command_sees(self, monkeypatch, child_env, expected):
+        monkeypatch.setenv("CLAGENTIC_IDENTITY_DIR", "<inherited>")
+        code = "import os, sys; sys.stdout.write(os.environ.get('CLAGENTIC_IDENTITY_DIR', '<absent>'))"
+        provider = CommandTokenProvider([_PY, "-c", code], child_env=child_env)
+        assert provider.resolve_token("builder") == expected
+
     def test_implements_token_provider_protocol(self):
         from clagentic_loadout.transport.credential_provider import TokenProvider
 

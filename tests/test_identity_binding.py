@@ -969,6 +969,52 @@ def test_identity_dir_argument_conflicting_with_the_variable_refuses_naming_both
         assert fragment in err
 
 
+def _token_command_seen_dir(monkeypatch, tmp_path: Path) -> Path:
+    """Configure a command token provider that records the identity variable it sees."""
+    import shlex
+    import sys
+
+    seen = tmp_path / "seen"
+    script = tmp_path / "mint.py"
+    script.write_text(
+        "import os, sys\n"
+        f"open({str(seen)!r}, 'w').write(os.environ.get({DIR_VAR!r}, '<absent>'))\n"
+        "print('tok')\n"
+    )
+    monkeypatch.setenv(provider_config.TOKEN_PROVIDER_ENV_VAR_GITHUB, "command")
+    monkeypatch.setenv(
+        provider_config.TOKEN_COMMAND_ENV_VAR_GITHUB, shlex.join([sys.executable, str(script)])
+    )
+    return seen
+
+
+def test_identity_dir_reaches_the_token_command_on_the_pr_update_path(
+    monkeypatch, tmp_path, git_tree, capsys, gatekeeper_dirs
+) -> None:
+    from clagentic_loadout.push import verb
+
+    seen = _token_command_seen_dir(monkeypatch, tmp_path)
+    monkeypatch.delenv(DIR_VAR, raising=False)
+    argv = [
+        "--caller", "builder", "--repo-path", str(git_tree), "--platform", "github", "--repo", "o/r",
+        "--update-pr", "--pr", "1", "--title", "feat: x", "--identity-dir", gatekeeper_dirs["good"],
+    ]
+    capsys.readouterr()
+    verb.main(argv, opener=_benign_success_opener)
+    assert seen.read_text() == gatekeeper_dirs["good"], capsys.readouterr().err
+
+
+def test_identity_dir_conflict_runs_no_token_command(
+    monkeypatch, tmp_path, git_tree, capsys, gatekeeper_dirs
+) -> None:
+    seen = _token_command_seen_dir(monkeypatch, tmp_path)
+    rc, _err = _push_with_dir(
+        monkeypatch, tmp_path, git_tree, capsys,
+        env_dir=gatekeeper_dirs["good"], arg_dir=gatekeeper_dirs["other"],
+    )
+    assert rc != 0 and not seen.exists()
+
+
 def test_identity_dir_is_listed_by_both_push_entry_points(capsys) -> None:
     from clagentic_loadout import cli
     from clagentic_loadout.push import verb
