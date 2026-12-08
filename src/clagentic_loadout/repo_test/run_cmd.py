@@ -405,6 +405,9 @@ def finish_run(
         raise _unrunnable(prepared, started, str(exc)) from exc
     # The writable directory is bound at its own host path, so the report path
     # handed to the command is the same inside and outside the sandbox.
+    # Best effort: without this record an interrupted read leaves the directory alone.
+    with contextlib.suppress(OSError):
+        write_json_atomic(run_dir / store.SCRATCH_FILE, {"path": str(out.work)})
     scratch = scratch_in(out.work)
     argv = [
         part.replace(JUNIT_PLACEHOLDER, str(scratch.junit_path)).replace(BASE_PLACEHOLDER, prepared.base_sha or "")

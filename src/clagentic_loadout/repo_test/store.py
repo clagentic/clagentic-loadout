@@ -14,7 +14,9 @@ finished and is invisible to ``latest`` and ``--sha``. A detached run also recor
 ``process`` object in ``provenance.json`` (see ``repo_test.detach``); an explicit
 run id then opens it as ``running`` while that process is alive, or as ``interrupted``
 when it is gone and left no result. The interrupted read is persisted once, as a
-``result.json`` written atomically, so every later read agrees. A run id is ``YYYYMMDDTHHMMSSZ-<pid>``;
+``result.json`` written atomically, so every later read agrees; that one write also
+removes the scratch directory the run recorded in ``scratch.json`` once its processes
+are gone, and records ``scratch``. A run id is ``YYYYMMDDTHHMMSSZ-<pid>``;
 a reader never joins an id it was given onto a path before the id has matched that
 grammar, and it refuses a run directory that is a symlink or does not resolve
 directly under the reports root. Apart from that one interrupted record, the read
@@ -35,6 +37,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -79,9 +83,21 @@ PROCESS_KEY = "process"
 # The identity of the test command a detached run started, written by its supervisor
 # so `test stop` can reach the command's own session.
 COMMAND_FILE = "command-process.json"
+# The run's own writable scratch directory, recorded when the run starts so an
+# interrupted read can remove it.
+SCRATCH_FILE = "scratch.json"
 _RESULT_SCHEMA = 1
 
 _MAX_RECORD_BYTES = 8 * 1024 * 1024
+
+# The reason recorded when a scratch directory was kept because the test command was
+# still alive; a later read matches it to know the reap is worth retrying.
+_COMMAND_ALIVE_PROBLEM = "the run's test command is still running, so its scratch was left in place"
+# The reason recorded when no command process was recorded: it may have spawned, so
+# the scratch stays. Not retried, since there is no recorded process to confirm gone.
+_COMMAND_UNRECORDED_PROBLEM = (
+    "the run's test command process was not recorded, so its scratch was left in place"
+)
 
 # How far ahead of the reader's clock a run may be dated before it counts as
 # future-dated: enough for clock drift between the hosts sharing a reports root.
@@ -248,6 +264,110 @@ def record_end(
     return RunRecord(run_id, _read_json_object(result_path, run_id), provenance)
 
 
+def _activity(run_dir: Path) -> dict[str, Any] | None:
+    """The progress of a running run, read from the size and modification time of its
+    own ``output.log`` and never from its content. None when the log is absent or is
+    not a regular file (a link is not followed)."""
+    try:
+        info = os.lstat(run_dir / LOG_FILE)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    written = datetime.fromtimestamp(info.st_mtime, timezone.utc)
+    return {
+        "output_bytes": info.st_size,
+        "output_last_written_at": written.isoformat(),
+        "seconds_since_output": max(0.0, round((datetime.now(timezone.utc) - written).total_seconds(), 1)),
+    }
+
+
+def _scratch_problem(path: Path) -> str | None:
+    """Why *path* is not a scratch directory this reader may remove, or None."""
+    # Imported here: child_sandbox reaches state_roots, which imports this module.
+    from clagentic_loadout.child_sandbox import WORK_DIR_PREFIX
+
+    if not path.is_absolute() or not path.name.startswith(WORK_DIR_PREFIX):
+        return "the recorded path is not a run scratch directory path"
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"cannot inspect the scratch directory: {exc}"
+    if not stat.S_ISDIR(info.st_mode):
+        return "the recorded scratch path is not a directory, or is a link"
+    if info.st_uid != os.getuid():
+        return "the scratch directory is owned by another user"
+    return None
+
+
+def _command_problem(run_dir: Path) -> str | None:
+    """Why the scratch must stay because the test command is not confirmed gone, or
+    None once it is: the recorded leader process is not alive and no process remains
+    in the process group it led (the command runs in its own session, so what it
+    started can outlive it). A command outlives a killed supervisor, and the scratch
+    is recorded before the command spawns, so a missing or unreadable command record
+    means its state is unknown, never gone; so does any probe error other than the
+    group not existing."""
+    record = run_dir / COMMAND_FILE
+    if not record.is_file():
+        return _COMMAND_UNRECORDED_PROBLEM
+    try:
+        identity = _read_json_object(record, run_dir.name)
+    except StoreError:
+        return _COMMAND_UNRECORDED_PROBLEM
+    if liveness.is_alive(identity) or not liveness.group_gone(identity.get("pid")):
+        return _COMMAND_ALIVE_PROBLEM
+    return None
+
+
+def _reap_scratch(run_dir: Path) -> dict[str, Any] | None:
+    """Remove the scratch directory a run recorded at start, once its processes are
+    confirmed gone, and describe what happened: ``{path, removed, problem}``. None when
+    the run recorded no scratch. A directory already gone counts as removed."""
+    try:
+        recorded = _read_json_object(run_dir / SCRATCH_FILE, run_dir.name).get("path")
+    except StoreError:
+        return None
+    if not isinstance(recorded, str) or not recorded:
+        return None
+    path = Path(recorded)
+    problem = _scratch_problem(path)
+    if problem is None:
+        problem = _command_problem(run_dir)
+    if problem is None:
+        try:
+            shutil.rmtree(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            problem = f"cannot remove the scratch directory: {exc}"
+    return {"path": recorded, "removed": problem is None, "problem": problem}
+
+
+def _retry_scratch_reap(run_dir: Path, result: dict[str, Any]) -> dict[str, Any]:
+    """A persisted result that kept the scratch because the command was alive: once the
+    command is gone, reap it with the same guards and record the outcome. Any other
+    result is returned unchanged, as is one whose directory another user owns."""
+    scratch = result.get("scratch")
+    if not isinstance(scratch, dict) or scratch.get("removed") is not False:
+        return result
+    if scratch.get("problem") != _COMMAND_ALIVE_PROBLEM:
+        return result
+    try:
+        if run_dir.stat().st_uid != os.getuid():
+            return result
+        outcome = _reap_scratch(run_dir)
+        if outcome is None or outcome == scratch:
+            return result
+        updated = {**result, "scratch": outcome}
+        write_json_atomic(run_dir / RESULT_FILE, updated)
+    except OSError:
+        return result
+    return updated
+
+
 def _open_unfinished(
     candidate: Path,
     run_id: str,
@@ -259,13 +379,18 @@ def _open_unfinished(
     alive, otherwise interrupted, and that is persisted unless *persist* is false
     (a listing reads the same state without writing)."""
     if liveness.is_alive(process):
-        return RunRecord(run_id, _unfinished_result(run_id, process, STATE_RUNNING, None), provenance)
+        running = _unfinished_result(run_id, process, STATE_RUNNING, None)
+        running["activity"] = _activity(candidate)
+        return RunRecord(run_id, running, provenance)
     problem = f"the run process (pid {process.get('pid')}) is gone and left no result"
     result = _unfinished_result(run_id, process, STATE_INTERRUPTED, problem)
     result_path = candidate / RESULT_FILE
     try:
         # A record only the owner may add to; another user's directory is read, not written.
         if persist and candidate.stat().st_uid == os.getuid() and not result_path.exists():
+            scratch = _reap_scratch(candidate)
+            if scratch is not None:
+                result["scratch"] = scratch
             write_json_atomic(result_path, result)
     except OSError:
         pass
@@ -309,6 +434,8 @@ def load_run(
     except OSError as exc:
         raise StoreError(f"run {run_id}: cannot inspect {str(candidate)!r}: {exc}") from exc
     result = _read_json_object(result_path, run_id)
+    if persist_interrupted:
+        result = _retry_scratch_reap(candidate, result)
     provenance = _read_json_object(provenance_path, run_id) if provenance_path.is_file() else {}
     return RunRecord(run_id=run_id, result=result, provenance=provenance)
 
@@ -352,6 +479,7 @@ __all__ = [
     "RUN_ID_RE",
     "PROCESS_KEY",
     "COMMAND_FILE",
+    "SCRATCH_FILE",
     "NO_RESULT_STATES",
     "STATE_COMPLETE",
     "STATE_INTERRUPTED",
