@@ -182,6 +182,32 @@ def test_latest_inside_a_git_work_tree_is_scoped_to_that_repository(
     assert json.loads(_main(capsys, "report", "--sha", sha[:12])[1])["repo"]["name"] == "alpha"
 
 
+def test_two_clones_of_a_nested_path_remote_diff_as_one_repository_and_ports_differ(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    origin = "https://user:secret-value@gitlab.example.test/group/sub/repo.git"
+    other_port = origin.replace(".test/", ".test:8443/")
+    run_ids = []
+    for clone, url in [("one", origin), ("two", origin), ("three", other_port)]:
+        repo = make_repo(tmp_path / clone)
+        git(repo, "remote", "add", "origin", url)
+        code, out, err = _main(capsys, "run", "full", "--repo-root", str(repo))
+        assert code == exits.EXIT_OK, err
+        run_ids.append(json.loads(out)["run_id"])
+
+    code, out, _ = _main(capsys, "report", run_ids[1], "--diff", run_ids[0])
+    assert code == exits.EXIT_OK and json.loads(out)["repo_check"] == "same"
+
+    code, _, err = _main(capsys, "report", run_ids[2], "--diff", run_ids[0])
+    assert code == exits.EXIT_DIFF_REFUSED and "different repositories" in err
+    assert "secret-value" not in err
+
+    wanted = "https://gitlab.example.test/group/sub/repo.git"
+    assert _main(capsys, "report", run_ids[0], "--repo", wanted)[0] == exits.EXIT_OK
+    assert _main(capsys, "report", run_ids[0], "--repo", "gitlab.example.test/group/sub/repo")[0] == exits.EXIT_OK
+    assert _main(capsys, "report", run_ids[0], "--repo", wanted.replace("sub", "other"))[0] != exits.EXIT_OK
+
+
 def test_latest_in_a_git_work_tree_with_no_run_for_it_does_not_return_another_repository(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
