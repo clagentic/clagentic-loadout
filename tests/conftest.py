@@ -140,7 +140,13 @@ from clagentic_loadout.merge import post_merge_verb as merge_post_merge_verb
 from clagentic_loadout.merge import verb as merge_verb
 from clagentic_loadout.push import verb as push_verb
 from clagentic_loadout.review import verb as review_verb
-from clagentic_loadout.transport import attestation, git_host_api, github_app_config, provider_config
+from clagentic_loadout.transport import (
+    attestation,
+    git_host_api,
+    github_app_config,
+    provider_config,
+    read_retry,
+)
 
 #: Env vars a live crew/harness spawn environment may set that could steer
 #: the REAL `attestation.resolve_identity()` chain toward a session-specific
@@ -316,6 +322,20 @@ def _isolate_user_config_root(monkeypatch, tmp_path):
     monkeypatch.setattr(
         provider_config, "DEFAULT_USER_CONFIG_ROOT", tmp_path / "no-user-level-config"
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_read_retry_sleep(monkeypatch):
+    """Autouse repo-wide: the read retry's default backoff wait is a no-op, so
+    a test whose fake opener fails a GET never waits for real. A test of the
+    retry itself injects its own `sleep` and records the waits.
+
+    The suite default is no retry: many tests script exactly one 5xx GET
+    response through a fake opener and assert one-shot behaviour. The product
+    default for a real caller stays `read_retry.DEFAULT_RETRIES`. A test of the
+    retry sets or deletes the variable itself, which wins."""
+    monkeypatch.setattr(read_retry, "_sleep", lambda seconds: None)
+    monkeypatch.setenv(read_retry.RETRIES_ENV_VAR, "0")
 
 
 @pytest.fixture(autouse=True)
