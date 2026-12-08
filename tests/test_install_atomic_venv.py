@@ -214,8 +214,9 @@ def test_default_caller_shape_home_set_no_flags(tmp_path: Path) -> None:
     for var in ("CLAGENTIC_LOADOUT_HOME", "CLAGENTIC_LOADOUT_BIN_DIR", "PIP_CACHE_DIR"):
         env.pop(var, None)
 
-    # The installer's default source is the checkout it lives in; run the copy so the
-    # in-place pip build has a writable tree (see installable_source).
+    # The installer's default source is the checkout it lives in; run the tracked-files
+    # copy's own install.sh so the default source is the copy, never the live checkout
+    # (see installable_source).
     result = subprocess.run(
         ["/bin/sh", str(installable_source() / "scripts" / "install.sh")],
         capture_output=True,

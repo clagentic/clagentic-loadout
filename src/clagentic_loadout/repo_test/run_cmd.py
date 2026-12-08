@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -25,7 +26,7 @@ from clagentic_loadout.child_sandbox import (
     require_available,
     sandboxed_argv,
 )
-from clagentic_loadout.repo_test import exits, liveness, provenance, store
+from clagentic_loadout.repo_test import exits, liveness, locks, provenance, store
 from clagentic_loadout.repo_test.go_test_json import GoStreamError, parse_go_stream
 from clagentic_loadout.repo_test.junit import ID_SCHEME, JunitError, JunitSummary, parse_junit
 from clagentic_loadout.repo_test.repo_match import SHA_ARG_RE, repo_label, repo_matches
@@ -40,6 +41,7 @@ from clagentic_loadout.repo_test.spec import (
     BASE_PLACEHOLDER,
     JUNIT_PLACEHOLDER,
     MODE_FILES,
+    MODE_FULL,
     MODE_IMPACTED,
     MODE_TIER,
     REPORT_GO_TEST_JSON,
@@ -187,6 +189,10 @@ class PreparedRun:
     cache_env: tuple[str, ...] = ()
     # Caller variables kept under the allow list when network is declared (test.env_passthrough).
     env_passthrough: tuple[str, ...] = ()
+    # Repo-relative inputs whose digest lets a repeat prepare be skipped (test.prepare_when).
+    prepare_when: tuple[str, ...] = ()
+    # Host slots a full run waits for; 0 when the run takes none (not a full run, or unbounded).
+    host_slots: int = 0
 
 
 def prepare_run(
@@ -250,6 +256,12 @@ def prepare_run(
                 f"base revision {base_ref!r} does not name a commit in {str(root)!r}", exits.EXIT_USAGE
             )
     files = _resolve_files(root, paths) if mode == MODE_FILES else []
+    host_slots = 0
+    if mode == MODE_FULL:
+        try:
+            host_slots, _ = locks.host_limit(env, config_root=config_root)
+        except locks.SlotLimitError as exc:
+            raise RunRefused(str(exc), exits.EXIT_USAGE) from exc
 
     timeout = resolve_timeout(timeout_seconds, declared.timeout_seconds)
     recorded = {**provenance.collect(root, base_sha), "timeout": timeout.as_record()}
@@ -286,6 +298,8 @@ def prepare_run(
         network=bool(declared.network),
         cache_env=declared.cache_env,
         env_passthrough=declared.env_passthrough,
+        prepare_when=declared.prepare_when,
+        host_slots=host_slots,
     )
 
 
@@ -419,37 +433,78 @@ def finish_run(
     report_verification: dict[str, Any] | None = None
     cleanup_problem: str | None = None
     prepare_record: dict[str, Any] | None = None
+    # True when the tests never ran: the prepare step failed or a lock was not obtained.
     prepare_failed = False
     timed_out = False
+    waited_seconds = 0.0
+    host_waited_seconds = 0.0
+    held = locks.Held()
+    reports = run_dir.parent
     outcome = CommandOutcome(None, None)
     try:
         problem = None
-        if prepared.prepare:
-            # Outside the sandbox on purpose: a prepare step installs into the checkout
-            # and the caller's home and may need the network, which the sandbox removes.
-            prepare_outcome = run_command(
-                list(prepared.prepare),
-                root,
-                run_dir / store.PREPARE_LOG_FILE,
-                timeout_seconds,
-                on_spawn=on_command,
+        # The wait is bounded by the run's own timeout, shared by the host slot and
+        # the checkout lock.
+        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+        try:
+            if prepared.host_slots:
+                host_waited_seconds = locks.acquire_host_slot(held, reports, prepared.host_slots, deadline)
+            waited_seconds = locks.acquire_checkout(held, reports, root, deadline)
+        except locks.LockWaitTimeout as exc:
+            prepare_failed, timed_out = True, True
+            if exc.scope == "host":
+                host_waited_seconds = exc.waited
+            else:
+                waited_seconds = exc.waited
+            problem = (
+                f"{_timed_out_problem(f'the wait for the {exc.scope} lock', prepared)}; the tests were not run"
             )
-            prepare_record = {"command": list(prepared.prepare), "exit_code": prepare_outcome.exit_code}
-            problem = _prepare_problem(prepared.prepare, prepare_outcome)
-            prepare_failed = problem is not None
-            if prepare_outcome.timed_out:
-                timed_out = True
-                problem = f"{_timed_out_problem('the prepare step', prepared)}; the tests were not run"
+        except locks.LockError as exc:
+            prepare_failed = True
+            problem = f"{exc}; the tests were not run"
+        if not prepare_failed and prepared.prepare:
+            current = (
+                locks.inputs_digest(root, prepared.prepare_when, prepared.prepare)
+                if prepared.prepare_when
+                else None
+            )
+            skip = locks.skip_reason(reports, root, current) if prepared.prepare_when else None
+            if skip is not None:
+                prepare_record = {"command": list(prepared.prepare), "skipped": True, "reason": skip}
+            else:
+                if prepared.prepare_when:
+                    # Forgotten until this prepare succeeds, so an interrupted one is never trusted.
+                    locks.record_prepared(reports, root, None)
+                # Outside the sandbox on purpose: a prepare step installs into the checkout
+                # and the caller's home and may need the network, which the sandbox removes.
+                prepare_outcome = run_command(
+                    list(prepared.prepare),
+                    root,
+                    run_dir / store.PREPARE_LOG_FILE,
+                    timeout_seconds,
+                    on_spawn=on_command,
+                )
+                prepare_record = {"command": list(prepared.prepare), "exit_code": prepare_outcome.exit_code}
+                problem = _prepare_problem(prepared.prepare, prepare_outcome)
+                prepare_failed = problem is not None
+                if prepare_outcome.timed_out:
+                    timed_out = True
+                    problem = f"{_timed_out_problem('the prepare step', prepared)}; the tests were not run"
+                if prepared.prepare_when and not prepare_failed:
+                    locks.record_prepared(reports, root, current)
         if not prepare_failed:
-            outcome = run_command(
-                bounded_argv,
-                root,
-                log_path,
-                timeout_seconds,
-                stdout_path=stream_path if go_stream else None,
-                on_spawn=on_command,
-                env=launcher_env(bounded_argv),
-            )
+            try:
+                outcome = run_command(
+                    bounded_argv,
+                    root,
+                    log_path,
+                    timeout_seconds,
+                    stdout_path=stream_path if go_stream else None,
+                    on_spawn=on_command,
+                    env=launcher_env(bounded_argv),
+                )
+            finally:
+                held.release()
             problem = outcome.problem
             if outcome.timed_out:
                 timed_out = True
@@ -491,6 +546,7 @@ def finish_run(
             )
         raise
     finally:
+        held.release()
         cleanup_problem = out.remove()
     if cleanup_problem is not None:
         problem = f"{problem}; {cleanup_problem}" if problem else cleanup_problem
@@ -532,6 +588,8 @@ def finish_run(
         "command": [*template, *files],
         "command_exit_code": outcome.exit_code,
         "report_verification": report_verification,
+        # Seconds this run waited for the checkout lock behind another run in it.
+        "waited_seconds": round(waited_seconds, 3),
         # What the sandbox allowed the command; a widening is named, never silent.
         "sandbox": sandbox_record,
         "counts": _result_counts(junit),
@@ -540,6 +598,9 @@ def finish_run(
         "started_at": started.isoformat(),
         "finished_at": datetime.now(timezone.utc).isoformat(),
     }
+    if prepared.host_slots:
+        # Only a full run under a host bound waited for a slot.
+        record["host_waited_seconds"] = round(host_waited_seconds, 3)
     if go_stream:
         # Optional: absent means junit, so a junit record reads exactly as before.
         record["report_format"] = prepared.report_format

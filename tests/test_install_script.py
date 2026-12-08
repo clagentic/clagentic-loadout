@@ -48,13 +48,19 @@ def _env_with_scratch_home(tmp_path: Path) -> dict[str, str]:
 
 
 def _run(
-    *args: str, env: dict[str, str] | None = None, tmp_path: Path | None = None
+    *args: str,
+    env: dict[str, str] | None = None,
+    tmp_path: Path | None = None,
+    script: Path = INSTALL_SH,
 ) -> subprocess.CompletedProcess[str]:
+    """Run an install.sh. *script* defaults to the checkout's own; a run that gives
+    no --source takes the directory of its script as the source, so such a run
+    passes the script of a tracked-files copy and never builds from the live checkout."""
     if env is None:
         assert tmp_path is not None, "_run needs either an explicit env or tmp_path for a scratch HOME"
         env = _env_with_scratch_home(tmp_path)
     return subprocess.run(
-        ["/bin/sh", str(INSTALL_SH), *args],
+        ["/bin/sh", str(script), *args],
         capture_output=True,
         text=True,
         env=env,
@@ -196,7 +202,7 @@ def test_install_sh_dry_run_resolves_a_plan_without_installing(tmp_path: Path, s
     # shared one to avoid a fresh build when auto-detect lands on that tier.
     env = _env_with_scratch_home(tmp_path)
     env["CLAGENTIC_LOADOUT_HOME"] = str(shared_venv_data_dir)
-    result = _run("--dry-run", env=env)
+    result = _run("--dry-run", env=env, script=installable_source() / "scripts" / "install.sh")
     assert result.returncode == 0, result.stderr
     assert "installer=" in result.stderr
     assert "--dry-run -- not executing." in result.stderr
@@ -1375,7 +1381,7 @@ def test_install_sh_dry_run_reports_groups_file_without_writing(tmp_path: Path) 
     env = {**os.environ, "HOME": str(fake_home)}
 
     result = _run(
-        "--dry-run", "--installer", "pip", "--source", str(CHECKOUT),
+        "--dry-run", "--installer", "pip", "--source", str(installable_source()),
         "--groups-file", "/tmp/x/groups.yaml", env=env,
     )
     assert result.returncode == 0, result.stderr
@@ -1501,7 +1507,7 @@ def test_install_sh_dry_run_reports_consumers_file_without_writing(tmp_path: Pat
     env = {**os.environ, "HOME": str(fake_home)}
 
     result = _run(
-        "--dry-run", "--installer", "pip", "--source", str(CHECKOUT),
+        "--dry-run", "--installer", "pip", "--source", str(installable_source()),
         "--consumers-file", "/tmp/x/consumers.yaml", env=env,
     )
     assert result.returncode == 0, result.stderr

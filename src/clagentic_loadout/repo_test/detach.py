@@ -53,6 +53,8 @@ def _job_of(prepared: PreparedRun) -> str:
             "network": prepared.network,
             "cache_env": list(prepared.cache_env),
             "env_passthrough": list(prepared.env_passthrough),
+            "prepare_when": list(prepared.prepare_when),
+            "host_slots": prepared.host_slots,
         }
     )
 
@@ -75,6 +77,8 @@ def _prepared_of(job: str) -> PreparedRun:
         network=bool(data.get("network")),
         cache_env=tuple(data.get("cache_env") or ()),
         env_passthrough=tuple(data.get("env_passthrough") or ()),
+        prepare_when=tuple(data.get("prepare_when") or ()),
+        host_slots=int(data.get("host_slots") or 0),
         # The supervisor prints no summary, so it has no use for the provenance.
         recorded={},
     )

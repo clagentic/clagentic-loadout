@@ -80,8 +80,18 @@ test:
   default prepare command. The prepare step is not sandboxed: it runs as the caller, with the
   caller's environment, network and write access (see
   [The command runs in a sandbox](#the-command-runs-in-a-sandbox)). What it writes persists in the
-  checkout, and a later run in the same checkout reads it. Loadout makes no cross-run guarantee for
+  checkout, and a later run in the same checkout reads it. Runs in one checkout never overlap (see
+  [Concurrent runs](#concurrent-runs)), but loadout makes no other cross-run guarantee for
   prepare: a prepare that does not rebuild its output from scratch shares state across runs.
+- `prepare_when` is optional (a non-empty list of repo-relative file paths, needs `prepare`). After
+  a successful prepare the run records, per checkout, a digest of those files' content and of the
+  prepare argv. A later run whose digest matches skips the prepare step and records
+  `prepare: {command, skipped: true, reason}` in its result instead of `exit_code`. A changed,
+  missing or unreadable input, or no recorded digest, runs prepare; a prepare that fails or is
+  interrupted forgets the digest. Without the key prepare runs every time. A path may not be
+  absolute or contain `..`; a bad value makes the profile invalid, naming `test.prepare_when`.
+  Loadout reads the files as bytes and knows no tool or file type: the repository lists the files
+  its own prepare depends on.
 - `network` is optional (`true` or `false`, default `false`) and declares that the commands need
   the network. They run in a sandbox with the filesystem read-only and no network (see
   [`test run`](#test-run)); `true` turns the network on for the block, and the run record's
@@ -160,6 +170,28 @@ parts `remote: {host, owner, name}`, or null when the remote is not a plain
 `host/owner/name` URL; URL text is never recorded, so no credential in it can be), the HEAD commit, whether the tree had uncommitted
 changes, the base commit when one was used, the declared command, the command's exit code,
 and the counts.
+
+## Concurrent runs
+
+Two advisory `flock` locks, kept under `<reports root>/.locks`, keep concurrent `test run`
+invocations from breaking each other. A wait never refuses a run: it lasts at most the run's own
+`--timeout` (shared by both locks), and a run still waiting then ends `timed_out` (exit `73`)
+with the wait named in `problem`, as any run that passes its limit does. A lock belongs to the
+open file, so it is released on every exit, a kill included.
+
+- **Per checkout.** The lock is keyed by the resolved repository root and held from the start
+  of the prepare step until the test command ends (the test command alone when no prepare is
+  declared). A second run in the same checkout waits, and records `waited_seconds` (always
+  present; `0` when it did not wait). Runs in different checkouts never wait on each other.
+- **Per host, full runs only.** `run full` first takes one of `N` host slots, so overlapping
+  full suites in different checkouts are bounded; `files`, `impacted` and `tier` runs take none.
+  The run records `host_waited_seconds` when a bound applied. `N` is, in order, the
+  `CLAGENTIC_LOADOUT_TEST_MAX_CONCURRENT_FULL` environment variable, the user-level config key
+  `test.max_concurrent_full` (`~/.config/clagentic/loadout/config.yaml`), then the default `2`:
+  full suites are the heavy runs and the overlap that broke timing-sensitive tests was three or
+  more at once, so two lets one suite run while the next starts. `0` means no bound. A value
+  that is not a whole number from 0 to 1024 is refused (exit `1`) with the value and its source
+  named; nothing is run or recorded.
 
 A test id is `<classname>::<name>` from the JUnit `testcase` (just `<name>` when there is no
 class name). A case with a `failure` or `error` child is failing; one with `skipped` is

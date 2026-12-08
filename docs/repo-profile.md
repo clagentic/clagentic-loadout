@@ -93,7 +93,10 @@ least one `internal` path. Both are valid in a profile whose classes are mixed.
   directory; the cache is cold every run (see [repo-test.md](repo-test.md)). `test.env_passthrough`
   (a list of upper-case variable names, default none) names the caller variables the test commands
   keep when `test.network` is `true`; they then run under an allow list instead of the whole
-  environment (see [repo-test.md](repo-test.md)).
+  environment (see [repo-test.md](repo-test.md)). `test.prepare_when` (a non-empty list of
+  repo-relative file paths, optional, needs `test.prepare`) lets a run skip the prepare step
+  when those files are unchanged since the last successful prepare in the checkout; absent
+  means prepare always runs (see [repo-test.md](repo-test.md#concurrent-runs)).
 
 - **`lint`** and **`build`** each declare an ordered mapping of a check name to a command, in the
   entry shape of `push.verify`: `argv` (a list of strings, run with no shell), `timeout_seconds`
