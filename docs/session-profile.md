@@ -39,12 +39,15 @@ session_profile:
     - /etc/example/tool-only.env
   mcp_servers:                          # server names, shared by every role
     - notes
+  socket_commands:                      # argv prefixes of commands that need a local unix socket
+    - sock-tool ipc
   roles:                                # per-role additions; the keys are opaque
     role-a:
       hosts: [git.example.test:443]
       credential_paths: [/etc/example/role-a.env]
       tool_only_paths: [/etc/example/role-a-tool-only.env]
       mcp_servers: [tickets]
+      socket_commands: [other-tool]
       review_profiles: [reviewer]       # per role only; see "Review engines in a role layer"
 ```
 
@@ -179,6 +182,33 @@ Residuals, measured on a real role-layer session (`claude -p --settings <layer>`
 
 The network is off unless the repository declares `network: true` (the `test` block, or a
 `lint`, `build` or `push.verify` entry); the run record then names the widening.
+
+### Commands that need a local socket
+
+On runtimes whose sandbox refuses AF_UNIX socket creation (`socket()` fails with
+`EPERM` whatever the path), a verb that talks to a local unix socket cannot run inside
+the shell sandbox. `socket_commands` (shared and per role, optional) lists the argv
+prefixes of such verbs. For each prefix the layer adds `<prefix> *` to
+`sandbox.excludedCommands` and `Bash(<prefix> *)` to `permissions.allow`, after the
+gate-store verbs, de-duplicated. With the key absent the layer is the one built without it.
+
+```yaml
+session_profile:
+  socket_commands: [sock-tool ipc]      # becomes "sock-tool ipc *" and "Bash(sock-tool ipc *)"
+  roles:
+    role-a:
+      socket_commands: [other-tool]
+```
+
+Each entry is a bare command name (never a path) optionally followed by plain words,
+separated by single spaces. A wildcard, a shell metacharacter, a path as the first word,
+an empty entry or a non-string is a configuration error (exit 114); the layer appends
+the ` *` itself.
+
+Cost, stated plainly: a listed verb runs outside the shell sandbox entirely. Its
+filesystem and network bounds do not apply, and the `Bash` allow rule lets it run with
+no prompt. List the narrowest prefix that reaches the socket, and only verbs whose own
+behaviour you trust. Unlike the gate-store verbs, loadout wraps nothing around them.
 
 ### Tool-only paths
 

@@ -127,6 +127,29 @@ def test_every_layer_excludes_and_allows_exactly_the_gate_store_verbs(tmp_path, 
     assert [r for r in layer["permissions"]["allow"] if r.startswith("Bash")] == GATE_ALLOW
 
 
+@pytest.mark.parametrize(
+    "shared,role_list,role,prefixes",
+    [
+        (["tool-a ipc"], ["tool-b"], "role-a", ["tool-a ipc", "tool-b"]),
+        (["tool-a ipc"], ["tool-b"], "role-z", ["tool-a ipc"]),
+        (None, None, "role-a", []),
+        (["tool-a ipc", "tool-a ipc"], ["tool-a ipc", "loadout-push"], "role-a", ["tool-a ipc"]),
+    ],
+    ids=["shared-and-role", "other-role-shared-only", "absent-key", "duplicates"],
+)
+def test_socket_commands_join_the_gate_verbs_in_both_lists(
+    tmp_path, capsys, shared, role_list, role, prefixes
+):
+    section = copy.deepcopy(BASE)
+    if shared is not None:
+        section["socket_commands"] = shared
+        section["roles"]["role-a"]["socket_commands"] = role_list
+    layer, _ = built(tmp_path, capsys, section, role=role)
+    assert layer["sandbox"]["excludedCommands"] == GATE_EXCLUDED + [f"{p} *" for p in prefixes]
+    bash = [r for r in layer["permissions"]["allow"] if r.startswith("Bash")]
+    assert bash == GATE_ALLOW + [f"Bash({p} *)" for p in prefixes]
+
+
 @pytest.mark.parametrize("role", ["builder", "project-orchestrator"])
 def test_no_layer_grants_the_gate_stores_or_the_sandbox_output_root(tmp_path, capsys, role):
     layer, _ = built(tmp_path, capsys, role=role)
@@ -387,6 +410,20 @@ def test_missing_config_file_names_the_path_it_read(tmp_path, capsys):
             {"roles": {"role-a": {"credential_paths": ["/etc/a/../x"]}}},
             "roles.role-a.credential_paths entries must be canonical absolute paths",
         ),
+        ({"socket_commands": [""]}, "session_profile.socket_commands entries must be a bare command name"),
+        ({"socket_commands": ["/usr/bin/tool-a ipc"]}, "got '/usr/bin/tool-a ipc'"),
+        ({"socket_commands": ["./tool-a"]}, "got './tool-a'"),
+        ({"socket_commands": ["tool-a *"]}, "got 'tool-a *'"),
+        ({"socket_commands": ["tool-a; id"]}, "got 'tool-a; id'"),
+        ({"socket_commands": ["tool-a $(id)"]}, "got 'tool-a $(id)'"),
+        ({"socket_commands": ["tool-a  ipc"]}, "got 'tool-a  ipc'"),
+        ({"socket_commands": [" tool-a"]}, "got ' tool-a'"),
+        ({"socket_commands": [7]}, "got 7"),
+        ({"socket_commands": "tool-a"}, "socket_commands must be a list"),
+        (
+            {"roles": {"role-a": {"socket_commands": ["tool-b|tee"]}}},
+            "roles.role-a.socket_commands entries must be a bare command name",
+        ),
         ({"credential_paths": ["//etc/x"]}, "got '//etc/x'"),
         ({"tool_only_paths": ["//etc/x"]}, "got '//etc/x'"),
         ({"credential_paths": ["/"]}, "got '/'"),
@@ -413,6 +450,17 @@ def test_missing_config_file_names_the_path_it_read(tmp_path, capsys):
         "double-slash-tool-only",
         "double-trailing-slash",
         "dotdot-role-credential",
+        "socket-empty",
+        "socket-absolute-path",
+        "socket-relative-path",
+        "socket-wildcard",
+        "socket-semicolon",
+        "socket-substitution",
+        "socket-double-space",
+        "socket-leading-space",
+        "socket-non-string",
+        "socket-non-list",
+        "socket-role-pipe",
         "leading-double-slash-credential",
         "leading-double-slash-tool-only",
         "root-credential",
