@@ -6,10 +6,13 @@ repositories whose prepare step rebuilds a directory the test command reads."""
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -25,6 +28,8 @@ _SRC = str(Path(__file__).resolve().parents[1] / "src")
 _PREPARE = (
     "import os, shutil, time\n"
     "open('prepare-started.txt', 'w').write('1')\n"
+    "if os.path.exists('prepare-fails.txt'):\n"
+    "    raise SystemExit(1)\n"
     "shutil.rmtree('built', ignore_errors=True)\n"
     "time.sleep(float(open('prepare-pause.txt').read()))\n"
     "os.makedirs('built')\n"
@@ -272,6 +277,107 @@ def test_prepare_is_skipped_only_when_its_declared_inputs_are_unchanged(
         assert "exit_code" not in second["prepare"]
     else:
         assert second["prepare"]["exit_code"] == 0 and "skipped" not in second["prepare"]
+
+
+# errno the flock reports, and what the acquire does about it (a deadline already past,
+# so a contended lock ends the wait at once and an unsupported one must not wait at all)
+_FLOCK_ROWS = [
+    pytest.param(errno.EAGAIN, locks.LockWaitTimeout, id="again-is-contention"),
+    pytest.param(errno.EACCES, locks.LockWaitTimeout, id="acces-is-contention"),
+    pytest.param(errno.ENOSYS, locks.LockError, id="nosys-ends-the-acquire"),
+    pytest.param(errno.ENOTSUP, locks.LockError, id="notsup-ends-the-acquire"),
+    pytest.param(errno.EBADF, locks.LockError, id="badf-ends-the-acquire"),
+]
+
+
+@pytest.mark.parametrize("code,expected", _FLOCK_ROWS)
+def test_only_contention_is_waited_out_any_other_flock_error_ends_the_acquire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, expected: type[Exception]
+) -> None:
+    def refuse(fd: int, operation: int) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(fcntl, "flock", refuse)
+    held = locks.Held()
+
+    with pytest.raises(expected) as caught:
+        locks.acquire_checkout(held, tmp_path / "reports", tmp_path / "repo", time.monotonic() - 1)
+
+    assert held.fds == []
+    if expected is locks.LockError:
+        assert "checkout-" in str(caught.value) and errno.errorcode[code] in str(caught.value)
+
+
+def test_a_run_whose_lock_cannot_be_taken_is_unrunnable_not_a_wait(
+    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(fd: int, operation: int) -> None:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS))
+
+    monkeypatch.setattr(fcntl, "flock", refuse)
+    repo = _repo(tmp_path / "repo")
+
+    code = main(["run", "full", "--repo-root", str(repo)])
+
+    summary = json.loads(capsys.readouterr().out)
+    assert code == exits.EXIT_UNRUNNABLE
+    assert "ENOSYS" in summary["problem"] and "the tests were not run" in summary["problem"]
+
+
+def test_a_failed_prepare_leaves_no_digest_to_skip_on_even_when_the_unlink_fails(
+    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _repo(tmp_path / "repo", prepare_pause=0.0, prepare_when=["inputs/a.txt"])
+    (repo / "inputs").mkdir()
+    (repo / "inputs" / "a.txt").write_text("one")
+    assert _finish(_start(repo))[0] == exits.EXIT_OK
+
+    # Second run: the input changed, the prepare fails, and the record cannot be unlinked.
+    (repo / "inputs" / "a.txt").write_text("two")
+    (repo / "prepare-fails.txt").write_text("1")
+    real_unlink = Path.unlink
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.parent.name == locks.PREPARED_DIR:
+            raise PermissionError(errno.EPERM, "denied")
+        real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", failing_unlink)
+        failed_code = main(["run", "full", "--repo-root", str(repo)])
+    capsys.readouterr()
+    assert failed_code != exits.EXIT_OK
+
+    # Third run: the input is back to what the first prepare recorded, and prepare must run.
+    (repo / "inputs" / "a.txt").write_text("one")
+    (repo / "prepare-fails.txt").unlink()
+    code, third = _finish(_start(repo))
+
+    assert code == exits.EXIT_OK
+    assert third["prepare"]["exit_code"] == 0 and "skipped" not in third["prepare"]
+    assert (repo / "prepared-count.txt").read_text().count("x") == 2
+
+
+def test_a_record_that_can_be_neither_removed_nor_overwritten_is_reported_and_never_trusted(
+    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.txt").write_text("one")
+    digest = locks.inputs_digest(repo, ("a.txt",), ("prep",))
+    locks.record_prepared(reports, repo, digest)
+    assert locks.skip_reason(reports, repo, digest) is not None
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise PermissionError(errno.EPERM, "denied")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
+    monkeypatch.setattr(locks, "write_json_atomic", refuse)
+    problem = locks.forget_prepared(reports, repo)
+    monkeypatch.setattr(os, "access", lambda *a, **k: False)
+
+    assert problem is not None and str(locks.prepared_path(reports, repo)) in problem
+    assert locks.skip_reason(reports, repo, digest) is None
 
 
 @pytest.mark.parametrize(

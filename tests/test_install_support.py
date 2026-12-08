@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 from pathlib import Path
@@ -48,8 +49,12 @@ def test_the_shared_installable_source_is_a_subset_of_the_tracked_files() -> Non
 
 
 def test_no_test_installs_from_the_live_checkout() -> None:
-    """A `--source` of the live checkout, or its own install.sh run with the default
-    source, would build in place there. Only a tracked-files copy may be named."""
+    """Two shapes would build in place in the live checkout, and this guard checks
+    both: a `--source` naming the checkout, in any test file; and a `_run(...)` call
+    in test_install_script.py that names no `--source` and no `script=` copy, since
+    `_run` then runs the checkout's own install.sh with its own directory as source.
+    A call whose argument list is built elsewhere (a starred argument) is not read.
+    Direct subprocess calls of INSTALL_SH are not covered here."""
     live_source = re.compile(r"""["']--source["']\s*,\s*str\(\s*(CHECKOUT|INSTALL_SH\.parent\.parent)\s*\)""")
     offenders = [
         path.name
@@ -57,3 +62,37 @@ def test_no_test_installs_from_the_live_checkout() -> None:
         if path.name != Path(__file__).name and live_source.search(path.read_text())
     ]
     assert offenders == []
+
+    assert _sourceless_run_lines(_TESTS / "test_install_script.py") == []
+
+
+# Flags after which install.sh stops before it builds anything.
+_NO_BUILD_FLAGS = ("--help", "--version", "--print-plan", "--not-a-real-flag")
+
+
+def _sourceless_run_lines(path: Path) -> list[int]:
+    """Line numbers of `_run(...)` calls in *path* that would build from the checkout."""
+    lines = []
+    for node in ast.walk(ast.parse(path.read_text())):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_run"):
+            continue
+        if any(keyword.arg == "script" for keyword in node.keywords):
+            continue
+        if any(isinstance(arg, ast.Starred) for arg in node.args):
+            continue
+        constants = {arg.value for arg in node.args if isinstance(arg, ast.Constant)}
+        if "--source" in constants or constants & set(_NO_BUILD_FLAGS):
+            continue
+        lines.append(node.lineno)
+    return lines
+
+
+def test_the_live_checkout_guard_sees_a_run_with_no_source(tmp_path: Path) -> None:
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        "_run('--installer', 'venv', tmp_path=t)\n"
+        "_run('--installer', 'venv', '--source', s, tmp_path=t)\n"
+        "_run('--installer', 'venv', script=copy, tmp_path=t)\n"
+        "_run('--help', tmp_path=t)\n"
+    )
+    assert _sourceless_run_lines(sample) == [1]

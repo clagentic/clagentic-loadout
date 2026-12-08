@@ -24,6 +24,7 @@ by any route, including a kill.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import hashlib
 import json
@@ -49,10 +50,14 @@ _MAX_SLOTS = 1024
 LOCKS_DIR = ".locks"
 PREPARED_DIR = ".prepared"
 _POLL_SECONDS = 0.05
+# What a non-blocking flock reports when another holder has the lock; EACCES is how
+# some platforms say it.
+_CONTENTION_ERRNOS = (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES)
 
 
 class LockError(Exception):
-    """A lock file could not be opened or created."""
+    """A lock file could not be opened, created or locked for a reason other than
+    another holder."""
 
 
 class LockWaitTimeout(Exception):
@@ -141,9 +146,13 @@ def _try_lock(path: Path) -> int | None:
         raise LockError(f"cannot open the lock file {str(path)!r}: {exc}") from exc
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except OSError as exc:
         os.close(fd)
-        return None
+        if exc.errno in _CONTENTION_ERRNOS:
+            return None
+        # Waiting cannot cure a lock that this filesystem or descriptor does not support.
+        name = errno.errorcode.get(exc.errno or 0, str(exc.errno))
+        raise LockError(f"cannot lock {str(path)!r}: {exc.strerror or exc} ({name})") from exc
     return fd
 
 
@@ -208,8 +217,13 @@ def skip_reason(reports: Path, root: Path, current: str | None) -> str | None:
     the last successful prepare of this checkout recorded."""
     if current is None:
         return None
+    path = prepared_path(reports, root)
+    # A record that cannot be rewritten or removed cannot be forgotten after a failed
+    # prepare, so it is never trusted.
+    if not os.access(path.parent, os.W_OK | os.X_OK):
+        return None
     try:
-        recorded = json.loads(prepared_path(reports, root).read_text(encoding="utf-8"))
+        recorded = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if not isinstance(recorded, dict) or recorded.get("digest") != current:
@@ -217,22 +231,39 @@ def skip_reason(reports: Path, root: Path, current: str | None) -> str | None:
     return "the declared test.prepare_when inputs are unchanged since the last successful prepare in this checkout"
 
 
-def record_prepared(reports: Path, root: Path, digest: str | None) -> None:
+def record_prepared(reports: Path, root: Path, digest: str | None) -> str | None:
     """Remember *digest* for the checkout after a successful prepare; a None digest
     (an input is missing) forgets it. A store that cannot be written only costs the
-    next run its skip."""
+    next run its skip. Returns a problem text when a stale record could not be
+    forgotten, else None."""
     path = prepared_path(reports, root)
+    if digest is None:
+        return forget_prepared(reports, root)
     try:
-        if digest is None:
-            path.unlink(missing_ok=True)
-            return
         ensure_private_dir(path.parent)
         write_json_atomic(
             path,
             {"digest": digest, "recorded_at": datetime.now(timezone.utc).isoformat(), "root": str(root)},
         )
     except OSError:
-        return
+        return None
+    return None
+
+
+def forget_prepared(reports: Path, root: Path) -> str | None:
+    """Make sure no digest is recorded for the checkout: remove the record, else
+    overwrite it with one that matches nothing. Returns a problem text when the stale
+    record survives both."""
+    path = prepared_path(reports, root)
+    try:
+        path.unlink(missing_ok=True)
+        return None
+    except OSError as unlink_exc:
+        try:
+            write_json_atomic(path, {"digest": None, "root": str(root)})
+            return None
+        except OSError:
+            return f"cannot forget the recorded prepare digest {str(path)!r}: {unlink_exc}"
 
 
 __all__ = [
@@ -245,6 +276,7 @@ __all__ = [
     "SlotLimitError",
     "acquire_checkout",
     "acquire_host_slot",
+    "forget_prepared",
     "host_limit",
     "inputs_digest",
     "record_prepared",

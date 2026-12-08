@@ -472,9 +472,10 @@ def finish_run(
             if skip is not None:
                 prepare_record = {"command": list(prepared.prepare), "skipped": True, "reason": skip}
             else:
+                record_problem = None
                 if prepared.prepare_when:
                     # Forgotten until this prepare succeeds, so an interrupted one is never trusted.
-                    locks.record_prepared(reports, root, None)
+                    record_problem = locks.record_prepared(reports, root, None)
                 # Outside the sandbox on purpose: a prepare step installs into the checkout
                 # and the caller's home and may need the network, which the sandbox removes.
                 prepare_outcome = run_command(
@@ -492,6 +493,11 @@ def finish_run(
                     problem = f"{_timed_out_problem('the prepare step', prepared)}; the tests were not run"
                 if prepared.prepare_when and not prepare_failed:
                     locks.record_prepared(reports, root, current)
+                elif prepared.prepare_when:
+                    # A failed prepare must leave no digest that a later run could skip on.
+                    record_problem = locks.record_prepared(reports, root, None) or record_problem
+                if record_problem is not None:
+                    prepare_record["record_problem"] = record_problem
         if not prepare_failed:
             try:
                 outcome = run_command(
