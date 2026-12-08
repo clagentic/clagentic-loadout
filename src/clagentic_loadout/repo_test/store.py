@@ -93,6 +93,11 @@ _MAX_RECORD_BYTES = 8 * 1024 * 1024
 # The reason recorded when a scratch directory was kept because the test command was
 # still alive; a later read matches it to know the reap is worth retrying.
 _COMMAND_ALIVE_PROBLEM = "the run's test command is still running, so its scratch was left in place"
+# The reason recorded when no command process was recorded: it may have spawned, so
+# the scratch stays. Not retried, since there is no recorded process to confirm gone.
+_COMMAND_UNRECORDED_PROBLEM = (
+    "the run's test command process was not recorded, so its scratch was left in place"
+)
 
 # How far ahead of the reader's clock a run may be dated before it counts as
 # future-dated: enough for clock drift between the hosts sharing a reports root.
@@ -297,17 +302,19 @@ def _scratch_problem(path: Path) -> str | None:
     return None
 
 
-def _command_gone(run_dir: Path) -> bool:
-    """Whether the test command a supervisor recorded has ended. A command outlives a
-    killed supervisor, so the scratch it writes to is not removed while it runs."""
+def _command_problem(run_dir: Path) -> str | None:
+    """Why the scratch must stay because the test command is not confirmed gone, or
+    None once a recorded command process has ended. A command outlives a killed
+    supervisor, and the scratch is recorded before the command spawns, so a missing
+    or unreadable command record means its state is unknown, never gone."""
     record = run_dir / COMMAND_FILE
     if not record.is_file():
-        return True
+        return _COMMAND_UNRECORDED_PROBLEM
     try:
         identity = _read_json_object(record, run_dir.name)
     except StoreError:
-        return False
-    return not liveness.is_alive(identity)
+        return _COMMAND_UNRECORDED_PROBLEM
+    return _COMMAND_ALIVE_PROBLEM if liveness.is_alive(identity) else None
 
 
 def _reap_scratch(run_dir: Path) -> dict[str, Any] | None:
@@ -322,8 +329,8 @@ def _reap_scratch(run_dir: Path) -> dict[str, Any] | None:
         return None
     path = Path(recorded)
     problem = _scratch_problem(path)
-    if problem is None and not _command_gone(run_dir):
-        problem = _COMMAND_ALIVE_PROBLEM
+    if problem is None:
+        problem = _command_problem(run_dir)
     if problem is None:
         try:
             shutil.rmtree(path)

@@ -339,65 +339,55 @@ def test_a_running_run_without_a_log_reads_activity_null_and_finished_runs_carry
     assert "activity" not in done and "scratch" not in done
 
 
-@pytest.mark.parametrize("command_alive", [False, True])
-def test_an_interrupted_run_removes_its_recorded_scratch_once_its_processes_are_gone(
-    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], command_alive: bool
+# command_state: the test command at the first read after the supervisor is killed.
+# "alive_then_gone" is read again after the command ends. "unrecorded" is a supervisor
+# killed after the scratch was recorded but before the command record was written.
+@pytest.mark.parametrize("command_state", ["gone", "alive", "alive_then_gone", "unrecorded"])
+def test_an_interrupted_run_removes_its_recorded_scratch_only_once_its_command_is_confirmed_gone(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], command_state: str
 ) -> None:
     started, go = _start_printing_run(tmp_path, capsys)
     run_dir = reports / started["run_id"]
     _until(lambda: (run_dir / store.COMMAND_FILE).is_file() and (run_dir / store.SCRATCH_FILE).is_file(), "recorded")
     scratch = Path(json.loads((run_dir / store.SCRATCH_FILE).read_text())["path"])
     command_pid = json.loads((run_dir / store.COMMAND_FILE).read_text())["pid"]
+    later = settled = None
     try:
         assert scratch.is_dir()
         os.kill(started["pid"], signal.SIGKILL)
         _await_exit(started["pid"])
-        if not command_alive:
+        if command_state == "gone":
             os.killpg(command_pid, signal.SIGKILL)
             _await_exit(command_pid)
+        if command_state == "unrecorded":
+            (run_dir / store.COMMAND_FILE).unlink()
         _, read, _ = _call(capsys, "report", started["run_id"])
         _, again, _ = _call(capsys, "report", started["run_id"])
         left_in_place = scratch.exists()
+        if command_state == "alive_then_gone":
+            os.killpg(command_pid, signal.SIGKILL)
+            _await_exit(command_pid)
+            _, later, _ = _call(capsys, "report", started["run_id"])
+            _, settled, _ = _call(capsys, "report", started["run_id"])
+        gone_after = not scratch.exists()
     finally:
         go.write_text("")
         _await_exit(command_pid)
         shutil.rmtree(scratch, ignore_errors=True)
 
+    kept = command_state != "gone"
     assert read["state"] == "interrupted"
     assert again == read
     assert read["scratch"]["path"] == str(scratch)
-    assert read["scratch"]["removed"] is not command_alive
-    assert (read["scratch"]["problem"] is None) is not command_alive
-    assert left_in_place is command_alive
-
-
-def test_a_later_read_reaps_the_scratch_a_live_command_kept_once_the_command_is_gone(
-    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    started, go = _start_printing_run(tmp_path, capsys)
-    run_dir = reports / started["run_id"]
-    _until(lambda: (run_dir / store.COMMAND_FILE).is_file() and (run_dir / store.SCRATCH_FILE).is_file(), "recorded")
-    scratch = Path(json.loads((run_dir / store.SCRATCH_FILE).read_text())["path"])
-    command_pid = json.loads((run_dir / store.COMMAND_FILE).read_text())["pid"]
-    try:
-        os.kill(started["pid"], signal.SIGKILL)
-        _await_exit(started["pid"])
-        _, first, _ = _call(capsys, "report", started["run_id"])
-        kept_while_alive = scratch.is_dir()
-        os.killpg(command_pid, signal.SIGKILL)
-        _await_exit(command_pid)
-        _, later, _ = _call(capsys, "report", started["run_id"])
-        gone_after = not scratch.exists()
-        _, settled, _ = _call(capsys, "report", started["run_id"])
-    finally:
-        go.write_text("")
-        _await_exit(command_pid)
-        shutil.rmtree(scratch, ignore_errors=True)
-
-    assert first["scratch"]["removed"] is False and kept_while_alive
-    assert later["scratch"] == {"path": str(scratch), "removed": True, "problem": None}
-    assert gone_after
-    assert settled == later
+    assert read["scratch"]["removed"] is not kept
+    assert (read["scratch"]["problem"] is None) is not kept
+    assert left_in_place is kept
+    if command_state == "unrecorded":
+        assert "not recorded" in read["scratch"]["problem"]
+    if command_state == "alive_then_gone":
+        assert later["scratch"] == {"path": str(scratch), "removed": True, "problem": None}
+        assert gone_after
+        assert settled == later
 
 
 @pytest.mark.parametrize(
