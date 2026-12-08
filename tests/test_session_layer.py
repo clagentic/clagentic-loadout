@@ -114,7 +114,6 @@ GATE_PREFIXES = [
     "clagentic-loadout push",
     "loadout-push",
     "loadout-review post",
-    "loadout-review keep-evidence",
     "loadout-review-post",
 ]
 GATE_EXCLUDED = [f"{prefix} *" for prefix in GATE_PREFIXES]

@@ -85,7 +85,7 @@ runtime; the right-hand column is what was observed.
 |---|---|---|
 | `sandbox.enabled` | `true` | Turns the native sandbox on for shell commands. |
 | `sandbox.autoAllowBashIfSandboxed` | `true` | A sandboxed shell command runs without a prompt. The sandbox is the bound; there is no command allow list as a bound. The only `Bash` allow rules are the gate-store verbs below. |
-| `sandbox.excludedCommands` | the gate-store verbs, each as `<command prefix> *`: `clagentic-loadout test run *`, `clagentic-loadout lint run *`, `clagentic-loadout build run *`, `clagentic-loadout push *`, `loadout-push *`, `loadout-review post *`, `loadout-review keep-evidence *`, `loadout-review-post *` | The same list for every role. Measured: the `<prefix> *` and `<prefix>:*` spellings exclude the command; a bare prefix, or the first word alone, matched nothing and the verb ran inside the shell sandbox. These verbs run outside the shell sandbox and run the repository's own command inside a sandbox of their own ([below](#gate-store-verbs-and-the-child-sandbox)). |
+| `sandbox.excludedCommands` | the gate-store verbs, each as `<command prefix> *`: `clagentic-loadout test run *`, `clagentic-loadout lint run *`, `clagentic-loadout build run *`, `clagentic-loadout push *`, `loadout-push *`, `loadout-review post *`, `loadout-review-post *` | The same list for every role. Measured: the `<prefix> *` and `<prefix>:*` spellings exclude the command; a bare prefix, or the first word alone, matched nothing and the verb ran inside the shell sandbox. These verbs run outside the shell sandbox and run the repository's own command inside a sandbox of their own ([below](#gate-store-verbs-and-the-child-sandbox)). |
 | `sandbox.failIfUnavailable` | `true` | See [failIfUnavailable](#failifunavailable-as-measured). |
 | `sandbox.enableWeakerNestedSandbox` | from config, default `false` | Needed on hosts where the sandbox itself runs inside a container; accepted as a documented setting. |
 | `sandbox.network.allowedDomains` | every listed host exactly as written, then pinned address entries | The proxy admits only listed `host` or `host:port` targets. |
@@ -124,8 +124,10 @@ declared command, which an agent can edit, so loadout splits the work:
 The reviewer verbs that write a store a gate reads are gate-store verbs too, by the same
 mechanism and without a child sandbox (they run no repository command): `loadout-review post`
 writes the review record and, through the review-post path, the verdict records;
-`loadout-review-post` writes the verdict records; `loadout-review keep-evidence` writes the kept
-review evidence. A reviewer dispatched in-session under any role layer can therefore record its
+`loadout-review-post` writes the verdict records. `loadout-review keep-evidence` is not
+excluded: it binds no caller, so excluding it would let any role, a builder included, write the
+review-evidence store, which the sandbox denies today. It stays sandboxed until it binds its
+caller. A reviewer dispatched in-session under any role layer can therefore record its
 review without the layer granting a write root on those stores. The prefixes match the
 subcommand directly after the verb, as in `loadout-review post --caller <role> ...`; a
 `--caller` placed before the subcommand, or the `clagentic-loadout pr-review` form, is not
