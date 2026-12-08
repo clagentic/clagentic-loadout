@@ -113,6 +113,8 @@ GATE_PREFIXES = [
     "clagentic-loadout build run",
     "clagentic-loadout push",
     "loadout-push",
+    "loadout-review post",
+    "loadout-review-post",
 ]
 GATE_EXCLUDED = [f"{prefix} *" for prefix in GATE_PREFIXES]
 GATE_ALLOW = [f"Bash({prefix} *)" for prefix in GATE_PREFIXES]
@@ -150,7 +152,7 @@ def test_socket_commands_join_the_gate_verbs_in_both_lists(
     assert bash == GATE_ALLOW + [f"Bash({p} *)" for p in prefixes]
 
 
-@pytest.mark.parametrize("role", ["builder", "project-orchestrator"])
+@pytest.mark.parametrize("role", ["builder", "project-orchestrator", "planner"])
 def test_no_layer_grants_the_gate_stores_or_the_sandbox_output_root(tmp_path, capsys, role):
     layer, _ = built(tmp_path, capsys, role=role)
     cfg = tmp_path / "cfg"
@@ -158,6 +160,8 @@ def test_no_layer_grants_the_gate_stores_or_the_sandbox_output_root(tmp_path, ca
         cfg / "state" / "test-reports",
         cfg / "state" / "check-reports",
         cfg / "state" / "verdict-records",
+        cfg / "state" / "review-records",
+        cfg / "state" / "review-evidence",
         cfg / "state" / "sandbox-runs",
     ]
     granted = layer["permissions"]["additionalDirectories"]

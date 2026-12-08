@@ -1,9 +1,9 @@
 """gate_verbs -- the verbs that write a store a gate reads, as the argv prefixes
 that start them.
 
-Each of these verbs runs the repository's own declared command through
-``child_sandbox`` and writes its record from fixed code, so the verb itself has to
-run outside a role's shell sandbox: the role layer lists exactly these prefixes as
+Each of these verbs writes its record from fixed code (the test, lint, build and
+push verbs also run the repository's own declared command through
+``child_sandbox``), so the verb itself has to run outside a role's shell sandbox: the role layer lists exactly these prefixes as
 ``sandbox.excludedCommands`` and as exact-prefix ``Bash`` allow rules, for every
 role. The list is the same for every role; it never names a caller.
 
@@ -12,7 +12,14 @@ prefixes is itself a gate verb and sandboxes its own child, so it is not wrapped
 second time (a second wrap would leave it unable to write its store).
 
 Verb to store: ``test run`` writes the test reports, ``lint run`` and ``build run``
-the check reports, and ``push`` the verdict record of its verification.
+the check reports, and ``push`` the verdict record of its verification. Of the
+reviewer verbs, only the subcommands that write a store a gate reads are listed:
+``loadout-review post`` writes the review record and (through the review-post path)
+the verdict records, ``loadout-review-post`` writes the verdict records. The rest of
+``loadout-review`` (``run``, which runs the model, the read-only subcommands, and
+``keep-evidence``) stays inside the sandbox, and no role gains a write root on any of
+these stores. ``keep-evidence`` binds no caller, so listing it would let any role,
+a builder included, write the kept review evidence store.
 """
 
 from __future__ import annotations
@@ -20,13 +27,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 #: argv prefixes, one per way each verb is started (the umbrella command and the
-#: standalone command of push).
+#: standalone command of push; the reviewer writers by their standalone command,
+#: the form a reviewer runs, with the subcommand directly after the verb).
 GATE_STORE_VERBS: tuple[tuple[str, ...], ...] = (
     ("clagentic-loadout", "test", "run"),
     ("clagentic-loadout", "lint", "run"),
     ("clagentic-loadout", "build", "run"),
     ("clagentic-loadout", "push"),
     ("loadout-push",),
+    ("loadout-review", "post"),
+    ("loadout-review-post",),
 )
 
 
