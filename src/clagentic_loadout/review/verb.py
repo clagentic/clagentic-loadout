@@ -217,7 +217,13 @@ from clagentic_loadout.transport.body_env import (
     read_body_bytes,
     resolve_caller_body_path,
 )
-from clagentic_loadout.transport.seam_binding import provider_fields, staging_kwargs
+from clagentic_loadout.identity.delivery import add_identity_dir_argument, folded_identity_env
+from clagentic_loadout.identity.errors import IdentityError
+from clagentic_loadout.transport.seam_binding import (
+    configured_actor as _configured_actor,
+    provider_fields,
+    staging_kwargs,
+)
 from clagentic_loadout.transport.caller_binding import (
     CallerBindingError,
     bind_caller,
@@ -578,6 +584,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         f"any I/O (transport.caller_binding.bind_caller). "
         f"{_describe_omitted_caller()}",
     )
+    add_identity_dir_argument(parser)
     parser.add_argument(
         "--platform",
         required=True,
@@ -900,11 +907,26 @@ def _run(
     # token mint, verdict-fence `reviewer` field) -- no second
     # `args.caller or DEFAULT_ROLE` re-derivation (reuse-first).
     resolve_identity_fn = identity_provider if identity_provider is not None else _resolve_identity
+    seam_kwargs: dict[str, object] = {}
+    # Folded once, before any resolution or mint: a conflict with the variable
+    # refuses here, naming both sources. The folded mapping is the one every
+    # identity read and the token-command child below see.
+    try:
+        identity_env = folded_identity_env(args.identity_dir)
+    except IdentityError as exc:
+        _fail(f"attested-identity resolution FAILED -- {exc}", code=EXIT_CALLER_INVOKER_MISMATCH)
+    if identity_env is not None:
+        if identity_provider is None:
+            resolve_identity_fn = lambda: _resolve_identity(env=identity_env)  # noqa: E731
+        seam_kwargs["seam_actor_fn"] = lambda: _configured_actor(env=identity_env)
+        if token_provider is None:
+            token_provider = resolve_platform_provider(args.platform, child_env=identity_env)
     try:
         attested_identity = _resolve_for_binding(
             caller_explicit=args.caller is not None,
             caller=args.caller or DEFAULT_ROLE,
             resolve_identity_fn=resolve_identity_fn,
+            **seam_kwargs,
         )
     except AttestationError as exc:
         _fail(f"attested-identity resolution FAILED -- {exc}", code=EXIT_CALLER_INVOKER_MISMATCH)

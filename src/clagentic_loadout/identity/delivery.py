@@ -62,6 +62,18 @@ def env_with_identity_dir(env: Mapping[str, str], value: str | None) -> Mapping[
     return folded
 
 
+def folded_identity_env(value: str | None) -> dict[str, str] | None:
+    """The process environment with `--identity-dir` *value* folded in, or None
+    when no argument was given (callers then keep inheriting the process env).
+
+    The one mapping a verb hands to every identity read and every token-command
+    child it runs, so none of them falls back to a different source. Raises
+    `IdentityError` on a conflict, as `env_with_identity_dir` does."""
+    if value is None:
+        return None
+    return dict(env_with_identity_dir(os.environ, value))
+
+
 def _missing(message: str) -> errors.IdentityError:
     return errors.IdentityError(errors.IDENTITY_DIR_MISSING, f"{IDENTITY_DIR_ENV}: {message}")
 
