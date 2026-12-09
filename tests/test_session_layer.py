@@ -114,6 +114,7 @@ GATE_PREFIXES = [
     "clagentic-loadout push",
     "loadout-push",
     "loadout-review post",
+    "loadout-review keep-evidence",
     "loadout-review-post",
 ]
 GATE_EXCLUDED = [f"{prefix} *" for prefix in GATE_PREFIXES]
@@ -127,6 +128,9 @@ def test_every_layer_excludes_and_allows_exactly_the_gate_store_verbs(tmp_path, 
     # and no role-keyed or other command is excluded.
     assert layer["sandbox"]["excludedCommands"] == GATE_EXCLUDED
     assert [r for r in layer["permissions"]["allow"] if r.startswith("Bash")] == GATE_ALLOW
+    # A role without a reviewer write root keeps evidence through the excluded verb only.
+    if role in ("builder", "project-orchestrator"):
+        assert "review-evidence" not in str(layer)
 
 
 @pytest.mark.parametrize(

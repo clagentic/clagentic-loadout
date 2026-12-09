@@ -2,10 +2,12 @@
 
 Copies the files a review was built from under the review evidence store
 (verdict_record.review_evidence), filed by the id of the comment the review
-landed as. The comment id is given, or read from the newest review record `post`
-wrote for this repository, pull request, role and head. Offline: it reads no host
-and binds no caller. It never refuses a review or a verdict; the only refusal is
-of an unusable input, exit 64, with nothing written.
+landed as. Only the comment ids on the bound caller's own review records at the head
+can be kept: the id is given and must be one of them, or is the newest. Offline: it
+reads no host, but the caller is bound to the attested identity before any file or
+store is touched (exit 7 on a mismatch), so a caller can replace evidence only for a
+review it posted. It never refuses a review or a verdict; the only refusal is of an
+unusable input, exit 64, with nothing written.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from typing import Any
 
 from clagentic_loadout._version import get_version
 from clagentic_loadout.artifact_store import StoreError
+from clagentic_loadout.identity.delivery import add_identity_dir_argument
 from clagentic_loadout.verdict_record.record import is_full_sha
 from clagentic_loadout.verdict_record.review_evidence import (
     describe_files,
@@ -40,27 +43,36 @@ _NAME_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 _RESERVED_NAMES = (".", "..")
 
 
-def add_keep_evidence_parser(subparsers: Any) -> None:
+def add_keep_evidence_parser(subparsers: Any, *, caller_help: str) -> None:
     keep = subparsers.add_parser(
         "keep-evidence",
         help="Keep a review's files under the id of the comment it landed as.",
         description="Copies each --file, byte for byte, to <review evidence root>/<head sha>/"
-        "<comment id>/<file name>. Without --comment-id the comment id is the one on the "
-        "newest review record `post` wrote for this repository, pull request and role at "
-        "--head-sha. Run again for the same comment it replaces the earlier copy as a whole, "
-        "and the earlier copy survives any failure of the replacement. A missing or unreadable "
-        "file, two files with one name, or no matching review record writes nothing (exit 64). "
-        "Prints one JSON object. Offline: no host read, no caller.",
+        "<comment id>/<file name>. The comment id must be on one of the bound caller's own "
+        "review records `post` wrote for this repository and pull request at --head-sha: "
+        "without --comment-id it is the newest such record, with it a comment id that is not "
+        "on one of them is refused. Run again for the same comment it replaces the earlier "
+        "copy as a whole, and the earlier copy survives any failure of the replacement. A "
+        "missing or unreadable file, two files with one name, or no matching review record "
+        "writes nothing (exit 64). Prints one JSON object. Offline: no host read; the caller "
+        "is bound to the attested identity before any file or store is touched.",
     )
+    keep.add_argument("--caller", default=argparse.SUPPRESS, help=caller_help)
+    add_identity_dir_argument(keep)
     keep.add_argument("--repo", required=True, help="OWNER/NAME of the pull request.")
     keep.add_argument("--pr", required=True, type=int, help="Pull request number.")
     keep.add_argument("--head-sha", required=True, help="The full head SHA that was reviewed.")
-    keep.add_argument("--role", required=True, help="The reviewer role that posted the review.")
+    keep.add_argument(
+        "--role",
+        default=None,
+        help="Kept for compatibility. When given it must equal the bound caller; when "
+        "omitted it is the bound caller.",
+    )
     keep.add_argument(
         "--comment-id",
         default=None,
-        help="The comment id (decimal digits). When omitted it is read from the newest "
-        "review record at --head-sha for this repository, pull request and role.",
+        help="The comment id (decimal digits) of one of the bound caller's own review "
+        "records at --head-sha. When omitted it is read from the newest such record.",
     )
     keep.add_argument(
         "--file",
@@ -122,27 +134,35 @@ def _read_files(paths: list[str]) -> dict[str, bytes]:
     return files
 
 
-def _comment_id(args: argparse.Namespace, repo: str, config_root) -> tuple[str, str]:
-    if args.comment_id is not None:
-        if COMMENT_ID_RE.match(args.comment_id) is None:
-            raise _Refused(f"--comment-id must be decimal digits, got {args.comment_id!r}")
-        return args.comment_id, "argument"
+def _comment_id(
+    args: argparse.Namespace, repo: str, caller: str, config_root
+) -> tuple[str, str]:
+    if args.comment_id is not None and COMMENT_ID_RE.match(args.comment_id) is None:
+        raise _Refused(f"--comment-id must be decimal digits, got {args.comment_id!r}")
     root = review_records_root(config_root=config_root)
     try:
-        records = find_review_records(
-            root, head=args.head_sha, repo=repo, pr=args.pr, role=args.role
-        )
+        records = find_review_records(root, head=args.head_sha, repo=repo, pr=args.pr, role=caller)
     except StoreError as exc:
         raise _Refused(str(exc)) from exc
-    if not records:
+    if args.comment_id is None:
+        if not records:
+            raise _Refused(
+                f"no review record under {str(root)!r} for repo {repo!r}, pr {args.pr}, role "
+                f"{caller!r} at head {args.head_sha}; post the review first"
+            )
+        return records[0]["comment_id"], "review record"
+    if args.comment_id not in {record["comment_id"] for record in records}:
         raise _Refused(
-            f"no review record under {str(root)!r} for repo {repo!r}, pr {args.pr}, role "
-            f"{args.role!r} at head {args.head_sha}; pass --comment-id"
+            f"--comment-id {args.comment_id!r} is not on a review record of caller {caller!r} "
+            f"for repo {repo!r}, pr {args.pr} at head {args.head_sha} under {str(root)!r}; "
+            f"evidence is kept only for a review this caller posted"
         )
-    return records[0]["comment_id"], "review record"
+    return args.comment_id, "argument"
 
 
-def run_keep_evidence(args: argparse.Namespace, *, config_root=None) -> int:
+def run_keep_evidence(args: argparse.Namespace, *, caller: str, config_root=None) -> int:
+    """*caller* is the identity-bound caller; the review records it owns are the only
+    comments whose evidence is written."""
     try:
         repo = _check_repo(args.repo)
         if args.pr <= 0:
@@ -152,10 +172,13 @@ def run_keep_evidence(args: argparse.Namespace, *, config_root=None) -> int:
                 f"--head-sha must be a full commit sha (40 or 64 lowercase hex digits), got "
                 f"{args.head_sha!r}"
             )
-        if not args.role.strip():
-            raise _Refused("--role must not be empty")
+        if args.role is not None and args.role != caller:
+            raise _Refused(
+                f"--role {args.role!r} differs from the bound caller {caller!r}; evidence is "
+                f"kept only for the caller's own reviews"
+            )
         files = _read_files(args.files)
-        comment_id, source = _comment_id(args, repo, config_root)
+        comment_id, source = _comment_id(args, repo, caller, config_root)
         directory = keep_files(
             review_evidence_root(config_root=config_root), args.head_sha, comment_id, files
         )

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from clagentic_loadout import gate_verbs
 from clagentic_loadout.review import cli as review_cli
 from clagentic_loadout.review.policy_source import PROFILE_PATH
 from clagentic_loadout.spec import model
@@ -345,7 +346,9 @@ def test_the_role_binds_the_lines_and_the_caller_binds_the_host_read(world, tmp_
     tokens = _tokens(payload)
     for step in ("run", "post_clean", "post_blocking"):
         assert _value(tokens[step], "--caller") == "invented-role"
-    assert _value(tokens["keep"], "--role") == "invented-role"
+    assert tokens["keep"][:3] == ["loadout-review", "keep-evidence", "--caller"]
+    assert _value(tokens["keep"], "--caller") == "invented-role"
+    assert gate_verbs.is_gate_verb(tokens["keep"])
     assert all("reviewer" not in item["line"].split() for item in payload["lines"])
 
 

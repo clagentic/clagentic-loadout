@@ -683,7 +683,7 @@ def test_a_gate_verb_entry_is_not_sandboxed_a_second_time(
         (("clagentic-loadout", "push", "--title", "t"), True),
         (("loadout-push", "--caller", "builder"), True),
         (("loadout-review", "post", "--caller", "reviewer"), True),
-        (("loadout-review", "keep-evidence", "--repo", "o/r"), False),
+        (("loadout-review", "keep-evidence", "--caller", "reviewer"), True),
         (("loadout-review-post", "--caller", "reviewer"), True),
         (("loadout-review",), False),
         (("loadout-review", "run", "--caller", "reviewer"), False),

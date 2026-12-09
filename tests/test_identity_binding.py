@@ -1058,6 +1058,15 @@ def _reviewer_verb(kind: str, tmp_path: Path, *, env_dir, arg_dir, monkeypatch, 
         return review_post_verb.main(argv, token_provider=tokens, opener=_benign_success_opener)
     root = tmp_path / f"env{len(list(tmp_path.glob('env*')))}"
     root.mkdir()
+    if kind == "keep-evidence":
+        # No review record exists, so a bound caller ends in the refusal (64), never the mismatch (7).
+        kept = root / "kept.txt"
+        kept.write_text("x", encoding="utf-8")
+        argv = [
+            "keep-evidence", "--caller", "reviewer", "--repo", "some-owner/some-repo", "--pr", "42",
+            "--head-sha", "a" * 40, "--file", str(kept), *dir_args,
+        ]
+        return review_cli.main(argv, token_provider=tokens)
     environment = Env(root)
     findings = _write_findings(root / "f.json", [_NIT])
     argv = [
@@ -1072,11 +1081,13 @@ def _reviewer_verb(kind: str, tmp_path: Path, *, env_dir, arg_dir, monkeypatch, 
 
 
 _REVIEWER_KINDS = pytest.mark.parametrize("kind", ["post", "review-post"])
+#: `keep-evidence` mints no token, so it joins the two rows about binding only.
+_BINDING_KINDS = pytest.mark.parametrize("kind", ["post", "review-post", "keep-evidence"])
 #: Each verb's own caller-mismatch exit code (review.cli and review.verb differ).
-_MISMATCH = {"post": 7, "review-post": 12}
+_MISMATCH = {"post": 7, "review-post": 12, "keep-evidence": 7}
 
 
-@_REVIEWER_KINDS
+@_BINDING_KINDS
 @pytest.mark.parametrize("which", ["good", "relative", "loose"])
 def test_reviewer_verbs_identity_dir_argument_gives_the_result_the_variable_gives(
     monkeypatch, tmp_path, capsys, reviewer_dirs, kind, which
@@ -1096,7 +1107,7 @@ def test_reviewer_verbs_identity_dir_argument_gives_the_result_the_variable_give
     assert codes[0][1] is (which != "good")
 
 
-@_REVIEWER_KINDS
+@_BINDING_KINDS
 @pytest.mark.parametrize(
     "arg_which,arg_suffix",
     [("other", ""), ("good", " ")],
