@@ -2148,7 +2148,8 @@ an alternative to the `CLAGENTIC_IDENTITY_DIR` environment variable (see
 credential mint; a value that differs from a set variable refuses before any
 mint, and the directory is checked exactly as the variable's is. A configured
 token command runs with the folded value as `CLAGENTIC_IDENTITY_DIR`, so the
-token is minted for the attested caller.
+token is minted for the attested caller. `loadout-review post` and
+`loadout-review-post` take the same argument with the same behaviour.
 
 **Supplying the PR body:** two mutually-exclusive paths,
 exactly one required to create a PR:

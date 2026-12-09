@@ -54,7 +54,8 @@ unreadable or invalid `CLAGENTIC_IDENTITY_DIR`, or an invalid `identity.jwt`,
 refuses with an error naming the variable (delivery failures) or the failure code
 (verification failures).
 
-**`--identity-dir PATH`** (`loadout-push` and `clagentic-loadout push`) is an
+**`--identity-dir PATH`** (`loadout-push` and `clagentic-loadout push`, and the reviewer
+gate verbs `loadout-review post` and `loadout-review-post`) is an
 alternative source for the value `CLAGENTIC_IDENTITY_DIR` gives, for a command a
 runtime rewrites with a shell prefix: an exported variable can stop the command
 matching a sandbox exclusion where an appended argument does not. The directory
@@ -64,7 +65,8 @@ values the verb refuses before any credential is minted, naming both; the same
 value in both is accepted. The folded value also reaches a configured token
 command: with `--identity-dir`, the command runs with `CLAGENTIC_IDENTITY_DIR`
 set to that directory, so a provider that mints from the variable mints for the
-attested caller. With neither set, nothing changes and the command inherits the
+attested caller; `loadout-review post` hands the same directory to the review-post path
+it runs. With neither set, nothing changes and the command inherits the
 process environment.
 
 ## The provider interface

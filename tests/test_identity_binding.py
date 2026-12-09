@@ -1010,3 +1010,156 @@ def test_identity_dir_is_listed_by_both_push_entry_points(capsys) -> None:
     direct = capsys.readouterr().out
     assert cli.main(["push", "--help"]) == 0
     assert "--identity-dir" in direct and "--identity-dir" in capsys.readouterr().out
+
+
+# --- --identity-dir through the reviewer gate verbs ---------------------------------------
+
+
+@pytest.fixture
+def reviewer_dirs(monkeypatch, tmp_path) -> dict[str, str]:
+    issuer = Issuer()
+    jwks = issuer.write_jwks(tmp_path / "jwks.json")
+    _use_config(monkeypatch, tmp_path, {"provider": "gatekeeper", "gatekeeper": {"jwks": jwks, "issuer": ISSUER}})
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+
+    def delivery(name: str, sub: str) -> str:
+        claims = issuer.claims(str(tmp_path / name), sub=sub, roles=["reviewer"])
+        return make_delivery(tmp_path, issuer.sign(claims), name=name)
+
+    loose = make_delivery(tmp_path, "x", name="loose")
+    Path(loose).chmod(0o755)
+    return {
+        "good": delivery("good", "agent:reviewer"),
+        "other": delivery("other", "agent:other"),
+        "loose": loose,
+        "relative": "good",
+    }
+
+
+def _reviewer_verb(kind: str, tmp_path: Path, *, env_dir, arg_dir, monkeypatch, tokens):
+    """Run the real entry of one reviewer gate verb; returns its exit code.
+    "post" is `loadout-review post` through a full verified post;
+    "review-post" is `loadout-review-post` on its self-delete route."""
+    from clagentic_loadout.review import cli as review_cli
+    from clagentic_loadout.review import verb as review_post_verb
+    from tests._review_cli_support import Env, github_opener
+    from tests.test_review_cli_post import _NIT, _write_findings
+
+    if env_dir is None:
+        monkeypatch.delenv(DIR_VAR, raising=False)
+    else:
+        monkeypatch.setenv(DIR_VAR, env_dir)
+    dir_args = [] if arg_dir is None else ["--identity-dir", arg_dir]
+    if kind == "review-post":
+        argv = [
+            "--caller", "reviewer", "--platform", "github", "--delete-own-comment", "1",
+            "some-owner/some-repo", *dir_args,
+        ]
+        return review_post_verb.main(argv, token_provider=tokens, opener=_benign_success_opener)
+    root = tmp_path / f"env{len(list(tmp_path.glob('env*')))}"
+    root.mkdir()
+    environment = Env(root)
+    findings = _write_findings(root / "f.json", [_NIT])
+    argv = [
+        "post", "--caller", "reviewer", "--repo", "some-owner/some-repo", "--pr", "42",
+        "--platform", "github", "--repo-path", str(environment.repo), "--findings", str(findings),
+        "--status", "blocking", *dir_args,
+    ]
+    opener = github_opener(diff=environment.diff, state=environment.opener_state, base_sha=environment.base_sha)
+    return review_cli.main(
+        argv, token_provider=tokens, opener=opener, config_root=environment.cfg, run_root=environment.runs
+    )
+
+
+_REVIEWER_KINDS = pytest.mark.parametrize("kind", ["post", "review-post"])
+#: Each verb's own caller-mismatch exit code (review.cli and review.verb differ).
+_MISMATCH = {"post": 7, "review-post": 12}
+
+
+@_REVIEWER_KINDS
+@pytest.mark.parametrize("which", ["good", "relative", "loose"])
+def test_reviewer_verbs_identity_dir_argument_gives_the_result_the_variable_gives(
+    monkeypatch, tmp_path, capsys, reviewer_dirs, kind, which
+) -> None:
+    value = reviewer_dirs[which]
+    codes = []
+    for env_dir, arg_dir in ((value, None), (None, value), (value, value)):
+        capsys.readouterr()
+        tokens = _RefusingTokens() if which != "good" else _PermissiveTokens()
+        codes.append(
+            (_reviewer_verb(kind, tmp_path, env_dir=env_dir, arg_dir=arg_dir, monkeypatch=monkeypatch, tokens=tokens),
+             DIR_VAR in capsys.readouterr().err)
+        )
+    # AC1, AC2 and AC5: a valid dir binds (no mismatch), an invalid one refuses with the variable's text.
+    assert codes[0] == codes[1] == codes[2], codes
+    assert (codes[0][0] == _MISMATCH[kind]) is (which != "good"), codes
+    assert codes[0][1] is (which != "good")
+
+
+@_REVIEWER_KINDS
+@pytest.mark.parametrize(
+    "arg_which,arg_suffix",
+    [("other", ""), ("good", " ")],
+    ids=["different-dir", "same-dir-trailing-space"],
+)
+def test_reviewer_verbs_identity_dir_conflicting_with_the_variable_refuses_naming_both(
+    monkeypatch, tmp_path, capsys, reviewer_dirs, kind, arg_which, arg_suffix
+) -> None:
+    arg_dir = reviewer_dirs[arg_which] + arg_suffix
+    capsys.readouterr()
+    rc = _reviewer_verb(
+        kind, tmp_path, env_dir=reviewer_dirs["good"], arg_dir=arg_dir,
+        monkeypatch=monkeypatch, tokens=_RefusingTokens(),
+    )
+    err = capsys.readouterr().err
+    assert rc == _MISMATCH[kind]
+    for fragment in ("--identity-dir", DIR_VAR, repr(reviewer_dirs["good"]), repr(arg_dir)):
+        assert fragment in err
+
+
+@_REVIEWER_KINDS
+@pytest.mark.parametrize("via", ["argument", "variable"])
+def test_reviewer_verbs_token_command_sees_the_identity_dir(
+    monkeypatch, tmp_path, capsys, reviewer_dirs, kind, via
+) -> None:
+    """AC3 (argument only) and AC6 (no argument: the child inherits the variable as before)."""
+    seen = token_command_seen_dir(monkeypatch, tmp_path)
+    good = reviewer_dirs["good"]
+    env_dir, arg_dir = (None, good) if via == "argument" else (good, None)
+    rc = _reviewer_verb(kind, tmp_path, env_dir=env_dir, arg_dir=arg_dir, monkeypatch=monkeypatch, tokens=None)
+    assert rc != _MISMATCH[kind], capsys.readouterr().err
+    assert seen.read_text() == good
+
+
+def _gate_verb_help(prefix: tuple[str, ...]) -> str:
+    import contextlib
+    import io
+
+    from clagentic_loadout import cli
+    from clagentic_loadout.push import verb as push_verb
+    from clagentic_loadout.review import cli as review_cli
+    from clagentic_loadout.review import verb as review_post_verb
+
+    entries = {
+        "clagentic-loadout": cli.main,
+        "loadout-push": push_verb.main,
+        "loadout-review": review_cli.main,
+        "loadout-review-post": review_post_verb.main,
+    }
+    # An unmapped verb fails here, so a new gate verb has to be added to this guard.
+    main = entries[prefix[0]]
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        assert main([*prefix[1:], "--help"]) == 0
+    return out.getvalue()
+
+
+def test_every_gate_verb_that_binds_a_caller_takes_identity_dir() -> None:
+    """A verb that joins the sandbox-excluded gate verbs is not rewritten by the
+    runtime hook, so it receives the identity directory as an argument."""
+    from clagentic_loadout.gate_verbs import GATE_STORE_VERBS
+
+    binds_a_caller = [prefix for prefix in GATE_STORE_VERBS if "--caller" in _gate_verb_help(prefix)]
+    assert ("loadout-review", "post") in binds_a_caller  # the guard is not vacuous
+    missing = [" ".join(p) for p in binds_a_caller if "--identity-dir" not in _gate_verb_help(p)]
+    assert missing == []

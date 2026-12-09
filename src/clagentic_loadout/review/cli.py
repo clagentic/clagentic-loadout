@@ -221,14 +221,23 @@ from clagentic_loadout.transport.caller_binding import (
     describe_omitted_caller_behavior as _describe_omitted_caller,
     resolve_for_binding as _resolve_for_binding,
 )
+from clagentic_loadout.identity.delivery import add_identity_dir_argument, folded_identity_env
+from clagentic_loadout.identity.errors import IdentityError
 from clagentic_loadout.transport.credential_provider import DEFAULT_ROLE, TokenProvider
 from clagentic_loadout.transport.git_host_api import (
     DEFAULT_GIT_HOST_BASE_URL,
     GIT_HOST_BASE_URL_ENV_VAR,
     resolve_git_host_base,
 )
-from clagentic_loadout.transport.provider_config import DEFAULT_USER_CONFIG_ROOT
-from clagentic_loadout.transport.seam_binding import staging_kwargs, staging_temp_parent
+from clagentic_loadout.transport.provider_config import (
+    DEFAULT_USER_CONFIG_ROOT,
+    resolve_platform_provider,
+)
+from clagentic_loadout.transport.seam_binding import (
+    configured_actor as _configured_actor,
+    staging_kwargs,
+    staging_temp_parent,
+)
 
 EXIT_OK = 0
 EXIT_USAGE = 1
@@ -413,6 +422,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "structured findings only.",
     )
     add_common(post)
+    add_identity_dir_argument(post)
     post.add_argument(
         "--findings",
         required=True,
@@ -589,13 +599,25 @@ def _parse_owner_repo(value: str) -> tuple[str, str]:
     return parts[0], parts[1]
 
 
-def _bind_caller(args: argparse.Namespace, identity_provider) -> tuple[str, Identity]:
+def _bind_caller(
+    args: argparse.Namespace,
+    identity_provider,
+    identity_env: dict[str, str] | None = None,
+) -> tuple[str, Identity]:
     resolve_identity_fn = identity_provider if identity_provider is not None else _resolve_identity
+    seam_kwargs: dict[str, object] = {}
+    if identity_env is not None:
+        # --identity-dir was folded once in main; every identity read here sees
+        # that mapping, not the process environment.
+        if identity_provider is None:
+            resolve_identity_fn = lambda: _resolve_identity(env=identity_env)  # noqa: E731
+        seam_kwargs["seam_actor_fn"] = lambda: _configured_actor(env=identity_env)
     try:
         identity = _resolve_for_binding(
             caller_explicit=args.caller is not None,
             caller=args.caller or DEFAULT_ROLE,
             resolve_identity_fn=resolve_identity_fn,
+            **seam_kwargs,
         )
     except AttestationError as exc:
         _fail(f"attested-identity resolution FAILED -- {exc}", EXIT_CALLER_INVOKER_MISMATCH)
@@ -2003,6 +2025,9 @@ def _post_command(
         post_argv += ["--pr-sha", head_sha]
     if args.git_host_base_url:
         post_argv += ["--git-host-base-url", args.git_host_base_url]
+    if args.identity_dir is not None:
+        # The inner verb binds its own caller; it must read the same directory.
+        post_argv += ["--identity-dir", args.identity_dir]
     post_argv += [f"{owner}/{repo}", str(args.pr)]
 
     kwargs: dict[str, Any] = {"token_provider": token_provider, "opener": opener}
@@ -2226,9 +2251,19 @@ def main(
         owner, repo = _parse_owner_repo(args.repo)
         if args.pr <= 0:
             _fail(f"--pr must be a positive integer, got: {args.pr!r}", EXIT_USAGE)
-        caller, identity = _bind_caller(args, identity_provider)
+        # Folded once, before any resolution or mint: a conflict with the
+        # variable refuses here, naming both sources.
+        try:
+            identity_env = folded_identity_env(getattr(args, "identity_dir", None))
+        except IdentityError as exc:
+            _fail(f"attested-identity resolution FAILED -- {exc}", EXIT_CALLER_INVOKER_MISMATCH)
+        caller, identity = _bind_caller(args, identity_provider, identity_env)
         repo_path = Path(args.repo_path) if args.repo_path else Path.cwd()
         platform = _resolve_platform(args, repo_path)
+        if identity_env is not None and token_provider is None:
+            # One provider whose mint command sees the folded directory, shared
+            # by every mint on this path.
+            token_provider = resolve_platform_provider(platform, child_env=identity_env)
         print(
             f"loadout-review: {args.command} platform={platform!r} caller={caller!r} "
             f"target={owner}/{repo}#{args.pr}",
