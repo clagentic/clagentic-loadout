@@ -1713,6 +1713,26 @@ Standard output is one JSON object: `result` (`kept`), `directory`, `comment_id`
 `comment_id_source` and each file's `name`, `bytes` and `sha256`. A repository name that
 starts with a dot is accepted; `.` and `..` are not names.
 
+**`stage-evidence --caller <role> [--identity-dir <path>] --repo <owner/name> --pr <n>
+--head-sha <sha> --file <path> [--file <path> ...]`** is how a reviewer whose shell sandbox grants
+no write root on the evidence store keeps its evidence. It binds `--caller` as `keep-evidence`
+does (a mismatch exits **7**, before any file is read), copies each file, byte for byte, into a
+staged-evidence directory it computes from the bound caller, repository, pull request and head
+(never a path the caller chooses; mode `0700`, files `0600`) beside the staged review body, and
+writes nothing under the evidence store. A staged set replaces any earlier one for the same key as
+a whole. A missing or unreadable `--file`, two `--file` values with one file name, or an unusable
+`--repo`, `--pr` or `--head-sha` exits **64** before anything is staged. Standard output is one
+JSON object: `result` (`staged`), `directory` and each file's `name`, `bytes` and `sha256`. It is
+not a gate-store verb and stays inside the shell sandbox. The next `post` for the same caller,
+repository, pull request and head moves the staged set into the evidence store under the id of the
+comment it has verified, and the result of `post` gains an `evidence` key: `kept` (`directory`,
+`comment_id`, each file's `name` and `bytes`, `staged_removed`), `none_staged`, or `not_kept` with
+the `entry` and the `check` it failed, in which case nothing is kept and the staged set is left in
+place. `post` opens only the computed directory (no symlink followed; owned by the effective user,
+not group- or other-writable) and takes each entry from one opened descriptor that is a regular
+file with a single link and owned by the effective user, checked before any byte is read. The
+verified comment cannot be taken back, so the evidence outcome never changes `post`'s exit code.
+
 **Where evidence lives.** The root is, in order: `CLAGENTIC_LOADOUT_REVIEW_EVIDENCE_DIR`,
 the user-level `review_evidence.dir` setting, then `<user config root>/state/review-evidence`;
 the permission rule is that of the review records store. Nothing prunes the store.
@@ -1747,15 +1767,15 @@ of `{step, line}`:
 | `hits` | `apply-drops` with no records and its own outputs, listing the numbered scanner hits | with `--scanner-input` |
 | `apply` | `apply-drops` to `judged.json` and `dropped.json`, with `--records-out <work>/records.txt` (the records come from `--record` arguments appended to the line; see `records_input`) (with `--manifest`, so every drop carries `read_at`; with the scanner input, the coverage and the reject-reason file under a spec) | always |
 | `check` | `check-drops` against the manifest | always |
+| `stage_evidence` | `stage-evidence --caller <role> --file ...` for the findings, judged, dropped and records files, the coverage file under a spec and the scanner input; the post that lands keeps them | always |
 | `post_clean`, `post_blocking` | `post --caller <role> ... --status clean` and `--status blocking` | always |
 | `post_clean_reject`, `post_blocking_reject` | the matching post line plus `--reject-justification-file <reject-reason file>` | with `--spec-hash` |
-| `keep` | `keep-evidence --caller <role> --file ...` for the findings, judged, dropped and records files, the coverage file under a spec and the scanner input | always |
 | `teardown` | `teardown --manifest <manifest>` | always |
 
 Every line is one physical line that runs as written: no placeholder, heredoc or shell
 variable, and every value shell-quoted (a repository whose name starts with a dot is carried
 as given). The reviewer's judgement enters as `--record` arguments appended to the `apply` line, which
-writes `<work>/records.txt` for `keep`; no file is written between `run` and `apply`. `--git-host-base-url` is carried by `run` and the post lines of a Forgejo
+writes `<work>/records.txt` for `stage_evidence`; no file is written between `run` and `apply`. `--git-host-base-url` is carried by `run` and the post lines of a Forgejo
 procedure when given, else by none. `--role` is an opaque word printed into the lines; `--caller`
 is the invoking identity that reads the host, and no behaviour depends on either. The
 `--scanner-input` path is where the role's scanner input will be written; it is not read when
