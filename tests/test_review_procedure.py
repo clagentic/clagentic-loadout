@@ -28,10 +28,10 @@ ROLE = "reviewer"
 CRITERIA = ("ac-1", "ac-2")
 JUSTIFICATION = "Only wording in the guide changed; no behaviour is touched."
 REJECTION = "The change alters documented behaviour."
-STEPS = ["run", "apply", "check", "post_clean", "post_blocking", "keep", "teardown"]
+STEPS = ["run", "apply", "check", "stage_evidence", "post_clean", "post_blocking", "teardown"]
 STEPS_SPEC = [
-    "criteria", "run", "apply", "check", "post_clean", "post_blocking", "post_clean_reject",
-    "post_blocking_reject", "keep", "teardown",
+    "criteria", "run", "apply", "check", "stage_evidence", "post_clean", "post_blocking",
+    "post_clean_reject", "post_blocking_reject", "teardown",
 ]
 REFUSED = 64
 
@@ -222,7 +222,21 @@ def test_the_printed_object_pins_the_head_and_the_lines_hold_nothing_to_substitu
     if scanner:
         assert "--records" not in tokens["hits"] and "--records-out" not in tokens["hits"]
     assert (repo in tokens["run"]) and _value(tokens["post_clean"], "--repo") == repo
-    assert _value(tokens["keep"], "--repo") == repo
+    assert _value(tokens["stage_evidence"], "--repo") == repo
+    assert "keep" not in steps and "keep-evidence" not in " ".join(
+        item["line"] for item in payload["lines"]
+    )
+    # Staged before the first post step, with the files keep-evidence was given before.
+    assert steps.index("stage_evidence") < steps.index("post_clean")
+    staged_files = [
+        tokens["stage_evidence"][i + 1]
+        for i, token in enumerate(tokens["stage_evidence"]) if token == "--file"
+    ]
+    files = payload["files"]
+    assert staged_files == [
+        files["findings"], files["judged"], files["dropped"], files["records"],
+        *([files["coverage"]] if spec else []), *([files["scanner_input"]] if scanner else []),
+    ]
 
 
 #: The reject variants of the post exist under a spec only.
@@ -281,14 +295,25 @@ def test_every_printed_line_runs_as_written_in_order(world, tmp_path, capsys, ro
         )
         assert json.loads(Path(files["hits_judged"]).read_text(encoding="utf-8"))["findings"]
     assert world.host.posted and world.host.head_sha in world.host.last_body
-    assert results["keep"]["comment_id_source"] == "review record"
-    assert results["keep"]["comment_id"] == str(world.host.posted[-1]["id"])
-    kept = {entry["name"] for entry in results["keep"]["files"]}
-    assert kept == {
+    # The post that lands keeps the staged set under its comment; a post that does not
+    # land (a refused clean post) leaves it for the next one.
+    posts = {
+        step: result for step, result in results.items()
+        if step.startswith("post") and "evidence" in result
+    }
+    reports = [result["evidence"] for result in posts.values()]
+    kept_reports = [r for r in reports if r["result"] == "kept"]
+    assert len(kept_reports) == 1
+    kept_post = next(r for r in posts.values() if r["evidence"]["result"] == "kept")
+    assert kept_reports[0]["comment_id"] == str(kept_post["verified_id"])
+    expected_names = {
         "findings.json", "judged.json", "dropped.json", "records.txt",
         *(["coverage.json"] if spec else []),
         *(["scanner-input.json"] if scanner else []),
     }
+    assert {entry["name"] for entry in kept_reports[0]["files"]} == expected_names
+    assert {p.name for p in Path(kept_reports[0]["directory"]).iterdir()} == expected_names
+    assert all(r["result"] in ("kept", "none_staged") for r in reports)
     if reject:
         assert REJECTION in world.host.last_body
     assert not Path(payload["manifest"]).parent.exists()
@@ -315,8 +340,9 @@ def test_the_spec_lines_carry_the_spec_and_the_reject_variants_name_the_reason_f
         assert tokens[reject] == [
             *tokens[plain], "--reject-justification-file", files["reject_reason"]
         ]
-    assert _value(tokens["keep"], "--file") == files["findings"]
-    assert files["coverage"] in tokens["keep"] and files["scanner_input"] in tokens["keep"]
+    assert _value(tokens["stage_evidence"], "--file") == files["findings"]
+    assert files["coverage"] in tokens["stage_evidence"]
+    assert files["scanner_input"] in tokens["stage_evidence"]
 
 
 def test_the_scanner_step_lists_hits_without_touching_the_judged_or_dropped_files(
@@ -333,7 +359,7 @@ def test_the_scanner_step_lists_hits_without_touching_the_judged_or_dropped_file
     assert files["judged"] not in tokens["hits"] and files["dropped"] not in tokens["hits"]
     for step in ("apply", "post_clean", "post_blocking"):
         assert _value(tokens[step], "--scanner-input") == files["scanner_input"]
-    assert files["scanner_input"] in tokens["keep"]
+    assert files["scanner_input"] in tokens["stage_evidence"]
 
 
 def test_the_role_binds_the_lines_and_the_caller_binds_the_host_read(world, tmp_path, capsys):
@@ -345,8 +371,8 @@ def test_the_role_binds_the_lines_and_the_caller_binds_the_host_read(world, tmp_
     tokens = _tokens(payload)
     for step in ("run", "post_clean", "post_blocking"):
         assert _value(tokens[step], "--caller") == "invented-role"
-    assert tokens["keep"][:3] == ["loadout-review", "keep-evidence", "--caller"]
-    assert _value(tokens["keep"], "--caller") == "invented-role"
+    assert tokens["stage_evidence"][:3] == ["loadout-review", "stage-evidence", "--caller"]
+    assert _value(tokens["stage_evidence"], "--caller") == "invented-role"
     assert all("reviewer" not in item["line"].split() for item in payload["lines"])
 
 

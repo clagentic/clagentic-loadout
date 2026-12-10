@@ -91,44 +91,57 @@ def add_keep_evidence_parser(subparsers: Any, *, caller_help: str) -> None:
     )
 
 
-class _Refused(Exception):
-    pass
+class Refused(Exception):
+    """An input is unusable; nothing was written. Shared with `stage-evidence`."""
 
 
-def _refuse(message: str) -> int:
+def refuse(message: str) -> int:
     print(f"loadout-review: {message}", file=sys.stderr)
     return EXIT_REFUSED
 
 
-def _check_repo(value: str) -> str:
+def check_repo(value: str) -> str:
     parts = value.strip().split("/")
     if len(parts) != 2 or not all(
         part and _NAME_RE.match(part) and part not in _RESERVED_NAMES for part in parts
     ):
-        raise _Refused(
+        raise Refused(
             f"--repo must be OWNER/NAME with each part made of letters, digits, '.', '_' or "
             f"'-' and neither part '.' or '..', got {value!r}"
         )
     return "/".join(parts)
 
 
-def _read_files(paths: list[str]) -> dict[str, bytes]:
+def check_target(repo_value: str, pr: int, head_sha: str) -> str:
+    """The checked ``owner/name`` of *repo_value*; *pr* and *head_sha* are checked too."""
+    repo = check_repo(repo_value)
+    if pr <= 0:
+        raise Refused(f"--pr must be a positive integer, got {pr!r}")
+    if not is_full_sha(head_sha):
+        raise Refused(
+            f"--head-sha must be a full commit sha (40 or 64 lowercase hex digits), got "
+            f"{head_sha!r}"
+        )
+    return repo
+
+
+def read_files(paths: list[str]) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
     named: dict[str, str] = {}
     for raw in paths:
         path = Path(raw).expanduser()
         if path.name in ("", ".", ".."):
-            raise _Refused(f"--file {raw!r} does not name a file")
+            raise Refused(f"--file {raw!r} does not name a file")
         resolved = str(path.resolve())
         if path.name in named:
-            raise _Refused(
+            raise Refused(
                 f"two --file values have the file name {path.name!r}: {named[path.name]!r} "
                 f"and {resolved!r}"
             )
         try:
             data = path.read_bytes()
         except OSError as exc:
-            raise _Refused(f"cannot read --file {resolved!r}: {exc}") from exc
+            raise Refused(f"cannot read --file {resolved!r}: {exc}") from exc
         named[path.name] = resolved
         files[path.name] = data
     return files
@@ -138,21 +151,21 @@ def _comment_id(
     args: argparse.Namespace, repo: str, caller: str, config_root
 ) -> tuple[str, str]:
     if args.comment_id is not None and COMMENT_ID_RE.match(args.comment_id) is None:
-        raise _Refused(f"--comment-id must be decimal digits, got {args.comment_id!r}")
+        raise Refused(f"--comment-id must be decimal digits, got {args.comment_id!r}")
     root = review_records_root(config_root=config_root)
     try:
         records = find_review_records(root, head=args.head_sha, repo=repo, pr=args.pr, role=caller)
     except StoreError as exc:
-        raise _Refused(str(exc)) from exc
+        raise Refused(str(exc)) from exc
     if args.comment_id is None:
         if not records:
-            raise _Refused(
+            raise Refused(
                 f"no review record under {str(root)!r} for repo {repo!r}, pr {args.pr}, role "
                 f"{caller!r} at head {args.head_sha}; post the review first"
             )
         return records[0]["comment_id"], "review record"
     if args.comment_id not in {record["comment_id"] for record in records}:
-        raise _Refused(
+        raise Refused(
             f"--comment-id {args.comment_id!r} is not on a review record of caller {caller!r} "
             f"for repo {repo!r}, pr {args.pr} at head {args.head_sha} under {str(root)!r}; "
             f"evidence is kept only for a review this caller posted"
@@ -164,26 +177,19 @@ def run_keep_evidence(args: argparse.Namespace, *, caller: str, config_root=None
     """*caller* is the identity-bound caller; the review records it owns are the only
     comments whose evidence is written."""
     try:
-        repo = _check_repo(args.repo)
-        if args.pr <= 0:
-            raise _Refused(f"--pr must be a positive integer, got {args.pr!r}")
-        if not is_full_sha(args.head_sha):
-            raise _Refused(
-                f"--head-sha must be a full commit sha (40 or 64 lowercase hex digits), got "
-                f"{args.head_sha!r}"
-            )
+        repo = check_target(args.repo, args.pr, args.head_sha)
         if args.role is not None and args.role != caller:
-            raise _Refused(
+            raise Refused(
                 f"--role {args.role!r} differs from the bound caller {caller!r}; evidence is "
                 f"kept only for the caller's own reviews"
             )
-        files = _read_files(args.files)
+        files = read_files(args.files)
         comment_id, source = _comment_id(args, repo, caller, config_root)
         directory = keep_files(
             review_evidence_root(config_root=config_root), args.head_sha, comment_id, files
         )
-    except (_Refused, StoreError) as exc:
-        return _refuse(str(exc))
+    except (Refused, StoreError) as exc:
+        return refuse(str(exc))
     print(
         json.dumps(
             {

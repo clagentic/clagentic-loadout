@@ -684,6 +684,7 @@ def test_a_gate_verb_entry_is_not_sandboxed_a_second_time(
         (("loadout-push", "--caller", "builder"), True),
         (("loadout-review", "post", "--caller", "reviewer"), True),
         (("loadout-review", "keep-evidence", "--caller", "reviewer"), False),
+        (("loadout-review", "stage-evidence", "--caller", "reviewer"), False),
         (("loadout-review-post", "--caller", "reviewer"), True),
         (("loadout-review",), False),
         (("loadout-review", "run", "--caller", "reviewer"), False),
@@ -697,6 +698,19 @@ def test_a_gate_verb_entry_is_not_sandboxed_a_second_time(
 )
 def test_only_the_declared_gate_store_verbs_are_recognised(argv: tuple[str, ...], expected: bool) -> None:
     assert gate_verbs.is_gate_verb(argv) is expected
+
+
+def test_the_gate_store_verbs_are_exactly_the_declared_ones_and_no_evidence_verb_is_among_them() -> None:
+    assert gate_verbs.GATE_STORE_VERBS == (
+        ("clagentic-loadout", "test", "run"),
+        ("clagentic-loadout", "lint", "run"),
+        ("clagentic-loadout", "build", "run"),
+        ("clagentic-loadout", "push"),
+        ("loadout-push",),
+        ("loadout-review", "post"),
+        ("loadout-review-post",),
+    )
+    assert not any("evidence" in entry for entry in gate_verbs.excluded_commands())
 
 
 def test_the_declared_verbs_are_real_entry_points() -> None:

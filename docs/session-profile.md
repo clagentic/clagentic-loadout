@@ -130,7 +130,10 @@ the sandbox can read, so run outside the sandbox it would let a caller escape th
 bound by naming a credential path. It stays inside the sandbox, and writes the store only where a
 role layer grants a write root on it (the reviewer roles'). It binds its caller like `post`
 (`--caller`, `--identity-dir`) and keeps evidence only for a comment on that caller's own review
-records. An excluded command is not
+records. `loadout-review stage-evidence` is not excluded either: it writes only a staged-evidence
+directory beside the staged review body, which the sandbox can write, and `loadout-review post`
+(already excluded) moves that set into the store under the comment it verifies, reading only
+that computed directory. An excluded command is not
 rewritten with a shell prefix, so an exported `CLAGENTIC_IDENTITY_DIR` does not reach it; every
 gate-store verb that binds a caller takes `--identity-dir PATH` (`loadout-push`,
 `clagentic-loadout push`, `loadout-review post` and `loadout-review-post`) and binds with it as

@@ -34,6 +34,10 @@ one to post its judgement, and nothing else:
   keep-evidence
         offline, but binds the caller like `post`: the review's files are kept by the
         id of one of that caller's own review records (review.keep_evidence_verb).
+  stage-evidence
+        offline, binds the caller like `post`: the review's files are staged in a
+        computed directory, and `post` keeps them under the comment it verifies
+        (review.stage_evidence_verb).
 
 Both bind --caller to the attested invoking identity before any I/O, exactly
 like every other verb. Profiles come from deployment config
@@ -114,6 +118,7 @@ from clagentic_loadout.review import (
     head_stage,
     keep_evidence_verb,
     procedure,
+    stage_evidence_verb,
     stage_verbs,
 )
 from clagentic_loadout.review import verb as review_post_verb
@@ -211,6 +216,7 @@ from clagentic_loadout.repo_config import TRACKED_GATE_RELATIVE_PATH
 from clagentic_loadout.sha import FULL_SHA_RE
 from clagentic_loadout.spec import removal_ledger, removals
 from clagentic_loadout.spec.model import is_spec_hash
+from clagentic_loadout.verdict_record.review_evidence import review_evidence_root
 from clagentic_loadout.transport.attestation import (
     AttestationError,
     Identity,
@@ -590,6 +596,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     procedure.add_procedure_parser(subparsers, add_common)
     apply_drops.add_apply_drops_parser(subparsers)
     keep_evidence_verb.add_keep_evidence_parser(subparsers, caller_help=caller_help)
+    stage_evidence_verb.add_stage_evidence_parser(subparsers, caller_help=caller_help)
     add_evaluate_parser(subparsers)
     return parser
 
@@ -2155,6 +2162,17 @@ def _post_command(
         dropped=dropped_as_given if dropped_as_given else evidence.get(KEY_DROPPED),
         chunks=loaded_meta.get("chunks"),
     )
+    # The comment is verified, so the evidence staged for this caller, repository, pull
+    # request and head is kept under its id; whatever happens to it is reported and never
+    # changes the exit code.
+    result["evidence"] = stage_evidence_verb.keep_staged_evidence(
+        stage_evidence_verb.staged_evidence_dir(
+            caller, f"{owner}/{repo}", args.pr, head_sha, env=stage_kwargs.get("env")
+        ),
+        evidence_root=review_evidence_root(config_root=config_root),
+        head_sha=head_sha,
+        comment_id=str(posted["verified_id"]),
+    )
     if guidance is not None:
         result[KEY_GUIDANCE] = {
             **guidance,
@@ -2259,16 +2277,24 @@ def main(
         return stage_verbs.run_check_drops(args)
     if args.command == "apply-drops":
         return apply_drops.run_apply_drops(args)
-    if args.command == "keep-evidence":
+    if args.command in ("keep-evidence", "stage-evidence"):
         # Bound before any file read or store access, like `post`.
         try:
-            caller, _, _ = _fold_and_bind(args, identity_provider)
+            caller, identity, _ = _fold_and_bind(args, identity_provider)
+            stage_env = staging_kwargs(identity).get("env")
         except ReviewCliError as exc:
             print(f"loadout-review: {exc}", file=sys.stderr)
             return exc.code
         except CallerBindingError as exc:
             print(f"loadout-review: {exc}", file=sys.stderr)
             return EXIT_CALLER_INVOKER_MISMATCH
+        except AttestationError as exc:
+            print(
+                f"loadout-review: attested-identity resolution FAILED -- {exc}", file=sys.stderr
+            )
+            return EXIT_CALLER_INVOKER_MISMATCH
+        if args.command == "stage-evidence":
+            return stage_evidence_verb.run_stage_evidence(args, caller=caller, env=stage_env)
         return keep_evidence_verb.run_keep_evidence(args, caller=caller, config_root=config_root)
 
     try:
