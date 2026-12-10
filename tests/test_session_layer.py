@@ -37,6 +37,14 @@ def _is_local(address: str) -> bool:
     return address == LOCAL
 
 
+def _refusing_local(_address):
+    raise AssertionError("must not bind-test an address without interface visibility")
+
+
+def _refusing_resolver(_host):
+    raise AssertionError("must not resolve without interface visibility")
+
+
 BASE = {
     "scratch_root": "/srv/scratch/{role}",
     "hosts": ["api.example.test:443"],
@@ -52,7 +60,9 @@ BASE = {
 }
 
 
-def run_layer(tmp_path, capsys, section, *extra, role="role-a", resolver=_resolver, review=None):
+def run_layer(
+    tmp_path, capsys, section, *extra, role="role-a", resolver=_resolver, review=None, visible=True
+):
     cfg = tmp_path / "cfg"
     cfg.mkdir(exist_ok=True)
     doc = {} if section is None else {"session_profile": section}
@@ -64,7 +74,8 @@ def run_layer(tmp_path, capsys, section, *extra, role="role-a", resolver=_resolv
         config_root=cfg,
         runtime_base=tmp_path / "rt",
         resolver=resolver,
-        is_local=_is_local,
+        is_local=_is_local if visible else _refusing_local,
+        has_visibility=lambda: visible,
     )
     out = capsys.readouterr()
     return rc, out.out, out.err
@@ -338,6 +349,59 @@ def test_pin_same_host_false_emits_no_address_entry_and_no_resolution(tmp_path, 
     layer, err = built(tmp_path, capsys, section, resolver=refusing)
     assert layer["sandbox"]["network"]["allowedDomains"] == ["api.example.test:443", "git.example.test:443"]
     assert "warning" not in err
+
+
+API, GIT = "api.example.test:443", "git.example.test:443"
+
+
+@pytest.mark.parametrize(
+    "pin,steps",
+    [
+        # visible build records; a blind build reads it, resolving nothing, with the same layer
+        (True, [(True, [API], [f"{LOCAL}:443"], None), (False, [API], [f"{LOCAL}:443"], "pins.json")]),
+        # a blind build with no record: no pin, a warning naming host and cause
+        (True, [(False, [API], [], "no record exists")]),
+        # a visible build keeps the record entries of hosts it did not compute
+        (
+            True,
+            [
+                (True, [API], [f"{LOCAL}:443"], None),
+                (True, [GIT], [], None),
+                (False, [API, GIT], [f"{LOCAL}:443"], "pins.json"),
+            ],
+        ),
+        # pin_same_host false: nothing resolved, read or written, visible or not
+        (False, [(True, [API], [], None), (False, [API], [], None)]),
+    ],
+    ids=["record-then-blind", "blind-no-record", "record-keeps-other-hosts", "pin-off"],
+)
+def test_pin_record_rows(tmp_path, capsys, pin, steps):
+    first_layer = None
+    for visible, hosts, expected_extra, fragment in steps:
+        section = copy.deepcopy(BASE)
+        section.update(hosts=hosts, roles={"role-a": {}}, pin_same_host=pin)
+        resolver = _resolver if visible and pin else _refusing_resolver
+        layer, err = built(tmp_path, capsys, section, visible=visible, resolver=resolver)
+        assert layer["sandbox"]["network"]["allowedDomains"] == [*hosts, *expected_extra]
+        if fragment:
+            assert fragment in err
+        if visible and first_layer is None:
+            first_layer = layer
+        elif first_layer is not None and not visible and hosts == [API]:
+            assert layer == first_layer
+    if not pin:
+        assert not (tmp_path / "cfg" / "state").exists()
+
+
+def test_unwritable_pin_record_warns_and_keeps_the_layer(tmp_path, capsys, monkeypatch):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file where the record directory belongs", encoding="utf-8")
+    monkeypatch.setenv("CLAGENTIC_LOADOUT_SESSION_PINS_DIR", str(blocker / "pins"))
+    section = copy.deepcopy(BASE)
+    section["roles"] = {"role-a": {}}
+    layer, err = built(tmp_path, capsys, section)
+    assert layer["sandbox"]["network"]["allowedDomains"] == ["api.example.test:443", f"{LOCAL}:443"]
+    assert "pin record" in err and "could not be written" in err
 
 
 @pytest.mark.parametrize(

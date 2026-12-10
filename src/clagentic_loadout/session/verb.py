@@ -48,7 +48,7 @@ from clagentic_loadout.session.config import (
     load_session_profile,
 )
 from clagentic_loadout.session.layer import BuiltLayer, build_layer
-from clagentic_loadout.session.pin import LocalCheck, Resolver
+from clagentic_loadout.session.pin import LocalCheck, Resolver, VisibilityCheck
 from clagentic_loadout.update.channel import LIVE_CHANNEL, ChannelError, resolve_channel
 from clagentic_loadout.update.data_dir import DataDirError, channel_bin_dir, resolve_data_dir
 
@@ -140,6 +140,7 @@ def _load_and_build(
     config_root: str | Path | None,
     resolver: Resolver | None,
     is_local: LocalCheck | None,
+    has_visibility: VisibilityCheck | None,
 ) -> tuple[SessionProfile, BuiltLayer] | int:
     """The profile and built layer, or an exit code once the problem is reported."""
     if not launcher.valid_role(role):
@@ -154,7 +155,12 @@ def _load_and_build(
         for key in loaded.profile.unknown_keys:
             _say(f"ignoring unknown key {CONFIG_SECTION}.{key} in {loaded.config_path}")
         built = build_layer(
-            loaded.profile, role, resolver=resolver, is_local=is_local, config_root=config_root
+            loaded.profile,
+            role,
+            resolver=resolver,
+            is_local=is_local,
+            has_visibility=has_visibility,
+            config_root=config_root,
         )
     except SessionConfigError as exc:
         _say(f"config error: {exc}")
@@ -202,6 +208,7 @@ def main(
     runtime_base: str | Path | None = None,
     resolver: Resolver | None = None,
     is_local: LocalCheck | None = None,
+    has_visibility: VisibilityCheck | None = None,
     exec_fn: ExecFn | None = None,
 ) -> int:
     """CLI entrypoint. Returns the process exit code (`launch` does not return
@@ -223,7 +230,11 @@ def main(
         return EXIT_USAGE
 
     prepared = _load_and_build(
-        args.role, config_root=config_root, resolver=resolver, is_local=is_local
+        args.role,
+        config_root=config_root,
+        resolver=resolver,
+        is_local=is_local,
+        has_visibility=has_visibility,
     )
     if isinstance(prepared, int):
         return prepared

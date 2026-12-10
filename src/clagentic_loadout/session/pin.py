@@ -10,11 +10,28 @@ the real entry point with synthetic names and documentation addresses.
 from __future__ import annotations
 
 import ipaddress
+import json
+import os
+import re
 import socket
+from pathlib import Path
 from typing import Callable, Sequence
+
+from clagentic_loadout.artifact_store import StoreKind
 
 Resolver = Callable[[str], Sequence[str]]
 LocalCheck = Callable[[str], bool]
+VisibilityCheck = Callable[[], bool]
+
+RECORD_FILE = "pins.json"
+RECORD_VERSION = 1
+_RECORD_STORE = StoreKind(
+    label="session pin record",
+    env_var="CLAGENTIC_LOADOUT_SESSION_PINS_DIR",
+    section="session_pins",
+    key="dir",
+    default_subdir="session-pins",
+)
 
 
 def split_host_port(entry: str) -> tuple[str, str | None]:
@@ -57,21 +74,47 @@ def system_is_local(address: str) -> bool:
     return True
 
 
+def system_has_visibility() -> bool:
+    """Whether this process can see the machine's own addresses: at least one
+    network interface that is not loopback. A sandbox network namespace holds
+    only loopback, where resolution and a bind test answer differently from the
+    host, so a build there must not compute pins. Loopback is judged by name
+    (``lo``, ``lo0``, ...), the one form every platform's interface listing
+    gives. When the interfaces cannot be listed the check answers True: the
+    build then computes pins exactly as it always did."""
+    try:
+        names = [name for _, name in socket.if_nameindex()]
+    except (OSError, AttributeError):
+        return True
+    return any(not re.fullmatch(r"lo\d*", name) for name in names)
+
+
 def _address_entry(address: str, port: str) -> str:
     return f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
 
 
-def pinned_entries(
+def _pinnable(entry: str) -> tuple[str, str | None] | None:
+    """(host, port) of a listed *entry* that names one address to pin, None for
+    an empty host or a wildcard pattern."""
+    host, port = split_host_port(entry)
+    if not host or host.startswith("*"):
+        return None
+    return host, port
+
+
+def computed_pins(
     hosts: Sequence[str], resolver: Resolver, is_local: LocalCheck
-) -> tuple[list[str], list[str]]:
-    """(address entries, warnings) for the listed *hosts*. Wildcard patterns are
-    skipped: they name no single address to resolve."""
-    entries: list[str] = []
+) -> tuple[dict[str, list[str]], list[str]]:
+    """({listed entry: its address entries}, warnings). A host that resolves but
+    is not this machine's, or lists no port, maps to an empty list: it was
+    computed. A host that does not resolve is absent from the mapping."""
+    pins: dict[str, list[str]] = {}
     warnings: list[str] = []
     for entry in hosts:
-        host, port = split_host_port(entry)
-        if not host or host.startswith("*"):
+        parsed = _pinnable(entry)
+        if parsed is None:
             continue
+        host, port = parsed
         try:
             addresses = list(resolver(host))
         except OSError as exc:
@@ -79,6 +122,7 @@ def pinned_entries(
                 f"host {entry!r} does not resolve ({exc}); kept by name, no address entry"
             )
             continue
+        pins[entry] = []
         local = [a for a in addresses if is_local(a)]
         if not local:
             continue
@@ -90,6 +134,108 @@ def pinned_entries(
             continue
         for address in local:
             pinned = _address_entry(address, port)
+            if pinned not in pins[entry]:
+                pins[entry].append(pinned)
+    return pins, warnings
+
+
+def _flatten(pins: dict[str, list[str]], hosts: Sequence[str]) -> list[str]:
+    entries: list[str] = []
+    for entry in hosts:
+        for pinned in pins.get(entry, ()):
             if pinned not in entries:
                 entries.append(pinned)
-    return entries, warnings
+    return entries
+
+
+def pinned_entries(
+    hosts: Sequence[str], resolver: Resolver, is_local: LocalCheck
+) -> tuple[list[str], list[str]]:
+    """(address entries, warnings) for the listed *hosts*, computed by live
+    resolution. Wildcard patterns are skipped: they name no single address to
+    resolve."""
+    pins, warnings = computed_pins(hosts, resolver, is_local)
+    return _flatten(pins, hosts), warnings
+
+
+def pin_record_path(*, config_root: str | Path | None = None) -> Path:
+    """The pin record file, under loadout's state root (environment variable,
+    then the ``session_pins.dir`` user config key, then
+    ``<user config root>/state/session-pins``). Not created here."""
+    from clagentic_loadout.artifact_store import resolve_root
+
+    return resolve_root(_RECORD_STORE, config_root=config_root) / RECORD_FILE
+
+
+def _read_record(path: Path) -> tuple[dict[str, list[str]], str | None]:
+    """(record entries, problem). A missing or unreadable record is an empty
+    record plus a sentence naming what was found."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, "it does not exist"
+    except (OSError, ValueError) as exc:
+        return {}, f"it cannot be read ({exc})"
+    hosts = doc.get("hosts") if isinstance(doc, dict) else None
+    if not isinstance(hosts, dict):
+        return {}, "it holds no hosts mapping"
+    entries = {
+        key: list(value)
+        for key, value in hosts.items()
+        if isinstance(value, list) and all(isinstance(item, str) for item in value)
+    }
+    return entries, None
+
+
+def _write_record(path: Path, entries: dict[str, list[str]]) -> None:
+    from clagentic_loadout.review.atomic_io import write_bytes_atomic
+
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    payload = json.dumps({"version": RECORD_VERSION, "hosts": entries}, indent=2, sort_keys=True)
+    write_bytes_atomic(path, payload.encode("utf-8") + b"\n", mode=0o644)
+    os.chmod(path, 0o644)
+
+
+def pins_for_layer(
+    hosts: Sequence[str],
+    resolver: Resolver,
+    is_local: LocalCheck,
+    *,
+    record_path: Path,
+    has_visibility: Callable[[], bool],
+) -> tuple[list[str], list[str]]:
+    """(address entries, warnings) for a layer build.
+
+    A build that can see this machine's addresses computes the pins and records
+    them at *record_path* (replacing the entries of the hosts it computed, keeping
+    the rest). A build that cannot (``has_visibility`` False) neither resolves nor
+    binds: it takes each listed host's pins from the record and warns, naming the
+    record. A listed host with no record entry gets no pin and a warning."""
+    if has_visibility():
+        pins, warnings = computed_pins(hosts, resolver, is_local)
+        if pins:
+            known, _ = _read_record(record_path)
+            merged = {**known, **pins}
+            if merged != known or not record_path.exists():
+                try:
+                    _write_record(record_path, merged)
+                except OSError as exc:
+                    warnings.append(f"pin record {str(record_path)!r} could not be written: {exc}")
+        return _flatten(pins, hosts), warnings
+
+    listed = [e for e in hosts if _pinnable(e) is not None]
+    if not listed:
+        return [], []
+    known, problem = _read_record(record_path)
+    warnings = [
+        f"this network namespace has no non-loopback interface, so same-host pins are not "
+        f"computed; pins were read from the record {str(record_path)!r}"
+        + (f" ({problem})" if problem else "")
+    ]
+    for entry in listed:
+        if entry not in known:
+            warnings.append(
+                f"host {entry!r}: the pin could not be computed in this network namespace "
+                f"and no record exists for it in {str(record_path)!r}; no address entry is added"
+            )
+    return _flatten(known, hosts), warnings
