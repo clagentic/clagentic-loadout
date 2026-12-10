@@ -28,10 +28,12 @@ one to post its judgement, and nothing else:
   procedure
         binds the caller like `stage`, stages the head, and prints the review steps
         as command lines that run as written (review.procedure).
-  apply-drops, keep-evidence
+  apply-drops
         offline, no caller: the reviewer's drop records become the files `post`
-        reads (review.apply_drops), and the review's files are kept by comment id
-        (review.keep_evidence_verb).
+        reads (review.apply_drops).
+  keep-evidence
+        offline, but binds the caller like `post`: the review's files are kept by the
+        id of one of that caller's own review records (review.keep_evidence_verb).
 
 Both bind --caller to the attested invoking identity before any I/O, exactly
 like every other verb. Profiles come from deployment config
@@ -587,7 +589,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     stage_verbs.add_stage_parsers(subparsers, add_common)
     procedure.add_procedure_parser(subparsers, add_common)
     apply_drops.add_apply_drops_parser(subparsers)
-    keep_evidence_verb.add_keep_evidence_parser(subparsers)
+    keep_evidence_verb.add_keep_evidence_parser(subparsers, caller_help=caller_help)
     add_evaluate_parser(subparsers)
     return parser
 
@@ -624,6 +626,19 @@ def _bind_caller(
     caller = args.caller if args.caller is not None else identity.subject
     bind_caller(caller, caller_explicit=True, identity=identity)
     return caller, identity
+
+
+def _fold_and_bind(
+    args: argparse.Namespace, identity_provider
+) -> tuple[str, Identity, dict[str, str] | None]:
+    """Fold --identity-dir once, before any resolution or mint (a conflict with the
+    variable refuses here, naming both sources), then bind the caller."""
+    try:
+        identity_env = folded_identity_env(getattr(args, "identity_dir", None))
+    except IdentityError as exc:
+        _fail(f"attested-identity resolution FAILED -- {exc}", EXIT_CALLER_INVOKER_MISMATCH)
+    caller, identity = _bind_caller(args, identity_provider, identity_env)
+    return caller, identity, identity_env
 
 
 def _origin_url(repo_path: Path) -> str:
@@ -2245,19 +2260,22 @@ def main(
     if args.command == "apply-drops":
         return apply_drops.run_apply_drops(args)
     if args.command == "keep-evidence":
-        return keep_evidence_verb.run_keep_evidence(args, config_root=config_root)
+        # Bound before any file read or store access, like `post`.
+        try:
+            caller, _, _ = _fold_and_bind(args, identity_provider)
+        except ReviewCliError as exc:
+            print(f"loadout-review: {exc}", file=sys.stderr)
+            return exc.code
+        except CallerBindingError as exc:
+            print(f"loadout-review: {exc}", file=sys.stderr)
+            return EXIT_CALLER_INVOKER_MISMATCH
+        return keep_evidence_verb.run_keep_evidence(args, caller=caller, config_root=config_root)
 
     try:
         owner, repo = _parse_owner_repo(args.repo)
         if args.pr <= 0:
             _fail(f"--pr must be a positive integer, got: {args.pr!r}", EXIT_USAGE)
-        # Folded once, before any resolution or mint: a conflict with the
-        # variable refuses here, naming both sources.
-        try:
-            identity_env = folded_identity_env(getattr(args, "identity_dir", None))
-        except IdentityError as exc:
-            _fail(f"attested-identity resolution FAILED -- {exc}", EXIT_CALLER_INVOKER_MISMATCH)
-        caller, identity = _bind_caller(args, identity_provider, identity_env)
+        caller, identity, identity_env = _fold_and_bind(args, identity_provider)
         repo_path = Path(args.repo_path) if args.repo_path else Path.cwd()
         platform = _resolve_platform(args, repo_path)
         if identity_env is not None and token_provider is None:

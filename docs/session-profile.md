@@ -125,10 +125,12 @@ The reviewer verbs that write a store a gate reads are gate-store verbs too, by 
 mechanism and without a child sandbox (they run no repository command): `loadout-review post`
 writes the review record and, through the review-post path, the verdict records;
 `loadout-review-post` writes the verdict records. `loadout-review keep-evidence` is not
-excluded: it binds no caller, so excluding it would let any role, a builder included, write the
-review-evidence store, which the sandbox denies today. It stays sandboxed until it binds its
-caller. A reviewer dispatched in-session under any role layer can therefore record its
-review without the layer granting a write root on those stores. An excluded command is not
+excluded: it copies the bytes of the files its caller names into the review-evidence store, which
+the sandbox can read, so run outside the sandbox it would let a caller escape the sandbox's read
+bound by naming a credential path. It stays inside the sandbox, and writes the store only where a
+role layer grants a write root on it (the reviewer roles'). It binds its caller like `post`
+(`--caller`, `--identity-dir`) and keeps evidence only for a comment on that caller's own review
+records. An excluded command is not
 rewritten with a shell prefix, so an exported `CLAGENTIC_IDENTITY_DIR` does not reach it; every
 gate-store verb that binds a caller takes `--identity-dir PATH` (`loadout-push`,
 `clagentic-loadout push`, `loadout-review post` and `loadout-review-post`) and binds with it as

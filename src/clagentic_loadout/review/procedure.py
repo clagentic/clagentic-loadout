@@ -80,7 +80,7 @@ def add_procedure_parser(
     procedure.add_argument(
         "--role",
         required=True,
-        help="The reviewer role, printed into the lines (--caller on run and post, --role on "
+        help="The reviewer role, printed into the lines (--caller on run, post and "
         "keep-evidence). It is an opaque word; no behaviour depends on it.",
     )
     procedure.add_argument(
@@ -279,8 +279,8 @@ def build_lines(inputs: ProcedureInputs) -> list[dict[str, str]]:
         add(STEP_POST_CLEAN_REJECT, *post("clean", *reject))
         add(STEP_POST_BLOCKING_REJECT, *post("blocking", *reject))
     keep = [
-        "loadout-review", "keep-evidence", "--repo", inputs.repo, "--pr", str(inputs.pr),
-        "--head-sha", inputs.head_sha, "--role", inputs.role,
+        "loadout-review", "keep-evidence", "--caller", inputs.role, "--repo", inputs.repo,
+        "--pr", str(inputs.pr), "--head-sha", inputs.head_sha,
     ]
     kept = [files["findings"], files["judged"], files["dropped"], files["records"]]
     if spec is not None:

@@ -345,7 +345,8 @@ def test_the_role_binds_the_lines_and_the_caller_binds_the_host_read(world, tmp_
     tokens = _tokens(payload)
     for step in ("run", "post_clean", "post_blocking"):
         assert _value(tokens[step], "--caller") == "invented-role"
-    assert _value(tokens["keep"], "--role") == "invented-role"
+    assert tokens["keep"][:3] == ["loadout-review", "keep-evidence", "--caller"]
+    assert _value(tokens["keep"], "--caller") == "invented-role"
     assert all("reviewer" not in item["line"].split() for item in payload["lines"])
 
 

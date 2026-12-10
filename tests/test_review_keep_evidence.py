@@ -18,6 +18,7 @@ from clagentic_loadout.verdict_record.review_record import (
     review_records_root,
     write_review_record,
 )
+from tests._review_cli_support import identity_provider
 
 HEAD = "b" * 40
 OTHER_HEAD = "c" * 40
@@ -47,13 +48,22 @@ class Area:
         record["recorded_at"] = at
         write_review_record(review_records_root(), record)
 
-    def keep(self, *files: str, capsys, repo=REPO, head=HEAD, role="reviewer", extra=(), config_root=None):
+    def keep(
+        self, *files: str, capsys, repo=REPO, head=HEAD, role="reviewer", caller=None,
+        attested=None, extra=(), config_root=None,
+    ):
+        """The caller is the attested identity unless *attested* names another; *role*
+        None leaves --role off."""
+        caller = caller or role or "reviewer"
         argv = [
-            "keep-evidence", "--repo", repo, "--pr", "3", "--head-sha", head, "--role", role,
+            "keep-evidence", "--caller", caller, "--repo", repo, "--pr", "3", "--head-sha", head,
+            *(("--role", role) if role is not None else ()),
             *extra, *[arg for path in files for arg in ("--file", path)],
         ]
         capsys.readouterr()
-        code = review_cli.main(argv, config_root=config_root)
+        code = review_cli.main(
+            argv, config_root=config_root, identity_provider=identity_provider(attested or caller)
+        )
         captured = capsys.readouterr()
         lines = [line for line in captured.out.strip().splitlines() if line.startswith("{")]
         return code, (json.loads(lines[-1]) if lines else {}), captured.err
@@ -67,6 +77,7 @@ def area(tmp_path) -> Area:
 def test_an_explicit_comment_id_keeps_byte_identical_copies_and_reports_each(area, capsys):
     files = {"findings.json": b'{"a": 1}\n', "records.txt": BINARY, "scan.json": b""}
     paths = [area.file(name, data) for name, data in files.items()]
+    area.record("4242", at="2099-01-01T00:00:01Z")
 
     code, result, _ = area.keep(*paths, capsys=capsys, extra=("--comment-id", "4242"))
 
@@ -148,6 +159,7 @@ def test_an_unusable_file_is_refused_before_anything_is_written(area, capsys, ca
 
 
 def test_a_rerun_replaces_the_earlier_copy_as_a_whole(area, capsys):
+    area.record("5", at="2099-01-01T00:00:01Z")
     first = area.file("one.txt", b"first")
     code, _, _ = area.keep(first, area.file("two.txt"), capsys=capsys, extra=("--comment-id", "5"))
     assert code == 0
@@ -161,6 +173,7 @@ def test_a_rerun_replaces_the_earlier_copy_as_a_whole(area, capsys):
 
 
 def test_a_replacement_that_fails_leaves_the_earlier_copy_in_place(area, capsys, monkeypatch):
+    area.record("5", at="2099-01-01T00:00:01Z")
     area.keep(area.file("one.txt", b"first"), capsys=capsys, extra=("--comment-id", "5"))
     real_rename = os.rename
 
@@ -208,6 +221,7 @@ def test_the_evidence_root_follows_the_environment_then_the_setting_then_the_def
         "from-env": tmp_path / "from-env", "from-setting": tmp_path / "from-setting",
         "default": config / "state" / "review-evidence",
     }[expected]
+    area.record("9", at="2099-01-01T00:00:01Z")
 
     code, result, _ = area.keep(
         area.file("a.txt"), capsys=capsys, extra=("--comment-id", "9"), config_root=config
@@ -242,3 +256,52 @@ def test_a_comment_id_or_head_that_could_reach_a_path_is_refused(area, capsys, e
     code, _, err = area.keep(area.file("a.txt"), capsys=capsys, extra=extra, head=head)
 
     assert code == REFUSED and not area.evidence.exists()
+
+
+MISMATCH = review_cli.EXIT_CALLER_INVOKER_MISMATCH
+OWN_RECORD = "2099-01-01T00:00:01Z"
+
+
+@pytest.mark.parametrize(
+    "kwargs,extra,expected_code,fragments",
+    [
+        # The attested identity is not the caller: refused before any --file is read.
+        ({"attested": "builder"}, (), MISMATCH, ["builder", "reviewer"]),
+        # Another caller names the reviewer's recorded comment.
+        ({"role": None, "caller": "builder"}, ("--comment-id", "101"), REFUSED, ["'101'", "builder"]),
+        ({"role": "builder"}, ("--comment-id", "101"), REFUSED, ["'101'", "builder"]),
+        # --role differing from the bound caller names both.
+        ({"role": "security", "caller": "reviewer"}, (), REFUSED, ["'security'", "'reviewer'"]),
+        # The caller's own record, newest and by id, with --role omitted or equal.
+        ({"role": None}, (), 0, []),
+        ({"role": None}, ("--comment-id", "101"), 0, []),
+        ({"role": "reviewer"}, ("--comment-id", "101"), 0, []),
+    ],
+    ids=[
+        "attested-identity-is-not-the-caller", "other-caller-without-role",
+        "other-caller-with-role", "role-differs-from-caller", "own-newest",
+        "own-by-id-without-role", "own-by-id-with-role",
+    ],
+)
+def test_the_caller_is_bound_and_keeps_evidence_only_for_its_own_reviews(
+    area, capsys, kwargs, extra, expected_code, fragments
+):
+    area.record("101", at=OWN_RECORD)
+    assert area.keep(area.file("a.txt", b"original"), capsys=capsys)[0] == 0
+    kept = area.evidence / HEAD / "101" / "a.txt"
+    missing = str(area.root / "in" / "never-read.txt")
+
+    code, result, err = area.keep(
+        area.file("a.txt", b"replacement"),
+        *([missing] if expected_code == MISMATCH else []),
+        capsys=capsys, extra=extra, **kwargs,
+    )
+
+    assert code == expected_code
+    for fragment in fragments:
+        assert fragment in err
+    if expected_code == 0:
+        assert result["comment_id"] == "101" and kept.read_bytes() == b"replacement"
+    else:
+        assert result == {} and kept.read_bytes() == b"original"
+

@@ -1693,13 +1693,20 @@ inline record the `--record` argument number) of an unreadable or malformed file
 unknown record, an id that names no finding or hit, an id dropped twice, a tag on a
 dropped finding, a kept finding with no tag, or a spec record outside spec mode.
 
-**`keep-evidence --repo <owner/name> --pr <n> --head-sha <sha> --role <role>
-[--comment-id <id>] --file <path> [--file <path> ...]`** copies each file, byte for
-byte, to `<review evidence root>/<head sha>/<comment id>/<file name>`. Without
-`--comment-id` the comment id is the one on the newest [review record](#review-records)
-at `--head-sha` whose repository, pull request and role match (`comment_id_source` is
-then `review record`, else `argument`); with none it exits **64** naming the root, repo,
-pr, role and head. A missing or unreadable `--file`, or two `--file` values with one file
+**`keep-evidence --caller <role> [--identity-dir <path>] --repo <owner/name> --pr <n>
+--head-sha <sha> [--role <role>] [--comment-id <id>] --file <path> [--file <path> ...]`**
+copies each file, byte for byte, to `<review evidence root>/<head sha>/<comment id>/<file name>`.
+It binds `--caller` to the attested identity before any file or store is touched, as `post`
+does (`--identity-dir` is the argument form of `CLAGENTIC_IDENTITY_DIR`; a mismatch exits
+**7**), and keeps evidence only for a review that caller posted: the comment id is always on
+one of the bound caller's own [review records](#review-records) at `--head-sha` for the
+repository and pull request. Without `--comment-id` it is the newest such record
+(`comment_id_source` is then `review record`, else `argument`); with none it exits **64**
+naming the root, repo, pr, caller and head. A `--comment-id` that is not on one of those
+records exits **64**, and no other caller's evidence is touched. `--role` is kept for
+compatibility: when given it must equal the bound caller (else exit **64** naming both),
+and when omitted it is the bound caller. It is not a gate-store verb: it stays inside the shell
+sandbox, because it copies caller-named file bytes into a store the sandbox can read. A missing or unreadable `--file`, or two `--file` values with one file
 name, exits **64** before anything is written. Run again for the same comment it replaces
 the whole earlier copy, and the earlier copy survives any failure of the replacement.
 Standard output is one JSON object: `result` (`kept`), `directory`, `comment_id`,
@@ -1742,7 +1749,7 @@ of `{step, line}`:
 | `check` | `check-drops` against the manifest | always |
 | `post_clean`, `post_blocking` | `post --caller <role> ... --status clean` and `--status blocking` | always |
 | `post_clean_reject`, `post_blocking_reject` | the matching post line plus `--reject-justification-file <reject-reason file>` | with `--spec-hash` |
-| `keep` | `keep-evidence --role <role> --file ...` for the findings, judged, dropped and records files, the coverage file under a spec and the scanner input | always |
+| `keep` | `keep-evidence --caller <role> --file ...` for the findings, judged, dropped and records files, the coverage file under a spec and the scanner input | always |
 | `teardown` | `teardown --manifest <manifest>` | always |
 
 Every line is one physical line that runs as written: no placeholder, heredoc or shell

@@ -18,8 +18,9 @@ reviewer verbs, only the subcommands that write a store a gate reads are listed:
 the verdict records, ``loadout-review-post`` writes the verdict records. The rest of
 ``loadout-review`` (``run``, which runs the model, the read-only subcommands, and
 ``keep-evidence``) stays inside the sandbox, and no role gains a write root on any of
-these stores. ``keep-evidence`` binds no caller, so listing it would let any role,
-a builder included, write the kept review evidence store.
+these stores. ``keep-evidence`` stays inside because it copies the bytes of caller-named
+files into a store the sandbox can read: run outside the sandbox it would let a caller
+escape the sandbox's read bound.
 """
 
 from __future__ import annotations
