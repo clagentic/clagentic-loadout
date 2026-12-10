@@ -5,6 +5,7 @@ candidates, the commit range, and the engine that answered each run."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,8 @@ import pytest
 from clagentic_loadout.merge.verdict import parse_verdict_block
 from clagentic_loadout.review import cli as review_cli
 from clagentic_loadout.transport import provider_config
-from tests._review_cli_support import HEAD_SHA, Env
+from clagentic_loadout.verdict_record.review_evidence import REVIEW_EVIDENCE_DIR_ENV_VAR
+from tests._review_cli_support import HEAD_SHA, Env, identity_provider
 
 SEQUENCE = "1. Caller passes a path with a NUL byte. 2. The open() call raises. 3. The worker dies and the queue stalls."
 
@@ -320,3 +322,121 @@ def test_a_bare_findings_array_has_no_run_evidence(env, tmp_path, capsys):
     assert code == 0
     fence = parse_verdict_block(env.opener_state["posted_body"])
     assert "range" not in fence and "engines" not in fence
+
+
+# --- review evidence staged by `stage-evidence` and kept by `post` ---------------------
+
+SECRET = b"bytes-of-a-file-outside-the-staged-set"
+STAGED = {"findings.json": b'{"a": 1}\n', "records.txt": bytes(range(256)), "scan.json": b""}
+PR = "42"
+COMMENT_ID = "5"
+
+
+def _evidence_root() -> Path:
+    return Path(os.environ[REVIEW_EVIDENCE_DIR_ENV_VAR])
+
+
+def _stage(tmp_path, capsys, files=STAGED, *, caller="reviewer", head=HEAD_SHA) -> Path:
+    paths = []
+    for name, data in files.items():
+        path = tmp_path / "to-stage" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+        paths.append(path)
+    argv = [
+        "stage-evidence", "--caller", caller, "--repo", "some-owner/some-repo", "--pr", PR,
+        "--head-sha", head, *[arg for path in paths for arg in ("--file", str(path))],
+    ]
+    capsys.readouterr()
+    code = review_cli.main(argv, identity_provider=identity_provider(caller))
+    out = capsys.readouterr().out.strip().splitlines()
+    assert code == 0
+    return Path(json.loads(out[-1])["directory"])
+
+
+def _post_clean(env, tmp_path, capsys):
+    code, payload = _post(env, tmp_path, capsys, [], status="clean")
+    assert code == 0, payload
+    return payload
+
+
+def test_post_keeps_the_staged_set_under_the_verified_comment_and_removes_it(env, tmp_path, capsys):
+    staged = _stage(tmp_path, capsys)
+
+    payload = _post_clean(env, tmp_path, capsys)
+
+    kept = _evidence_root() / HEAD_SHA / COMMENT_ID
+    assert payload["evidence"] == {
+        "result": "kept", "directory": str(kept), "comment_id": COMMENT_ID,
+        "files": [{"name": n, "bytes": len(d)} for n, d in sorted(STAGED.items())],
+        "staged_removed": True,
+    }
+    assert {p.name: p.read_bytes() for p in kept.iterdir()} == STAGED
+    assert not staged.exists()
+
+
+def test_post_without_a_staged_set_reports_none_staged_and_changes_nothing_else(
+    env, tmp_path, capsys
+):
+    payload = _post_clean(env, tmp_path, capsys)
+
+    assert payload["evidence"] == {"result": "none_staged"}
+    assert payload["result"] == "posted" and not _evidence_root().exists()
+
+
+def _plant_symlink_entry(staged: Path, tmp_path: Path) -> str:
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(SECRET)
+    (staged / "records.txt").unlink()
+    (staged / "records.txt").symlink_to(outside)
+    return "records.txt"
+
+
+def _plant_hard_link_entry(staged: Path, tmp_path: Path) -> str:
+    os.link(staged / "findings.json", tmp_path / "second-name.json")
+    return "findings.json"
+
+
+def _plant_symlinked_directory(staged: Path, tmp_path: Path) -> str:
+    aside = tmp_path / "aside"
+    staged.rename(aside)
+    staged.symlink_to(aside)
+    return str(staged)
+
+
+@pytest.mark.parametrize(
+    "plant,check",
+    [
+        (_plant_symlink_entry, "cannot be opened without following a link"),
+        (_plant_hard_link_entry, "has 2 hard links"),
+        (_plant_symlinked_directory, "is not a plain directory"),
+    ],
+    ids=["symlink-entry", "hard-linked-entry", "symlinked-directory"],
+)
+def test_a_staged_set_that_fails_a_check_keeps_nothing_and_stays_in_place(
+    env, tmp_path, capsys, monkeypatch, plant, check
+):
+    staged = _stage(tmp_path, capsys)
+    entry = plant(staged, tmp_path)
+    read = []
+    real_read = os.read
+    monkeypatch.setattr(os, "read", lambda fd, n: read.append(real_read(fd, n)) or read[-1])
+
+    payload = _post_clean(env, tmp_path, capsys)
+
+    evidence = payload["evidence"]
+    assert evidence["result"] == "not_kept" and evidence["entry"] == entry
+    assert check in evidence["check"]
+    assert not (_evidence_root() / HEAD_SHA).exists()
+    assert staged.is_symlink() or sorted(p.name for p in staged.iterdir()) == sorted(STAGED)
+    assert not any(SECRET in chunk for chunk in read)
+    assert payload["result"] == "posted"
+
+
+def test_a_set_staged_by_another_caller_is_not_kept(env, tmp_path, capsys):
+    other = _stage(tmp_path, capsys, caller="builder")
+
+    payload = _post_clean(env, tmp_path, capsys)
+
+    assert payload["evidence"] == {"result": "none_staged"}
+    assert other.is_dir() and not _evidence_root().exists()

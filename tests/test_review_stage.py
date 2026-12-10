@@ -419,7 +419,7 @@ def test_a_repository_whose_name_starts_with_a_dot_stages_tears_down_and_checks_
 
 @pytest.mark.parametrize(
     "subcommand",
-    ["stage", "teardown", "check-drops", "apply-drops", "keep-evidence", "procedure"],
+    ["stage", "teardown", "check-drops", "apply-drops", "keep-evidence", "stage-evidence", "procedure"],
 )
 @pytest.mark.parametrize("flag", ["--help", "--version"])
 def test_the_new_subcommands_answer_help_and_version(subcommand, flag, capsys):

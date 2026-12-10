@@ -69,9 +69,32 @@ class Area:
         return code, (json.loads(lines[-1]) if lines else {}), captured.err
 
 
+    def stage(
+        self, *files: str, capsys, repo=REPO, head=HEAD, caller="reviewer", attested=None,
+        extra=(),
+    ):
+        """`stage-evidence` for *caller*, attested as *attested* when that differs."""
+        argv = [
+            "stage-evidence", "--caller", caller, "--repo", repo, "--pr", "3", "--head-sha", head,
+            *extra, *[arg for path in files for arg in ("--file", path)],
+        ]
+        capsys.readouterr()
+        code = review_cli.main(argv, identity_provider=identity_provider(attested or caller))
+        captured = capsys.readouterr()
+        lines = [line for line in captured.out.strip().splitlines() if line.startswith("{")]
+        return code, (json.loads(lines[-1]) if lines else {}), captured.err
+
+
 @pytest.fixture
 def area(tmp_path) -> Area:
     return Area(tmp_path, Path(os.environ[REVIEW_EVIDENCE_DIR_ENV_VAR]))
+
+
+@pytest.fixture
+def staging(tmp_path, monkeypatch) -> Path:
+    """The per-test staging directory `stage-evidence` computes under TMPDIR."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp"))
+    return tmp_path / "tmp" / "clagentic-loadout"
 
 
 def test_an_explicit_comment_id_keeps_byte_identical_copies_and_reports_each(area, capsys):
@@ -304,4 +327,80 @@ def test_the_caller_is_bound_and_keeps_evidence_only_for_its_own_reviews(
         assert result["comment_id"] == "101" and kept.read_bytes() == b"replacement"
     else:
         assert result == {} and kept.read_bytes() == b"original"
+
+
+def test_stage_evidence_stages_byte_for_byte_and_writes_nothing_under_the_store(
+    area, staging, capsys
+):
+    files = {"findings.json": b'{"a": 1}\n', "records.txt": BINARY, "scan.json": b""}
+    paths = [area.file(name, data) for name, data in files.items()]
+    # The store root cannot be written: staging must never need it.
+    area.evidence.mkdir(parents=True)
+    os.chmod(area.evidence, 0o500)
+    try:
+        code, result, err = area.stage(*paths, capsys=capsys)
+        assert list(area.evidence.iterdir()) == []
+    finally:
+        os.chmod(area.evidence, 0o700)
+
+    assert code == 0, err
+    directory = Path(result["directory"])
+    assert result["result"] == "staged" and directory.parent == staging
+    assert result["files"] == [
+        {"name": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        for name, data in files.items()
+    ]
+    assert (directory.stat().st_mode & 0o777) == 0o700
+    for name, data in files.items():
+        assert (directory / name).read_bytes() == data
+        assert ((directory / name).stat().st_mode & 0o777) == 0o600
+    assert sorted(p.name for p in staging.iterdir()) == [directory.name]
+
+
+@pytest.mark.parametrize(
+    "case", ["missing-file", "duplicate-name", "bad-repo", "bad-sha"],
+)
+def test_stage_evidence_refuses_an_unusable_input_before_anything_is_staged(
+    area, staging, capsys, case
+):
+    good = area.file("good.txt")
+    paths = {
+        "missing-file": [good, str(area.root / "in" / "none.txt")],
+        "duplicate-name": [good, area.file("good.txt", b"other", directory="elsewhere")],
+    }.get(case, [good])
+    kwargs = {"bad-repo": {"repo": "some-repo"}, "bad-sha": {"head": "abc"}}.get(case, {})
+
+    code, result, err = area.stage(*paths, capsys=capsys, **kwargs)
+
+    assert code == REFUSED and result == {}
+    assert {
+        "missing-file": "none.txt", "duplicate-name": "good.txt", "bad-repo": "--repo",
+        "bad-sha": "--head-sha",
+    }[case] in err
+    assert not staging.exists()
+
+
+def test_stage_evidence_replaces_an_earlier_set_for_the_same_key_as_a_whole(
+    area, staging, capsys
+):
+    assert area.stage(area.file("one.txt", b"first"), area.file("two.txt"), capsys=capsys)[0] == 0
+
+    code, result, _ = area.stage(
+        area.file("one.txt", b"second", directory="again"), capsys=capsys
+    )
+
+    directory = Path(result["directory"])
+    assert code == 0 and [p.name for p in directory.iterdir()] == ["one.txt"]
+    assert (directory / "one.txt").read_bytes() == b"second"
+    assert [p.name for p in staging.iterdir()] == [directory.name]
+
+
+def test_stage_evidence_binds_the_caller_before_any_file_is_read(area, staging, capsys):
+    code, result, err = area.stage(
+        str(area.root / "in" / "never-read.txt"), capsys=capsys, caller="builder",
+        attested="reviewer",
+    )
+
+    assert code == MISMATCH and result == {}
+    assert "builder" in err and "reviewer" in err and not staging.exists()
 
