@@ -3,7 +3,7 @@
 For a reviewer role, a pull request and an optional sealed spec, `procedure` pins the
 head and stages its files (the same host read and staging `stage` performs), creates a
 work directory and prints the finished command lines the reviewer runs, in order, to
-review, judge its drops, check them, post and keep its files. It prints; it never
+review, judge its drops, check them, stage its files for the post to keep, and post. It prints; it never
 runs a line and it adds no refusal of its own beyond an unusable input.
 
 Every printed line is one physical line that runs as written: a flag name is a literal
@@ -52,7 +52,7 @@ STEP_POST_CLEAN = "post_clean"
 STEP_POST_BLOCKING = "post_blocking"
 STEP_POST_CLEAN_REJECT = "post_clean_reject"
 STEP_POST_BLOCKING_REJECT = "post_blocking_reject"
-STEP_KEEP = "keep"
+STEP_STAGE_EVIDENCE = "stage_evidence"
 STEP_TEARDOWN = "teardown"
 
 
@@ -81,7 +81,7 @@ def add_procedure_parser(
         "--role",
         required=True,
         help="The reviewer role, printed into the lines (--caller on run, post and "
-        "keep-evidence). It is an opaque word; no behaviour depends on it.",
+        "stage-evidence). It is an opaque word; no behaviour depends on it.",
     )
     procedure.add_argument(
         "--out",
@@ -127,7 +127,7 @@ class ProcedureInputs:
 
 
 def kept_file_names(spec_hash: str | None) -> tuple[str, ...]:
-    """The file names `keep-evidence` is given, which must differ from one another
+    """The file names `stage-evidence` is given, which must differ from one another
     and from the scanner input's own name."""
     names = [FINDINGS_NAME, JUDGED_NAME, DROPPED_NAME, RECORDS_NAME]
     if spec_hash is not None:
@@ -272,14 +272,10 @@ def build_lines(inputs: ProcedureInputs) -> list[dict[str, str]]:
             parts += ["--spec-hash", spec, "--spec-coverage", files["coverage"]]
         return [*parts, *extra]
 
-    add(STEP_POST_CLEAN, *post("clean"))
-    add(STEP_POST_BLOCKING, *post("blocking"))
-    if spec is not None:
-        reject = ("--reject-justification-file", files["reject_reason"])
-        add(STEP_POST_CLEAN_REJECT, *post("clean", *reject))
-        add(STEP_POST_BLOCKING_REJECT, *post("blocking", *reject))
-    keep = [
-        "loadout-review", "keep-evidence", "--caller", inputs.role, "--repo", inputs.repo,
+    # Staged before the post, which keeps the staged set under the comment it verifies:
+    # no step writes the evidence store from inside the reviewer's sandbox.
+    stage = [
+        "loadout-review", "stage-evidence", "--caller", inputs.role, "--repo", inputs.repo,
         "--pr", str(inputs.pr), "--head-sha", inputs.head_sha,
     ]
     kept = [files["findings"], files["judged"], files["dropped"], files["records"]]
@@ -288,8 +284,14 @@ def build_lines(inputs: ProcedureInputs) -> list[dict[str, str]]:
     if scanner is not None:
         kept.append(scanner)
     for path in kept:
-        keep += ["--file", path]
-    add(STEP_KEEP, *keep)
+        stage += ["--file", path]
+    add(STEP_STAGE_EVIDENCE, *stage)
+    add(STEP_POST_CLEAN, *post("clean"))
+    add(STEP_POST_BLOCKING, *post("blocking"))
+    if spec is not None:
+        reject = ("--reject-justification-file", files["reject_reason"])
+        add(STEP_POST_CLEAN_REJECT, *post("clean", *reject))
+        add(STEP_POST_BLOCKING_REJECT, *post("blocking", *reject))
     add(STEP_TEARDOWN, "loadout-review", "teardown", "--manifest", files["manifest"])
     return steps
 

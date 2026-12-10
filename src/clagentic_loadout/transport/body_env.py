@@ -774,6 +774,13 @@ def _resolve_staging_dir(*, env: dict[str, str] | None = None) -> Path:
     return Path(tmp_root) / _BODY_ENV_SUBDIR
 
 
+def resolve_staging_dir(*, env: dict[str, str] | None = None) -> Path:
+    """The staging directory itself, for a caller outside this module that stages
+    something else beside the body (the identity-bound directory when *env* is the
+    one `seam_binding.staging_kwargs` returns). Computed, never a caller's choice."""
+    return _resolve_staging_dir(env=env)
+
+
 class BodyDraftError(BodyEnvError):
     """The draft file `loadout-stage-body --body-draft` reads is absent, is
     not a plain regular file, or sits behind a redirected staging directory.
@@ -1954,6 +1961,7 @@ __all__ = [
     "read_caller_body_bytes",
     "resolve_body_path",
     "resolve_caller_body_path",
+    "resolve_staging_dir",
     "stage_caller_body",
     "sweep_abandoned_pairs",
 ]
