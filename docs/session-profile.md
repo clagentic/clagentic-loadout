@@ -124,24 +124,16 @@ declared command, which an agent can edit, so loadout splits the work:
 The reviewer verbs that write a store a gate reads are gate-store verbs too, by the same
 mechanism and without a child sandbox (they run no repository command): `loadout-review post`
 writes the review record and, through the review-post path, the verdict records;
-`loadout-review-post` writes the verdict records. `loadout-review keep-evidence` writes the
-review-evidence store, which no gate reads. It is excluded too, and that is safe because it binds
-its caller to the attested identity before any I/O and keeps evidence only for a comment on that
-caller's own review records, so no role, a builder included, can replace another caller's
-evidence. A reviewer dispatched in-session under any role layer can therefore record its
-review and keep its evidence without the layer granting a write root on those stores. An excluded
-verb reads the files its caller names with its own reach, not the sandbox's, so before it reads
-any it refuses (exit 64, nothing read or written) a file that is, or lies under, one of the
-profile's credential paths (the `denyRead` set), symlinks followed: `loadout-review keep-evidence
---file`, and `loadout-review post`'s `--findings`, `--dropped`, `--scanner-input`,
-`--spec-coverage`, `--reject-justification-file`, `--state-file` and `--resolved-findings`. With
-no session profile nothing is refused; a session profile that cannot be read refuses too, as the
-credential paths are then unknown. `loadout-review-post` and `loadout-push` read no file the
-caller names. An excluded command is not
+`loadout-review-post` writes the verdict records. `loadout-review keep-evidence` is not
+excluded: it copies the bytes of the files its caller names into the review-evidence store, which
+the sandbox can read, so run outside the sandbox it would let a caller escape the sandbox's read
+bound by naming a credential path. It stays inside the sandbox, and writes the store only where a
+role layer grants a write root on it (the reviewer roles'). It binds its caller like `post`
+(`--caller`, `--identity-dir`) and keeps evidence only for a comment on that caller's own review
+records. An excluded command is not
 rewritten with a shell prefix, so an exported `CLAGENTIC_IDENTITY_DIR` does not reach it; every
 gate-store verb that binds a caller takes `--identity-dir PATH` (`loadout-push`,
-`clagentic-loadout push`, `loadout-review post`, `loadout-review keep-evidence` and
-`loadout-review-post`) and binds with it as
+`clagentic-loadout push`, `loadout-review post` and `loadout-review-post`) and binds with it as
 it would with the variable. The prefixes match the
 subcommand directly after the verb, as in `loadout-review post --caller <role> ...`; a
 `--caller` placed before the subcommand, or the `clagentic-loadout pr-review` form, is not
