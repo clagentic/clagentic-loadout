@@ -129,7 +129,15 @@ review-evidence store, which no gate reads. It is excluded too, and that is safe
 its caller to the attested identity before any I/O and keeps evidence only for a comment on that
 caller's own review records, so no role, a builder included, can replace another caller's
 evidence. A reviewer dispatched in-session under any role layer can therefore record its
-review and keep its evidence without the layer granting a write root on those stores. An excluded command is not
+review and keep its evidence without the layer granting a write root on those stores. An excluded
+verb reads the files its caller names with its own reach, not the sandbox's, so before it reads
+any it refuses (exit 64, nothing read or written) a file that is, or lies under, one of the
+profile's credential paths (the `denyRead` set), symlinks followed: `loadout-review keep-evidence
+--file`, and `loadout-review post`'s `--findings`, `--dropped`, `--scanner-input`,
+`--spec-coverage`, `--reject-justification-file`, `--state-file` and `--resolved-findings`. With
+no session profile nothing is refused; a session profile that cannot be read refuses too, as the
+credential paths are then unknown. `loadout-review-post` and `loadout-push` read no file the
+caller names. An excluded command is not
 rewritten with a shell prefix, so an exported `CLAGENTIC_IDENTITY_DIR` does not reach it; every
 gate-store verb that binds a caller takes `--identity-dir PATH` (`loadout-push`,
 `clagentic-loadout push`, `loadout-review post`, `loadout-review keep-evidence` and

@@ -21,6 +21,7 @@ from typing import Any
 
 from clagentic_loadout._version import get_version
 from clagentic_loadout.artifact_store import StoreError
+from clagentic_loadout.credential_inputs import CredentialInputRefused, refuse_credential_inputs
 from clagentic_loadout.identity.delivery import add_identity_dir_argument
 from clagentic_loadout.verdict_record.record import is_full_sha
 from clagentic_loadout.verdict_record.review_evidence import (
@@ -177,12 +178,14 @@ def run_keep_evidence(args: argparse.Namespace, *, caller: str, config_root=None
                 f"--role {args.role!r} differs from the bound caller {caller!r}; evidence is "
                 f"kept only for the caller's own reviews"
             )
+        # The verb runs outside the shell sandbox and copies bytes to a readable store.
+        refuse_credential_inputs(args.files, config_root=config_root)
         files = _read_files(args.files)
         comment_id, source = _comment_id(args, repo, caller, config_root)
         directory = keep_files(
             review_evidence_root(config_root=config_root), args.head_sha, comment_id, files
         )
-    except (_Refused, StoreError) as exc:
+    except (_Refused, StoreError, CredentialInputRefused) as exc:
         return _refuse(str(exc))
     print(
         json.dumps(

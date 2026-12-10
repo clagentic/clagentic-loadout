@@ -1705,7 +1705,9 @@ repository and pull request. Without `--comment-id` it is the newest such record
 naming the root, repo, pr, caller and head. A `--comment-id` that is not on one of those
 records exits **64**, and no other caller's evidence is touched. `--role` is kept for
 compatibility: when given it must equal the bound caller (else exit **64** naming both),
-and when omitted it is the bound caller. A missing or unreadable `--file`, or two `--file` values with one file
+and when omitted it is the bound caller. A `--file` that is, or lies under, a credential path
+of the [session profile](session-profile.md) (symlinks followed) exits **64** naming it, before
+anything is read; so does an unreadable session profile. A missing or unreadable `--file`, or two `--file` values with one file
 name, exits **64** before anything is written. Run again for the same comment it replaces
 the whole earlier copy, and the earlier copy survives any failure of the replacement.
 Standard output is one JSON object: `result` (`kept`), `directory`, `comment_id`,

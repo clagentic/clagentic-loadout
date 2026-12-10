@@ -19,7 +19,8 @@ the verdict records, ``loadout-review-post`` writes the verdict records, and
 ``loadout-review keep-evidence`` writes the kept review evidence (no gate reads it).
 ``keep-evidence`` is listed because it binds its caller and writes only for a comment
 on that caller's own review records, so running it unsandboxed lets no role replace
-another's evidence. The rest of ``loadout-review`` (``run``, which runs the model, and
+another's evidence, and both it and ``post`` refuse a caller-named file that is a
+credential path (``credential_inputs``) because they read it outside the sandbox. The rest of ``loadout-review`` (``run``, which runs the model, and
 the read-only subcommands) stays inside the sandbox, and no role gains a write root on
 any of these stores.
 """

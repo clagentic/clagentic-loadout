@@ -224,6 +224,7 @@ from clagentic_loadout.transport.caller_binding import (
     resolve_for_binding as _resolve_for_binding,
 )
 from clagentic_loadout.identity.delivery import add_identity_dir_argument, folded_identity_env
+from clagentic_loadout.credential_inputs import CredentialInputRefused, refuse_credential_inputs
 from clagentic_loadout.identity.errors import IdentityError
 from clagentic_loadout.transport.credential_provider import DEFAULT_ROLE, TokenProvider
 from clagentic_loadout.transport.git_host_api import (
@@ -1729,6 +1730,18 @@ def _post_command(
     config_root,
     identity: Identity | None = None,
 ) -> int:
+    # `post` is a gate-store verb and runs outside the shell sandbox: no file the
+    # caller names is read when it is a credential path of the session profile.
+    try:
+        refuse_credential_inputs(
+            [
+                args.findings, args.dropped, args.scanner_input, args.spec_coverage,
+                args.reject_justification_file, args.state_file, args.resolved_findings,
+            ],
+            config_root=config_root,
+        )
+    except CredentialInputRefused as exc:
+        _fail(str(exc), EXIT_REFUSED)
     spec_fields, spec_facts = _spec_inputs(args, config_root)
     reject_reason = _reject_reason(args, spec_facts)
     loaded_meta: dict[str, Any] = {}
