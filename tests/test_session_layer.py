@@ -41,6 +41,10 @@ def _refusing_local(_address):
     raise AssertionError("must not bind-test an address without interface visibility")
 
 
+def _unresolvable(_host):
+    raise OSError("name not known")
+
+
 def _refusing_resolver(_host):
     raise AssertionError("must not resolve without interface visibility")
 
@@ -385,6 +389,16 @@ API, GIT, TWIN = "api.example.test:443", "git.example.test:443", "twin.example.t
         (False, False, [(True, [API], [], None), (False, [API], [], None)]),
         # a record directory that cannot be made: the layer is as when it is written
         (True, True, [(True, [API], [f"{LOCAL}:443"], "could not be written")]),
+        # a visible build that cannot resolve a host records no pin for it, so a later blind build emits none
+        (
+            True,
+            False,
+            [
+                (True, [API], [f"{LOCAL}:443"], None),
+                (True, [API], [], "does not resolve", _unresolvable),
+                (False, [API], [], "pins.json"),
+            ],
+        ),
     ],
     ids=[
         "record-then-blind",
@@ -393,6 +407,7 @@ API, GIT, TWIN = "api.example.test:443", "git.example.test:443", "twin.example.t
         "disjoint-visible-builds",
         "pin-off",
         "unwritable-record",
+        "unresolved-host-clears-record",
     ],
 )
 def test_pin_record_rows(tmp_path, capsys, monkeypatch, pin, unwritable, steps):
@@ -400,19 +415,20 @@ def test_pin_record_rows(tmp_path, capsys, monkeypatch, pin, unwritable, steps):
         blocker = tmp_path / "blocker"
         blocker.write_text("a file where the record directory belongs", encoding="utf-8")
         monkeypatch.setenv("CLAGENTIC_LOADOUT_SESSION_PINS_DIR", str(blocker / "pins"))
-    first_layer = None
-    for visible, hosts, expected_extra, fragment in steps:
+    last_visible = None
+    for visible, hosts, expected_extra, fragment, *override in steps:
         section = copy.deepcopy(BASE)
         section.update(hosts=hosts, roles={"role-a": {}}, pin_same_host=pin)
-        resolver = _resolver if visible and pin else _refusing_resolver
+        resolver = override[0] if override else _resolver if visible and pin else _refusing_resolver
         layer, err = built(tmp_path, capsys, section, visible=visible, resolver=resolver)
         assert layer["sandbox"]["network"]["allowedDomains"] == [*hosts, *expected_extra]
         if fragment:
             assert fragment in err
-        if visible and first_layer is None:
-            first_layer = layer
-        elif first_layer is not None and not visible and hosts == [API]:
-            assert layer == first_layer
+        # the record mirrors the last visible build, so a blind build of the same hosts emits its layer
+        if not visible and last_visible and last_visible[0] == hosts:
+            assert layer == last_visible[1]
+        if visible:
+            last_visible = (hosts, layer)
     if not pin:
         assert not (tmp_path / "cfg" / "state").exists()
 

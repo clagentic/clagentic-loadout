@@ -113,8 +113,8 @@ def computed_pins(
     hosts: Sequence[str], resolver: Resolver, is_local: LocalCheck
 ) -> tuple[dict[str, list[str]], list[str]]:
     """({listed entry: its address entries}, warnings). A host that resolves but
-    is not this machine's, or lists no port, maps to an empty list: it was
-    computed. A host that does not resolve is absent from the mapping."""
+    is not this machine's, lists no port, or does not resolve maps to an empty
+    list, so the record mirrors exactly what this build emitted."""
     pins: dict[str, list[str]] = {}
     warnings: list[str] = []
     for entry in hosts:
@@ -122,6 +122,7 @@ def computed_pins(
         if parsed is None:
             continue
         host, port = parsed
+        pins[entry] = []
         try:
             addresses = list(resolver(host))
         except OSError as exc:
@@ -129,8 +130,7 @@ def computed_pins(
                 f"host {entry!r} does not resolve ({exc}); kept by name, no address entry"
             )
             continue
-        pins[entry] = []
-        local = [a for a in addresses if is_local(a)]
+        local =[a for a in addresses if is_local(a)]
         if not local:
             continue
         if port is None:
