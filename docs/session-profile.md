@@ -398,7 +398,28 @@ read from config, never hardcoded), de-duplicated, and rebuilt on every `layer` 
 - a host that does not resolve is kept by name with a warning;
 - a wildcard entry is kept as written and never resolved;
 - with `session_profile.pin_same_host: false` no address entry is emitted and nothing is
-  resolved, so a listed same-host service is refused inside the sandbox.
+  resolved, read or written, so a listed same-host service is refused inside the sandbox.
+
+### Pin record
+
+Resolution and the bind test answer differently inside a sandbox's own network namespace,
+which holds only loopback. So the pins do not depend on where the build runs:
+
+- A build that can see this machine's addresses (its namespace has a non-loopback
+  interface; loopback is judged by interface name, `lo`, `lo0`, ...) computes the pins as
+  above and records them in `pins.json` under the state root `session-pins` (environment
+  variable `CLAGENTIC_LOADOUT_SESSION_PINS_DIR`, then user config `session_pins.dir`, then
+  `<user config root>/state/session-pins`). The file maps each listed `host:port` entry to
+  its address entries; a visible build replaces the entries of the hosts it computed and
+  keeps the rest. It holds addresses, no secret, and is written atomically at mode 0644. A
+  write that fails is a warning; the emitted layer and the exit code do not change.
+- A build that cannot see them neither resolves nor binds. It takes each listed host's
+  pins from the record and warns, naming the record it read. A listed host with no record
+  entry gets no pin and a warning that the pin could not be computed in this network
+  namespace and no record exists.
+
+The installer or any unsandboxed `layer` run writes the record; run one after changing the
+host list so a sandboxed regenerate reads current pins.
 
 Scope of the pin, measured on one runtime version with three runs:
 

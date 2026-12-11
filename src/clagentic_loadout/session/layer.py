@@ -48,8 +48,11 @@ from clagentic_loadout.session.config import (
 from clagentic_loadout.session.pin import (
     LocalCheck,
     Resolver,
-    pinned_entries,
+    VisibilityCheck,
+    pin_record_path,
+    pins_for_layer,
     split_host_port,
+    system_has_visibility,
     system_is_local,
     system_resolver,
 )
@@ -173,6 +176,7 @@ def build_layer(
     *,
     resolver: Resolver | None = None,
     is_local: LocalCheck | None = None,
+    has_visibility: VisibilityCheck | None = None,
     config_root: str | Path | None = None,
 ) -> BuiltLayer:
     warnings: list[str] = []
@@ -199,8 +203,12 @@ def build_layer(
 
     allowed, web_rules = host_rules(hosts)
     if profile.pin_same_host:
-        extra, pin_warnings = pinned_entries(
-            hosts, resolver or system_resolver, is_local or system_is_local
+        extra, pin_warnings = pins_for_layer(
+            hosts,
+            resolver or system_resolver,
+            is_local or system_is_local,
+            record_path=pin_record_path(config_root=config_root),
+            has_visibility=has_visibility or system_has_visibility,
         )
         warnings.extend(pin_warnings)
         allowed = _merged(allowed, extra)

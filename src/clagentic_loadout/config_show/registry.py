@@ -31,6 +31,7 @@ OWNER_MODULES: tuple[str, ...] = (
     "role_vocabulary",
     "rules.groups",
     "session.config",
+    "session.pin",
     "spec.store",
     "transport.attestation",
     "transport.git_host_api",
