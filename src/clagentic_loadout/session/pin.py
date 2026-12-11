@@ -29,10 +29,13 @@ VisibilityCheck = Callable[[], bool]
 RECORD_FILE = "pins.json"
 RECORD_VERSION = 1
 _LOCK_WAIT_SECONDS = 5.0
+CONFIG_SECTION = "session_pins"
+#: Secret-key disposition of `session_pins:` for `config show`.
+CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION, "reason": "a store directory path only"},)
 _RECORD_STORE = StoreKind(
     label="session pin record",
     env_var="CLAGENTIC_LOADOUT_SESSION_PINS_DIR",
-    section="session_pins",
+    section=CONFIG_SECTION,
     key="dir",
     default_subdir="session-pins",
 )
