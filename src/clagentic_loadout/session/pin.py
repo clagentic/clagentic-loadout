@@ -9,13 +9,16 @@ the real entry point with synthetic names and documentation addresses.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import ipaddress
 import json
 import os
 import re
 import socket
+import time
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Iterator, Sequence
 
 from clagentic_loadout.artifact_store import StoreKind
 
@@ -25,6 +28,7 @@ VisibilityCheck = Callable[[], bool]
 
 RECORD_FILE = "pins.json"
 RECORD_VERSION = 1
+_LOCK_WAIT_SECONDS = 5.0
 _RECORD_STORE = StoreKind(
     label="session pin record",
     env_var="CLAGENTIC_LOADOUT_SESSION_PINS_DIR",
@@ -187,13 +191,45 @@ def _read_record(path: Path) -> tuple[dict[str, list[str]], str | None]:
     return entries, None
 
 
-def _write_record(path: Path, entries: dict[str, list[str]]) -> None:
+@contextlib.contextmanager
+def _record_lock(path: Path) -> Iterator[None]:
+    """Hold an exclusive advisory lock on a lock file beside the record, so the
+    read-merge-write of concurrent builds cannot drop each other's entries.
+    Raises OSError when the directory or lock file cannot be made or the lock is
+    not granted within the wait."""
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    fd = os.open(path.parent / (path.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o644)
+    try:
+        deadline = time.monotonic() + _LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"the lock beside {str(path)!r} was not granted within "
+                        f"{_LOCK_WAIT_SECONDS:g}s"
+                    ) from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _merge_into_record(path: Path, pins: dict[str, list[str]]) -> None:
+    """Replace the entries of the hosts in *pins* in the record at *path*, keeping
+    the rest. The whole read, merge and atomic write runs under the record lock."""
     from clagentic_loadout.review.atomic_io import write_bytes_atomic
 
-    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-    payload = json.dumps({"version": RECORD_VERSION, "hosts": entries}, indent=2, sort_keys=True)
-    write_bytes_atomic(path, payload.encode("utf-8") + b"\n", mode=0o644)
-    os.chmod(path, 0o644)
+    with _record_lock(path):
+        known, _ = _read_record(path)
+        merged = {**known, **pins}
+        if merged == known and path.exists():
+            return
+        payload = json.dumps({"version": RECORD_VERSION, "hosts": merged}, indent=2, sort_keys=True)
+        write_bytes_atomic(path, payload.encode("utf-8") + b"\n", mode=0o644)
+        os.chmod(path, 0o644)
 
 
 def pins_for_layer(
@@ -214,13 +250,10 @@ def pins_for_layer(
     if has_visibility():
         pins, warnings = computed_pins(hosts, resolver, is_local)
         if pins:
-            known, _ = _read_record(record_path)
-            merged = {**known, **pins}
-            if merged != known or not record_path.exists():
-                try:
-                    _write_record(record_path, merged)
-                except OSError as exc:
-                    warnings.append(f"pin record {str(record_path)!r} could not be written: {exc}")
+            try:
+                _merge_into_record(record_path, pins)
+            except OSError as exc:
+                warnings.append(f"pin record {str(record_path)!r} could not be written: {exc}")
         return _flatten(pins, hosts), warnings
 
     listed = [e for e in hosts if _pinnable(e) is not None]

@@ -351,31 +351,55 @@ def test_pin_same_host_false_emits_no_address_entry_and_no_resolution(tmp_path, 
     assert "warning" not in err
 
 
-API, GIT = "api.example.test:443", "git.example.test:443"
+API, GIT, TWIN = "api.example.test:443", "git.example.test:443", "twin.example.test:8443"
 
 
 @pytest.mark.parametrize(
-    "pin,steps",
+    "pin,unwritable,steps",
     [
         # visible build records; a blind build reads it, resolving nothing, with the same layer
-        (True, [(True, [API], [f"{LOCAL}:443"], None), (False, [API], [f"{LOCAL}:443"], "pins.json")]),
+        (True, False, [(True, [API], [f"{LOCAL}:443"], None), (False, [API], [f"{LOCAL}:443"], "pins.json")]),
         # a blind build with no record: no pin, a warning naming host and cause
-        (True, [(False, [API], [], "no record exists")]),
+        (True, False, [(False, [API], [], "no record exists")]),
         # a visible build keeps the record entries of hosts it did not compute
         (
             True,
+            False,
             [
                 (True, [API], [f"{LOCAL}:443"], None),
                 (True, [GIT], [], None),
                 (False, [API, GIT], [f"{LOCAL}:443"], "pins.json"),
             ],
         ),
+        # two sequential visible builds with disjoint host sets both keep their entries
+        (
+            True,
+            False,
+            [
+                (True, [API], [f"{LOCAL}:443"], None),
+                (True, [TWIN], [f"{LOCAL}:8443"], None),
+                (False, [API, TWIN], [f"{LOCAL}:443", f"{LOCAL}:8443"], "pins.json"),
+            ],
+        ),
         # pin_same_host false: nothing resolved, read or written, visible or not
-        (False, [(True, [API], [], None), (False, [API], [], None)]),
+        (False, False, [(True, [API], [], None), (False, [API], [], None)]),
+        # a record directory that cannot be made: the layer is as when it is written
+        (True, True, [(True, [API], [f"{LOCAL}:443"], "could not be written")]),
     ],
-    ids=["record-then-blind", "blind-no-record", "record-keeps-other-hosts", "pin-off"],
+    ids=[
+        "record-then-blind",
+        "blind-no-record",
+        "record-keeps-other-hosts",
+        "disjoint-visible-builds",
+        "pin-off",
+        "unwritable-record",
+    ],
 )
-def test_pin_record_rows(tmp_path, capsys, pin, steps):
+def test_pin_record_rows(tmp_path, capsys, monkeypatch, pin, unwritable, steps):
+    if unwritable:
+        blocker = tmp_path / "blocker"
+        blocker.write_text("a file where the record directory belongs", encoding="utf-8")
+        monkeypatch.setenv("CLAGENTIC_LOADOUT_SESSION_PINS_DIR", str(blocker / "pins"))
     first_layer = None
     for visible, hosts, expected_extra, fragment in steps:
         section = copy.deepcopy(BASE)
@@ -391,17 +415,6 @@ def test_pin_record_rows(tmp_path, capsys, pin, steps):
             assert layer == first_layer
     if not pin:
         assert not (tmp_path / "cfg" / "state").exists()
-
-
-def test_unwritable_pin_record_warns_and_keeps_the_layer(tmp_path, capsys, monkeypatch):
-    blocker = tmp_path / "blocker"
-    blocker.write_text("a file where the record directory belongs", encoding="utf-8")
-    monkeypatch.setenv("CLAGENTIC_LOADOUT_SESSION_PINS_DIR", str(blocker / "pins"))
-    section = copy.deepcopy(BASE)
-    section["roles"] = {"role-a": {}}
-    layer, err = built(tmp_path, capsys, section)
-    assert layer["sandbox"]["network"]["allowedDomains"] == ["api.example.test:443", f"{LOCAL}:443"]
-    assert "pin record" in err and "could not be written" in err
 
 
 @pytest.mark.parametrize(
