@@ -17,6 +17,7 @@ from typing import Mapping
 from clagentic_loadout.doctor.checks import CheckResult
 from clagentic_loadout.identity import (
     PROVIDER_ASSERTION_OR_LEGACY,
+    PROVIDER_ENVIRONMENT,
     PROVIDER_STATIC,
     IdentityError,
     has_legacy_attestation_config,
@@ -90,7 +91,7 @@ def check_identity_provider(
             ),
             resolved={"provider": None, "legacy_attestation": legacy, "self_declared": None},
         )
-    self_declared = cfg.provider == PROVIDER_STATIC
+    self_declared = cfg.provider in (PROVIDER_STATIC, PROVIDER_ENVIRONMENT)
     return CheckResult(
         name=CHECK_NAME,
         ok=True,

@@ -7,6 +7,9 @@ and answers from exactly that provider.
 * `gatekeeper`, `jwks`: a signed assertion from CLAGENTIC_IDENTITY_DIR, or a
   refusal naming the variable. No fallback of any kind.
 * `static`: the declared actor, `self_declared` true, no environment read.
+* `environment`: the agent named by a configured environment variable, its roles
+  from `identity.environment.roles`, `self_declared` true. A missing variable or
+  an agent outside the map refuses; nothing falls back.
 * `module`: a user-supplied provider.
 * `prefer-assertion` (transition): the assertion provider answers when the
   directory variable is set. Otherwise the only legacy answer accepted is a
@@ -39,6 +42,7 @@ from clagentic_loadout.identity.actor import Actor
 from clagentic_loadout.identity.config import (
     ASSERTION_PROVIDERS,
     PROVIDER_GATEKEEPER,
+    PROVIDER_ENVIRONMENT,
     PROVIDER_JWKS,
     PROVIDER_ASSERTION_OR_LEGACY,
     PROVIDER_KEY,
@@ -52,6 +56,7 @@ from clagentic_loadout.identity.config import (
 from clagentic_loadout.identity.delivery import IDENTITY_DIR_ENV
 from clagentic_loadout.identity.providers import (
     AssertionProvider,
+    EnvironmentProvider,
     ModuleProvider,
     Provider,
     StaticProvider,
@@ -170,7 +175,7 @@ def resolve(
             return _legacy_actor(active_env, config_root)
         raise errors.IdentityError(
             errors.PROVIDER_UNSET,
-            f"{PROVIDER_KEY} is not set; choose one of gatekeeper, jwks, static, "
+            f"{PROVIDER_KEY} is not set; choose one of gatekeeper, jwks, static, environment, "
             "prefer-assertion, assertion-or-legacy or set identity.provider_module. There is no default.",
         )
     if cfg.provider in ASSERTION_PROVIDERS:
@@ -178,6 +183,8 @@ def resolve(
     if cfg.provider == PROVIDER_STATIC:
         actor, roles = cfg.static_declaration()
         return StaticProvider(actor, roles).resolve(active_env)
+    if cfg.provider == PROVIDER_ENVIRONMENT:
+        return EnvironmentProvider(cfg.environment_declaration()).resolve(active_env)
     if cfg.provider == PROVIDER_MODULE:
         return ModuleProvider(cfg.provider_module or "", cfg.raw).resolve(active_env)
     if cfg.provider == PROVIDER_ASSERTION_OR_LEGACY:

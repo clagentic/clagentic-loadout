@@ -9,6 +9,7 @@ from __future__ import annotations
 from clagentic_loadout.identity.actor import Actor
 from clagentic_loadout.identity.config import (
     PROVIDER_ASSERTION_OR_LEGACY,
+    PROVIDER_ENVIRONMENT,
     PROVIDER_STATIC,
     load_identity_config,
 )
@@ -20,6 +21,7 @@ __all__ = [
     "Actor",
     "IdentityError",
     "PROVIDER_ASSERTION_OR_LEGACY",
+    "PROVIDER_ENVIRONMENT",
     "PROVIDER_STATIC",
     "has_legacy_attestation_config",
     "load_identity_config",
