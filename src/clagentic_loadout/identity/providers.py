@@ -6,6 +6,8 @@ instead of returning a partial answer. Three classes ship:
   assertion  gatekeeper and jwks: verify a signed assertion delivered through
              CLAGENTIC_IDENTITY_DIR against configured issuers.
   static     a declared actor; nothing outside this process vouches for it.
+  environment  the agent named by a configured environment variable, its roles
+             from a configured map; self-declared like static.
   module     a user-supplied module's `resolve(*, env, config)`.
 
 No provider has a fallback: every failure is a refusal.
@@ -19,12 +21,18 @@ from typing import Any, Mapping, Protocol, Sequence
 
 from clagentic_loadout.identity import errors
 from clagentic_loadout.identity.actor import Actor, actor_from_claims
-from clagentic_loadout.identity.config import PROVIDER_GATEKEEPER, TrustedIssuer
+from clagentic_loadout.identity.config import (
+    PROVIDER_ENVIRONMENT,
+    PROVIDER_GATEKEEPER,
+    EnvironmentDeclaration,
+    TrustedIssuer,
+)
 from clagentic_loadout.identity.delivery import read_delivery
 from clagentic_loadout.identity.jwks_source import load_jwks
 from clagentic_loadout.identity.verifier import MODE_LOCAL, verify
 
 STATIC_PROVIDER_NAME = "declared"
+ENVIRONMENT_PROVIDER_NAME = PROVIDER_ENVIRONMENT
 
 
 class Provider(Protocol):
@@ -69,6 +77,49 @@ class StaticProvider:
             origin="declared",
             provider=STATIC_PROVIDER_NAME,
             self_declared=True,
+        )
+
+
+class EnvironmentProvider:
+    """Class 3, like `static`: nothing outside this process vouches for the
+    answer. The agent name comes from a configured environment variable and its
+    roles from the configured agent-to-role map, so the harness that sets the
+    variables is the trust boundary. The variable names are configuration, never
+    defaults here."""
+
+    def __init__(self, declaration: EnvironmentDeclaration) -> None:
+        self._declaration = declaration
+
+    def _read(self, env: Mapping[str, str], name: str) -> str:
+        value = (env.get(name) or "").strip()
+        if not value:
+            raise errors.IdentityError(
+                errors.CLAIMS_INVALID, f"environment variable {name} is unset or blank; nothing falls back"
+            )
+        return value
+
+    def resolve(self, env: Mapping[str, str]) -> Actor:
+        declaration = self._declaration
+        agent = self._read(env, declaration.agent_var)
+        sid = self._read(env, declaration.session_id_var)
+        roles = declaration.roles.get(agent)
+        if roles is None:
+            raise errors.IdentityError(
+                errors.CLAIMS_INVALID,
+                f"agent {agent!r} (from {declaration.agent_var}) is not a key of identity.environment.roles",
+            )
+        spawn = (env.get(declaration.agent_id_var) or "").strip() or None
+        return Actor(
+            sub=agent,
+            actor=agent,
+            chain=(agent,),
+            roles=roles,
+            grade="declared",
+            origin=ENVIRONMENT_PROVIDER_NAME,
+            provider=ENVIRONMENT_PROVIDER_NAME,
+            self_declared=True,
+            sid=sid,
+            spawn=spawn,
         )
 
 

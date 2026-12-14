@@ -908,6 +908,127 @@ def test_the_staging_root_is_created_0700_for_stage_and_acquire_scratch(monkeypa
     assert json.loads(capsys.readouterr().out)["scratch_root"].startswith(str(root / "clagentic-loadout-acquire"))
 
 
+# --- provider environment: binding and staging ------------------------------------------------
+
+
+def _environment_cfg(monkeypatch, tmp_path, *, agent="agent-a", agent_id="", sid="s1", template=None) -> Path:
+    """Configure provider `environment` and set its variables in the process env.
+    `ROOT` in *template* stands for the per-test scratch root, which is returned."""
+    scratch = tmp_path / "scratch"
+    cfg = {
+        "provider": "environment",
+        "environment": {
+            "agent_var": "XA_NAME", "agent_id_var": "XA_ID", "session_id_var": "XA_SESSION",
+            "roles": {"agent-a": ["builder"], "agent-two": ["builder", "reviewer"], "agent-b": ["builder"]},
+        },
+    }
+    if template is not None:
+        cfg["staging_root"] = template.replace("ROOT", str(scratch))
+    _use_config(monkeypatch, tmp_path, cfg)
+    monkeypatch.setenv("XA_NAME", agent)
+    monkeypatch.setenv("XA_ID", agent_id)
+    monkeypatch.setenv("XA_SESSION", sid)
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "ambient-tmp"))
+    return scratch
+
+
+@pytest.mark.parametrize(
+    "agent,caller,refused,fragments",
+    [
+        ("agent-a", None, False, []),
+        ("agent-a", "builder", False, []),
+        ("agent-a", "reviewer", True, ["requested role 'reviewer'", "roles present [builder]"]),
+        ("agent-two", None, True, ["roles [builder, reviewer]", "name the role"]),
+        ("agent-two", "reviewer", False, []),
+    ],
+)
+def test_environment_provider_binds_every_minting_verb(
+    bound_verbs, git_tree, monkeypatch, capsys, tmp_path, agent, caller, refused, fragments
+) -> None:
+    _environment_cfg(monkeypatch, tmp_path, agent=agent)
+    monkeypatch.delenv(DIR_VAR, raising=False)
+    for script, module, flag in bound_verbs:
+        argv = _argv_with_git_tree(_MINIMAL_ARGV_BY_SCRIPT[script], git_tree)
+        if caller is not None:
+            argv = [flag, caller, *argv]
+        capsys.readouterr()
+        tokens = _RefusingTokens() if refused else _PermissiveTokens()
+        rc = _run_verb(module, argv, tokens, monkeypatch)
+        err = capsys.readouterr().err
+        if refused:
+            assert rc == module.EXIT_CALLER_INVOKER_MISMATCH, (script, rc, err)
+            for fragment in fragments:
+                assert fragment in err, (script, fragment, err)
+        else:
+            assert rc != module.EXIT_CALLER_INVOKER_MISMATCH, (script, rc, err)
+            if caller is not None:
+                assert set(tokens.roles) <= {caller}, (script, tokens.roles)
+
+
+def test_environment_provider_result_says_environment_and_self_declared(monkeypatch, tmp_path, capsys) -> None:
+    _environment_cfg(monkeypatch, tmp_path)
+    rc, tokens = _acquire(monkeypatch, tmp_path, {}, [])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and tokens.resolved_for == ["builder"]
+    assert out["provider"] == "environment" and out["self_declared"] is True
+    # No staging_root and no delivery directory: scratch stays on the caller's TMPDIR.
+    assert out["scratch_root"].startswith(str(tmp_path / "ambient-tmp"))
+
+
+def test_environment_staging_root_roots_the_draft_and_separates_agents_and_sessions(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    roots = set()
+    for index, (agent, sid) in enumerate([("agent-a", "s1"), ("agent-b", "s1"), ("agent-a", "s2")]):
+        case = tmp_path / f"case{index}"
+        case.mkdir()
+        scratch = _environment_cfg(monkeypatch, case, agent=agent, sid=sid, template="ROOT/{actor_name}/{sid}")
+        path = _draft_path(capsys)
+        assert path == scratch / agent / sid / "clagentic-loadout" / "draft.builder.pr7.json"
+        assert _stage_draft(path) == 0
+        root = path.parent.parent
+        assert (root.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777) == (0o700, 0o700)
+        roots.add(root)
+    assert len(roots) == 3
+
+
+def test_environment_staging_root_uses_the_agent_id_for_spawn(monkeypatch, tmp_path, capsys) -> None:
+    scratch = _environment_cfg(monkeypatch, tmp_path, agent_id="i-7", template="ROOT/{actor_name}/{spawn}")
+    assert _draft_path(capsys) == scratch / "agent-a" / "i-7" / "clagentic-loadout" / "draft.builder.pr7.json"
+
+
+def test_environment_spawn_template_without_an_agent_id_is_refused(monkeypatch, tmp_path, capsys) -> None:
+    from clagentic_loadout.transport import stage_body_verb
+
+    scratch = _environment_cfg(monkeypatch, tmp_path, template="ROOT/{actor_name}/{spawn}")
+    rc = stage_body_verb.main(["--caller", "builder", "--show-draft-path", "--target-pr", "1"])
+    captured = capsys.readouterr()
+    assert rc == stage_body_verb.EXIT_CALLER_INVOKER_MISMATCH and captured.out == ""
+    assert "identity.staging_root" in captured.err and "{spawn}" in captured.err, captured.err
+    assert not scratch.exists()
+
+
+def test_environment_staging_root_that_is_not_private_is_refused(monkeypatch, tmp_path, capsys) -> None:
+    from clagentic_loadout.transport import stage_body_verb
+
+    scratch = _environment_cfg(monkeypatch, tmp_path, template="ROOT/{actor_name}/{sid}")
+    root = scratch / "agent-a" / "s1"
+    root.mkdir(parents=True)
+    root.chmod(0o777)
+    rc = stage_body_verb.main(["--caller", "builder", "--show-draft-path", "--target-pr", "1"])
+    captured = capsys.readouterr()
+    assert rc == stage_body_verb.EXIT_CALLER_INVOKER_MISMATCH and captured.out == ""
+    assert "identity.staging_root" in captured.err and "0o777" in captured.err, captured.err
+
+
+def test_environment_staging_root_unset_roots_nothing(monkeypatch, tmp_path) -> None:
+    from clagentic_loadout.transport.seam_binding import configured_actor, staging_temp_parent
+
+    _environment_cfg(monkeypatch, tmp_path)
+    identity = identity_for_actor(configured_actor(), caller_explicit=True)
+    assert staging_env(identity) is None and staging_temp_parent(identity) is None
+
+
 # --- --identity-dir: the argument form of the delivery directory, through push -------------
 
 

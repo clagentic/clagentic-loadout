@@ -6,7 +6,8 @@ a config without `identity.provider` changes nothing for any existing verb.
 
 Keys (all optional at load; `provider` is required when the seam resolves):
 
-  identity.provider           gatekeeper | jwks | static | prefer-assertion | assertion-or-legacy | module
+  identity.provider           gatekeeper | jwks | static | environment | prefer-assertion |
+                              assertion-or-legacy | module
   identity.provider_module    dotted module name implementing `resolve(*, env, config)`
   identity.assertion_provider gatekeeper | jwks; which provider prefer-assertion and
                               assertion-or-legacy answer with
@@ -15,6 +16,10 @@ Keys (all optional at load; `provider` is required when the seam resolves):
   identity.issuers            list of {iss, jwks?} trusted by provider jwks
   identity.static.actor       declared actor
   identity.static.roles       declared role list
+  identity.environment.agent_var       name of the variable holding the agent name (environment)
+  identity.environment.agent_id_var    name of the variable holding the agent instance id
+  identity.environment.session_id_var  name of the variable holding the session id
+  identity.environment.roles           map of agent name to the list of roles it holds
   identity.caller_names.actor_prefix  caller X names the actor <actor_prefix>X
   identity.caller_names.roles         map of caller name to the one role it binds as
   identity.staging_root       template for the body-staging and scratch root under an
@@ -45,6 +50,7 @@ CONFIG_SECRET_KEYS = (
 PROVIDER_GATEKEEPER = "gatekeeper"
 PROVIDER_JWKS = "jwks"
 PROVIDER_STATIC = "static"
+PROVIDER_ENVIRONMENT = "environment"
 PROVIDER_PREFER_ASSERTION = "prefer-assertion"
 PROVIDER_ASSERTION_OR_LEGACY = "assertion-or-legacy"
 PROVIDER_MODULE = "module"
@@ -52,6 +58,7 @@ PROVIDERS = (
     PROVIDER_GATEKEEPER,
     PROVIDER_JWKS,
     PROVIDER_STATIC,
+    PROVIDER_ENVIRONMENT,
     PROVIDER_PREFER_ASSERTION,
     PROVIDER_ASSERTION_OR_LEGACY,
     PROVIDER_MODULE,
@@ -130,6 +137,17 @@ class CallerNames:
 
 
 @dataclass(frozen=True)
+class EnvironmentDeclaration:
+    """The `identity.environment` section: which variables name the agent, and
+    which roles each agent holds."""
+
+    agent_var: str
+    agent_id_var: str
+    session_id_var: str
+    roles: Mapping[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
 class IdentityConfig:
     provider: str | None
     provider_module: str | None
@@ -203,6 +221,32 @@ class IdentityConfig:
         if not isinstance(roles, list) or not all(isinstance(r, str) and r for r in roles):
             raise _invalid("identity.static.roles must be a list of role names")
         return actor.strip(), tuple(roles)
+
+    def environment_declaration(self) -> EnvironmentDeclaration:
+        section = self._mapping("environment")
+        names: list[str] = []
+        for key in ("agent_var", "agent_id_var", "session_id_var"):
+            value = section.get(key)
+            if not isinstance(value, str) or not value.strip():
+                raise _invalid(f"identity.environment.{key} must be a non-empty environment variable name")
+            names.append(value.strip())
+        roles = section.get("roles")
+        if not isinstance(roles, dict) or not roles:
+            raise _invalid("identity.environment.roles must be a non-empty map of agent name to role list")
+        table: dict[str, tuple[str, ...]] = {}
+        for agent, held in roles.items():
+            if (
+                not isinstance(agent, str)
+                or not agent
+                or not isinstance(held, list)
+                or not held
+                or not all(isinstance(r, str) and r for r in held)
+            ):
+                raise _invalid(
+                    f"identity.environment.roles[{agent!r}] must be a non-empty list of role names"
+                )
+            table[agent] = tuple(held)
+        return EnvironmentDeclaration(names[0], names[1], names[2], table)
 
     def caller_names(self) -> CallerNames:
         """The optional `caller_names` section; empty when absent."""

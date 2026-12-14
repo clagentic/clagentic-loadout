@@ -213,6 +213,26 @@ def test_unimportable_provider_module_is_a_refusal(tmp_path: Path) -> None:
     assert caught.value.code == errors.PROVIDER_MODULE_INVALID
 
 
+ENV_IDENTITY = {
+    "provider": "environment",
+    "environment": {
+        "agent_var": "XA_NAME",
+        "agent_id_var": "XA_ID",
+        "session_id_var": "XA_SESSION",
+        "roles": {"agent-a": ["builder"], "agent-two": ["builder", "reviewer"]},
+    },
+}
+_DROP = object()
+
+
+def _env_identity(key: str, value: object) -> dict:
+    """ENV_IDENTITY with `identity.environment.<key>` replaced, or removed for `_DROP`."""
+    section = {k: v for k, v in ENV_IDENTITY["environment"].items() if k != key}
+    if value is not _DROP:
+        section[key] = value
+    return {**ENV_IDENTITY, "environment": section}
+
+
 @pytest.mark.parametrize(
     "config,expected,names",
     [
@@ -237,6 +257,16 @@ def test_unimportable_provider_module_is_a_refusal(tmp_path: Path) -> None:
             errors.CONFIG_INVALID,
             "identity.assertion_provider",
         ),
+        *[
+            (_env_identity(key, value), errors.CONFIG_INVALID, f"identity.environment.{key}")
+            for key, value in [
+                ("agent_var", _DROP), ("agent_var", ""), ("agent_var", 3),
+                ("agent_id_var", _DROP), ("agent_id_var", ["x"]),
+                ("session_id_var", _DROP), ("session_id_var", " "),
+                ("roles", _DROP), ("roles", {}), ("roles", ["builder"]),
+                ("roles", {"agent-a": []}), ("roles", {"agent-a": "builder"}), ("roles", {"agent-a": [""]}),
+            ]
+        ],
     ],
 )
 def test_config_table(tmp_path: Path, config, expected: str, names: str) -> None:
@@ -244,6 +274,37 @@ def test_config_table(tmp_path: Path, config, expected: str, names: str) -> None
     with pytest.raises(IdentityError) as caught:
         resolve(env={}, config_root=cfg)
     assert caught.value.code == expected
+    assert names in str(caught.value)
+
+
+def test_environment_provider_returns_a_self_declared_actor(tmp_path: Path) -> None:
+    cfg = write_config(tmp_path / "cfg", ENV_IDENTITY)
+    actor = resolve(env={"XA_NAME": "agent-a", "XA_ID": "", "XA_SESSION": "s-1"}, config_root=cfg)
+    assert actor == Actor(
+        sub="agent-a", actor="agent-a", chain=("agent-a",), roles=("builder",), grade="declared",
+        origin="environment", provider="environment", self_declared=True, dir=None, sid="s-1", spawn=None,
+    )
+    with_id = resolve(env={"XA_NAME": "agent-a", "XA_ID": "i-7", "XA_SESSION": "s-1"}, config_root=cfg)
+    assert with_id.spawn == "i-7"
+
+
+@pytest.mark.parametrize(
+    "env,names",
+    [
+        ({"XA_SESSION": "s"}, "XA_NAME"),
+        ({"XA_NAME": "  ", "XA_SESSION": "s"}, "XA_NAME"),
+        ({"XA_NAME": "agent-a"}, "XA_SESSION"),
+        ({"XA_NAME": "agent-a", "XA_SESSION": " "}, "XA_SESSION"),
+        ({"XA_NAME": "agent-x", "XA_SESSION": "s"}, "identity.environment.roles"),
+        ({"XA_NAME": "agent-x", "XA_SESSION": "s"}, "agent-x"),
+    ],
+)
+def test_environment_provider_refuses_without_any_fallback(tmp_path: Path, env: dict, names: str) -> None:
+    cfg = write_config(tmp_path / "cfg", ENV_IDENTITY)
+    # Ambient identity sources are present and must be ignored.
+    env = {**env, "USER": "someone", DIR_VAR: str(tmp_path / "unused")}
+    with pytest.raises(IdentityError) as caught:
+        resolve(env=env, config_root=cfg)
     assert names in str(caught.value)
 
 

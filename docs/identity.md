@@ -17,13 +17,14 @@ User-level config (`~/.config/clagentic/loadout/config.yaml`), section `identity
 
 | Key | Meaning |
 |---|---|
-| `provider` | `gatekeeper`, `jwks`, `static`, `prefer-assertion`, `assertion-or-legacy` or `module`. No default. |
+| `provider` | `gatekeeper`, `jwks`, `static`, `environment`, `prefer-assertion`, `assertion-or-legacy` or `module`. No default. |
 | `provider_module` | Dotted module name implementing `resolve(*, env, config)`. |
 | `assertion_provider` | `gatekeeper` or `jwks`: which assertion provider `prefer-assertion` and `assertion-or-legacy` answer with. |
 | `gatekeeper.jwks` | Key-set locator of the one trusted issuer (`file:///`, `unix:///`, `https://`, loopback `http://`). |
 | `gatekeeper.issuer` | Issuer identifier. Defaults to `gatekeeper.jwks` when that is a `file:///` or `unix:///` locator. |
 | `issuers` | For `jwks`: a list of `{iss, jwks?}`. `jwks` defaults to the locator the `iss` form names. |
 | `static.actor`, `static.roles` | For `static`: the declared actor and role list. |
+| `environment.agent_var`, `environment.agent_id_var`, `environment.session_id_var`, `environment.roles` | For `environment`: the names of the three variables (agent name, agent instance id, session id) and a map from agent name to the roles it holds. All four are required; there are no default variable names. |
 | `caller_names.actor_prefix`, `caller_names.roles` | Optional. A `--caller` naming the actor (see [Verb binding](#verb-binding)): the prefix to add to a bare name, and a map from name to one role. |
 | `staging_root` | Optional template for the body-staging and acquire-scratch root under `gatekeeper` and `jwks` (see [Verb binding](#verb-binding)). Placeholders `{actor_name}`, `{sid}`, `{spawn}`; the template must name `{actor_name}` and `{sid}` or `{spawn}`. Unset: `<dir>/tmp`. |
 
@@ -48,6 +49,33 @@ issuer. What an attestation provider adds over `static` is a signature: a verifi
 assertion carries an issuer's statement of who is acting, under which role ceiling
 and until when, bound to one delivery directory. A `static` actor carries only what
 the local config says.
+
+**`environment`.** Reads the agent name, agent instance id and session id from three
+environment variables whose names you configure, and takes the agent's roles from a
+configured map. The values below are placeholders, not defaults:
+
+```yaml
+identity:
+  provider: environment
+  environment:
+    agent_var: EXAMPLE_AGENT_NAME
+    agent_id_var: EXAMPLE_AGENT_ID
+    session_id_var: EXAMPLE_SESSION_ID
+    roles: {agent-a: [builder], agent-b: [builder, reviewer]}
+  staging_root: <scratch-root>/{actor_name}/{sid}
+```
+
+The actor is `self_declared: true`, grade `declared`, origin and provider `environment`;
+`sid` is the session id and `spawn` is the agent id (none when that variable is unset
+or empty). Nothing outside the process vouches for it: the harness that sets the
+variables is the trust boundary, and a process that can set them can claim any agent in
+the map. The roles are a ceiling, as for every provider: with one role, `--caller` and
+`--role` may be omitted; with several, one must be named; a `--caller` naming a role
+the agent does not hold is refused before any I/O. Refusals, with no fallback: the
+agent or session variable unset or blank (the message names it), an agent that is not a
+key of `identity.environment.roles`, and any of the four config keys missing, empty or
+of the wrong type (`config_invalid`, naming the key). The agent id variable is optional
+at run time, and refuses only a `staging_root` template that names `{spawn}`.
 
 Under `gatekeeper` and `jwks` there is no fallback of any kind. An unset,
 unreadable or invalid `CLAGENTIC_IDENTITY_DIR`, or an invalid `identity.jwt`,
@@ -207,7 +235,10 @@ fallback to another root. The root and its `clagentic-loadout` subdirectory are 
 with mode `0700` when absent; an existing root or subdirectory that is a symlink, is not
 owned by the invoking user, or is group- or other-writable is refused, naming the key,
 the path and the condition, and is never repaired. With the key unset the root is `<dir>/tmp/`, exactly as
-before. The key has no effect under `static`, `module` or a legacy answer. It is a
+before. The key has no effect under `static`, `module` or a legacy answer. Under
+`environment` it is the only way to root staging: `{actor_name}` is the agent name,
+`{sid}` the session id and `{spawn}` the agent id; with the key unset an `environment`
+identity keeps the caller's own `TMPDIR`, since it has no delivery directory. It is a
 location only: it grants no access to the directory it names.
 
 With the key set and the identity verified, the verbs' other temporary directories are

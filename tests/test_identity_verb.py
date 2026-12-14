@@ -48,6 +48,19 @@ def test_whoami_prints_the_actor_with_provider_and_self_declared(tmp_path: Path,
     assert out["actor"] == "agent:example-builder" and out["roles"] == ["builder"]
 
 
+def test_whoami_prints_the_environment_actor(tmp_path: Path, capsys) -> None:
+    from tests.test_identity_seam import ENV_IDENTITY
+
+    cfg = write_config(tmp_path / "cfg", ENV_IDENTITY)
+    rc = verb.main(["whoami"], env={"XA_NAME": "agent-a", "XA_ID": "", "XA_SESSION": "s-1"}, config_root=cfg)
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert (out["actor"], out["roles"], out["grade"], out["origin"], out["provider"]) == (
+        "agent-a", ["builder"], "declared", "environment", "environment",
+    )
+    assert (out["self_declared"], out["sid"], out["spawn"], out["dir"]) == (True, "s-1", None, None)
+
+
 def test_whoami_refusal_exit_code_is_the_class_code(tmp_path: Path, capsys) -> None:
     _, cfg, _, _ = _setup(tmp_path)
     rc = verb.main(["whoami"], env=clean_env(), config_root=cfg)

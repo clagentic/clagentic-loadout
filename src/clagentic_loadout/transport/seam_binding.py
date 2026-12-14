@@ -19,7 +19,8 @@ the one place that mapping lives:
   result carries.
 * `staging_env` and `staging_kwargs` root body staging and acquire scratch for the
   assertion providers: at the rendered `identity.staging_root` template when set,
-  else in the verified delivery directory.
+  else in the verified delivery directory. An `environment` identity is rooted
+  only by the template (it has no delivery directory).
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ LEGACY_ORIGIN = "legacy"
 PROVIDER_LEGACY = "legacy"
 _GATEKEEPER_PROVIDER = "gatekeeper"
 _JWKS_PROVIDER_PREFIX = "jwks:"
+_ENVIRONMENT_PROVIDER = "environment"
 #: Subdirectory of the verified delivery directory that holds scratch.
 DELIVERY_TMP_SUBDIR = "tmp"
 #: Config key of the staging-root template; the same string `identity.config`
@@ -124,7 +126,7 @@ def configured_actor(
     # cannot render for this actor, or a root that is not a private directory, is
     # refused in the binding step every verb already maps, before any call site
     # reaches `staging_kwargs` (none of which catches the error itself).
-    if template is not None and _is_verified(actor.provider) and actor.dir:
+    if template is not None and _roots_staging(actor.provider, actor.dir):
         _prepare_staging_root(
             _render_staging_root(template, actor=actor.actor, sid=actor.sid, spawn=actor.spawn)
         )
@@ -243,6 +245,16 @@ def _is_verified(provider: str) -> bool:
     return provider == _GATEKEEPER_PROVIDER or provider.startswith(_JWKS_PROVIDER_PREFIX)
 
 
+def _roots_staging(provider: str, directory: str | None) -> bool:
+    """True when an identity from *provider* may have its staging and scratch
+    rooted: an assertion-verified identity with a delivery directory, or an
+    `environment` identity (which has no directory, so it is rooted only by
+    `identity.staging_root`). Static, legacy and module identities never are."""
+    if provider == _ENVIRONMENT_PROVIDER:
+        return True
+    return _is_verified(provider) and bool(directory)
+
+
 def _claim_component(template: str, placeholder: str, value: str | None) -> str:
     """*value* when it is one safe path component, else `AttestationError`."""
     where = f"{STAGING_ROOT_KEY} {template!r}, placeholder {{{placeholder}}}"
@@ -327,9 +339,7 @@ def staging_temp_parent(
     no change. Static, legacy and module identities are never rooted here."""
     from clagentic_loadout.identity.config import load_identity_config
 
-    if not isinstance(identity, SeamIdentity) or not identity.dir:
-        return None
-    if not _is_verified(identity.provider):
+    if not isinstance(identity, SeamIdentity) or not _roots_staging(identity.provider, identity.dir):
         return None
     try:
         template = load_identity_config(config_root=config_root).staging_root
@@ -364,14 +374,15 @@ def staging_env(
     module identities have no verified directory and the key has no effect."""
     from clagentic_loadout.identity.config import load_identity_config
 
-    if not isinstance(identity, SeamIdentity) or not identity.dir:
-        return None
-    if not _is_verified(identity.provider):
+    if not isinstance(identity, SeamIdentity) or not _roots_staging(identity.provider, identity.dir):
         return None
     try:
         template = load_identity_config(config_root=config_root).staging_root
     except IdentityError as exc:
         raise AttestationError(f"identity provider refused: {exc}") from exc
+    if template is None and not identity.dir:
+        # An environment identity has no delivery directory to fall back to.
+        return None
     out = dict(os.environ if env is None else env)
     if template is None:
         out["TMPDIR"] = str(Path(identity.dir) / DELIVERY_TMP_SUBDIR)
