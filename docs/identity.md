@@ -62,7 +62,7 @@ identity:
     agent_id_var: EXAMPLE_AGENT_ID
     session_id_var: EXAMPLE_SESSION_ID
     roles: {agent-a: [builder], agent-b: [builder, reviewer]}
-  staging_root: /var/example/scratch/{actor_name}/{sid}
+  staging_root: <scratch-root>/{actor_name}/{sid}
 ```
 
 The actor is `self_declared: true`, grade `declared`, origin and provider `environment`;
