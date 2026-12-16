@@ -102,6 +102,8 @@ _ARGPARSE_VERBS = [
     ("session", session_verb.main, "--version"),
     ("transcript", transcript_verb.main, "--version"),
     ("config", config_show_verb.main, "--version"),
+    ("config-show", lambda argv: config_show_verb.main(["show", *argv]), "--version"),
+    ("config-set", lambda argv: config_show_verb.main(["set", *argv]), "--version"),
 ]
 
 
@@ -204,7 +206,7 @@ def test_umbrella_help_exits_ok_and_lists_verbs(capsys) -> None:
     rc = umbrella_main(["--help"])
     assert rc == 0
     out = capsys.readouterr().out
-    for expected in ("push", "merge", "review", "reviewer-login", "git-host-api", "stage-body", "provision-allowlist", "doctor", "test", "lint", "build", "record", "spec", "interface", "update", "ci rerun", "ci cancel", "session layer", "session launch", "transcript", "config show", "release dispatch", "release detect", "wait poll", "wait scoped-test"):
+    for expected in ("push", "merge", "review", "reviewer-login", "git-host-api", "stage-body", "provision-allowlist", "doctor", "test", "lint", "build", "record", "spec", "interface", "update", "ci rerun", "ci cancel", "session layer", "session launch", "transcript", "config show", "config set", "release dispatch", "release detect", "wait poll", "wait scoped-test"):
         assert expected in out, f"umbrella --help missing verb listing for {expected!r}"
 
 
@@ -312,6 +314,7 @@ def test_umbrella_group_usage_error_names_group(group: str, extra: list[str], ca
         ["transcript"],
         ["transcript", "decisions"],
         ["config", "show"],
+        ["config", "set"],
     ],
     ids=lambda argv: " ".join(argv),
 )

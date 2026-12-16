@@ -262,7 +262,13 @@ def load_user_config_strict(config_root: str | Path | None = None) -> dict | Non
     `load_user_config_section` reads as {} for its callers, which keep that
     lenient behaviour unchanged.
     """
-    config_path = user_config_path(config_root)
+    return load_config_file_strict(user_config_path(config_root))
+
+
+def load_config_file_strict(config_path: Path) -> dict | None:
+    """The strict parse of one config file at *config_path*, with the contract
+    of `load_user_config_strict`. A writer checks a candidate file with the same
+    rules the reader applies."""
     try:
         if not config_path.exists():
             return None
@@ -565,6 +571,7 @@ __all__ = [
     "InvalidProviderConfigError",
     "UserConfigError",
     "has_repo_local_credentials_section",
+    "load_config_file_strict",
     "load_user_config_section",
     "load_user_config_strict",
     "resolve_platform_provider",
