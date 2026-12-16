@@ -315,13 +315,53 @@ def summary_of(run: RunRecord) -> dict[str, Any]:
         summary["prepare"] = prepare
     if run.state == store.STATE_RUNNING and "activity" in result:
         summary["activity"] = result["activity"]
+    if run.state == store.STATE_RUNNING:
+        for key in ("phase", "waiting_on"):
+            summary[key] = result.get(key)
+    if run.state in (store.STATE_RUNNING, store.STATE_INTERRUPTED) and isinstance(result.get("processes"), dict):
+        summary["processes"] = result["processes"]
+    survivor = result.get("surviving_command")
+    if run.state == store.STATE_INTERRUPTED and isinstance(survivor, dict):
+        summary["surviving_command"] = survivor
     scratch = result.get("scratch")
-    if run.state == store.STATE_INTERRUPTED and isinstance(scratch, dict):
+    if run.state in (store.STATE_INTERRUPTED, store.STATE_STOPPED) and isinstance(scratch, dict):
         summary["scratch"] = scratch
+    problems = result.get("record_problems")
+    if isinstance(problems, list) and problems:
+        summary["record_problems"] = problems
     tail = result.get("failure_log_tail")
     if run.state == store.STATE_UNRUNNABLE and isinstance(tail, str) and tail:
         summary["failure_log_tail"] = tail
     return summary
+
+
+def describe_progress(run: RunRecord) -> str | None:
+    """One line saying what an unfinished run is doing and which of its processes are
+    alive, for the text a reader sees beside the JSON; None for a finished run."""
+    processes = run.result.get("processes")
+    if run.state not in (store.STATE_RUNNING, store.STATE_INTERRUPTED) or not isinstance(processes, dict):
+        return None
+    supervisor = processes.get("supervisor") or {}
+    command = processes.get("command") or {}
+
+    def alive(item: dict[str, Any]) -> str:
+        return {True: "alive", False: "not alive"}.get(item.get("alive"), "unknown")
+
+    parts = [f"run {run.run_id} is {run.state}"]
+    if run.state == store.STATE_RUNNING:
+        phase = run.result.get("phase")
+        parts.append(f"phase {phase}")
+        waiting = run.result.get("waiting_on")
+        if isinstance(waiting, dict):
+            runs = waiting.get("runs")
+            who = f"run {', '.join(runs)}" if runs else "a holder that is not recorded"
+            parts.append(f"waiting on {who} for the {waiting.get('scope')} lock")
+    parts.append(f"supervisor pid {supervisor.get('pid')} {alive(supervisor)}")
+    pid = command.get("pid")
+    parts.append(
+        f"command pid {pid} {alive(command)}" if pid is not None else f"command {command.get('state', 'unknown')}"
+    )
+    return "; ".join(parts)
 
 
 def date_mark(run: RunRecord, now: datetime | None = None) -> str | None:
@@ -651,6 +691,7 @@ __all__ = [
     "collected_diff_of",
     "collected_ids_of",
     "date_mark",
+    "describe_progress",
     "diff_of",
     "failing_ids_of",
     "failures_of",

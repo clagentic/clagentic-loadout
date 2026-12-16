@@ -16,7 +16,12 @@ run id then opens it as ``running`` while that process is alive, or as ``interru
 when it is gone and left no result. The interrupted read is persisted once, as a
 ``result.json`` written atomically, so every later read agrees; that one write also
 removes the scratch directory the run recorded in ``scratch.json`` once its processes
-are gone, and records ``scratch``. A run id is ``YYYYMMDDTHHMMSSZ-<pid>``;
+are gone, and records ``scratch``. A running record also says what the run is doing: ``phase`` (``queued`` while it waits
+for a host slot or the checkout lock, ``starting`` before a command exists, ``command``
+once one runs), ``waiting_on`` (the lock scope and the runs holding it, when queued) and
+``processes`` (supervisor and command, each with pid and liveness); an interrupted
+record carries ``processes`` too. They are read from ``wait.json``, ``command-process.json``
+and the recorded identities. A run id is ``YYYYMMDDTHHMMSSZ-<pid>``;
 a reader never joins an id it was given onto a path before the id has matched that
 grammar, and it refuses a run directory that is a symlink or does not resolve
 directly under the reports root. Apart from that one interrupted record, the read
@@ -34,6 +39,7 @@ the run itself) or ``stopped`` (``clagentic-loadout test stop``; see
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -86,6 +92,17 @@ COMMAND_FILE = "command-process.json"
 # The run's own writable scratch directory, recorded when the run starts so an
 # interrupted read can remove it.
 SCRATCH_FILE = "scratch.json"
+# What a run that has not finished is doing: waiting for a lock (queued, naming the runs
+# it waits on) or past its locks and about to spawn (starting). Written by the supervisor;
+# the command record takes over once a command exists.
+WAIT_FILE = "wait.json"
+PHASE_QUEUED = "queued"
+PHASE_STARTING = "starting"
+PHASE_COMMAND = "command"
+# The command has ended and the supervisor is reading its report and recording the result.
+PHASE_FINISHING = "finishing"
+# What the processes object says of a command that never existed.
+COMMAND_NOT_STARTED = "not started"
 _RESULT_SCHEMA = 1
 
 _MAX_RECORD_BYTES = 8 * 1024 * 1024
@@ -264,6 +281,157 @@ def record_end(
     return RunRecord(run_id, _read_json_object(result_path, run_id), provenance)
 
 
+def write_wait(
+    run_dir: Path,
+    phase: str,
+    *,
+    scope: str | None = None,
+    waiting_on: list[str] | None = None,
+    since: str | None = None,
+) -> str | None:
+    """Record the phase of an unfinished run. Returns a problem text when the record
+    could not be written, else None. A marker that cannot be replaced is removed: a
+    stale ``queued`` marker would claim that no command exists while one is about to."""
+    record = {
+        "phase": phase,
+        "scope": scope,
+        "waiting_on": waiting_on,
+        "since": since or datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        write_json_atomic(run_dir / WAIT_FILE, record)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            (run_dir / WAIT_FILE).unlink(missing_ok=True)
+        return f"cannot record the {phase} phase of the run: {exc}"
+    return None
+
+
+def read_wait(run_dir: Path) -> dict[str, Any] | None:
+    """The phase record of an unfinished run, or None when absent or unreadable."""
+    try:
+        data = json.loads((run_dir / WAIT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("phase"), str) else None
+
+
+def read_command(run_dir: Path) -> dict[str, Any] | None:
+    """The identity the supervisor recorded for the last command it spawned, or None."""
+    try:
+        data = json.loads((run_dir / COMMAND_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def command_never_started(run_dir: Path) -> bool:
+    """Whether the run's own wait record shows it is queued and no command record
+    exists: the supervisor has not reached a spawn. Any other absence of a command
+    record (starting, or no wait record at all) is not proof that no command exists."""
+    wait = read_wait(run_dir)
+    return wait is not None and wait["phase"] == PHASE_QUEUED and not (run_dir / COMMAND_FILE).exists()
+
+
+def _command_view(run_dir: Path, running: bool) -> dict[str, Any]:
+    """What is known of the run's test command: its pid and whether it is alive
+    (null when unknown or not yet started) and a ``state`` word."""
+    if (run_dir / COMMAND_FILE).exists():
+        identity = read_command(run_dir)
+        if identity is None:
+            return {"pid": None, "alive": None, "state": "unknown"}
+        alive = liveness.is_alive(identity)
+        return {
+            "pid": identity.get("pid"),
+            "alive": alive,
+            "state": "running" if alive else "exited",
+            "group_alive": not liveness.group_gone(identity.get("pid")),
+        }
+    wait = read_wait(run_dir)
+    if wait is not None and wait["phase"] == PHASE_QUEUED:
+        return {"pid": None, "alive": None, "state": COMMAND_NOT_STARTED}
+    # Starting with no record may already have a command; a run still going will
+    # record one, an interrupted run leaves it unknown.
+    return {"pid": None, "alive": None, "state": "starting" if running else "unknown"}
+
+
+def processes_of(run_dir: Path, process: Mapping[str, Any], *, running: bool) -> dict[str, Any]:
+    """The ``processes`` object of an unfinished run: the supervisor and the command,
+    each with its pid and liveness."""
+    return {
+        "supervisor": {"pid": process.get("pid"), "alive": liveness.is_alive(process)},
+        "command": _command_view(run_dir, running),
+    }
+
+
+def _phase_of(run_dir: Path, command: Mapping[str, Any]) -> tuple[str, dict[str, Any] | None]:
+    """(phase, waiting_on) of a run whose supervisor is alive."""
+    if command["state"] == "running":
+        return PHASE_COMMAND, None
+    wait = read_wait(run_dir)
+    if wait is not None and wait["phase"] == PHASE_QUEUED and command["state"] == COMMAND_NOT_STARTED:
+        runs = wait.get("waiting_on")
+        return PHASE_QUEUED, {
+            "scope": wait.get("scope"),
+            "runs": runs if isinstance(runs, list) else None,
+            "since": wait.get("since"),
+        }
+    if wait is not None and wait["phase"] == PHASE_FINISHING and command["state"] == "exited":
+        return PHASE_FINISHING, None
+    return PHASE_STARTING, None
+
+
+def _overlay_processes(run_dir: Path, result: dict[str, Any], provenance: Mapping[str, Any]) -> dict[str, Any]:
+    """An interrupted result with its ``processes`` read now: a command can outlive
+    its supervisor, so what was true when the result was written may not be. A result
+    that records the surviving command's end is final and is returned unchanged."""
+    process = provenance.get(PROCESS_KEY)
+    if result.get("state") != STATE_INTERRUPTED or "surviving_command" in result or not isinstance(process, dict):
+        return result
+    return {**result, "processes": processes_of(run_dir, process, running=False)}
+
+
+def reap_scratch(run_dir: Path) -> dict[str, Any] | None:
+    """Remove the run's scratch directory once its processes are confirmed gone;
+    see ``_reap_scratch``."""
+    return _reap_scratch(run_dir)
+
+
+def record_survivor_end(
+    run_dir: Path, run_id: str, process: Mapping[str, Any], command_pid: int, ended_by: str
+) -> RunRecord:
+    """Record that the command that outlived an interrupted run's supervisor was ended
+    by ``test stop``. The state stays ``interrupted``: that is how the run ended. The
+    scratch is reaped now that the command is gone. Raises OSError when the record
+    cannot be written."""
+    result_path = run_dir / RESULT_FILE
+    if result_path.is_file():
+        result = _read_json_object(result_path, run_id)
+    else:
+        result = _unfinished_result(run_id, process, STATE_INTERRUPTED, _interrupted_problem(process))
+    result = {
+        # The processes recorded when the interrupt was first read are out of date now.
+        **{key: value for key, value in result.items() if key != "processes"},
+        "surviving_command": {
+            "pid": command_pid,
+            "ended_by": ended_by,
+            "ended_at": datetime.now(timezone.utc).isoformat(),
+            "note": "the test command outlived the run's supervisor and was ended by `test stop`",
+        },
+    }
+    scratch = _reap_scratch(run_dir)
+    if scratch is not None:
+        result["scratch"] = scratch
+    write_json_atomic(result_path, result)
+    provenance_path = run_dir / PROVENANCE_FILE
+    provenance = _read_json_object(provenance_path, run_id) if provenance_path.is_file() else {}
+    return RunRecord(run_id, result, provenance)
+
+
+def _interrupted_problem(process: Mapping[str, Any]) -> str:
+    return f"the run process (pid {process.get('pid')}) is gone and left no result"
+
+
 def _activity(run_dir: Path) -> dict[str, Any] | None:
     """The progress of a running run, read from the size and modification time of its
     own ``output.log`` and never from its content. None when the log is absent or is
@@ -309,7 +477,10 @@ def _command_problem(run_dir: Path) -> str | None:
     started can outlive it). A command outlives a killed supervisor, and the scratch
     is recorded before the command spawns, so a missing or unreadable command record
     means its state is unknown, never gone; so does any probe error other than the
-    group not existing."""
+    group not existing. The exception is a run whose own wait record shows it was
+    still queued: no spawn was reached, so no command ever existed."""
+    if command_never_started(run_dir):
+        return None
     record = run_dir / COMMAND_FILE
     if not record.is_file():
         return _COMMAND_UNRECORDED_PROBLEM
@@ -381,9 +552,13 @@ def _open_unfinished(
     if liveness.is_alive(process):
         running = _unfinished_result(run_id, process, STATE_RUNNING, None)
         running["activity"] = _activity(candidate)
+        processes = processes_of(candidate, process, running=True)
+        running["phase"], running["waiting_on"] = _phase_of(candidate, processes["command"])
+        running["processes"] = processes
         return RunRecord(run_id, running, provenance)
-    problem = f"the run process (pid {process.get('pid')}) is gone and left no result"
+    problem = _interrupted_problem(process)
     result = _unfinished_result(run_id, process, STATE_INTERRUPTED, problem)
+    result["processes"] = processes_of(candidate, process, running=False)
     result_path = candidate / RESULT_FILE
     try:
         # A record only the owner may add to; another user's directory is read, not written.
@@ -396,7 +571,8 @@ def _open_unfinished(
         pass
     if result_path.is_file():
         # Another reader persisted the same fact first; agree with what is on disk.
-        return RunRecord(run_id, _read_json_object(result_path, run_id), provenance)
+        persisted = _read_json_object(result_path, run_id)
+        return RunRecord(run_id, _overlay_processes(candidate, persisted, provenance), provenance)
     return RunRecord(run_id, result, provenance)
 
 
@@ -437,6 +613,7 @@ def load_run(
     if persist_interrupted:
         result = _retry_scratch_reap(candidate, result)
     provenance = _read_json_object(provenance_path, run_id) if provenance_path.is_file() else {}
+    result = _overlay_processes(candidate, result, provenance)
     return RunRecord(run_id=run_id, result=result, provenance=provenance)
 
 
@@ -479,6 +656,12 @@ __all__ = [
     "RUN_ID_RE",
     "PROCESS_KEY",
     "COMMAND_FILE",
+    "COMMAND_NOT_STARTED",
+    "PHASE_COMMAND",
+    "PHASE_FINISHING",
+    "PHASE_QUEUED",
+    "PHASE_STARTING",
+    "WAIT_FILE",
     "SCRATCH_FILE",
     "NO_RESULT_STATES",
     "STATE_COMPLETE",
@@ -494,10 +677,17 @@ __all__ = [
     "dated_time",
     "is_future_dated",
     "is_undatable",
+    "command_never_started",
     "list_runs",
     "load_run",
     "new_run_id",
+    "processes_of",
+    "read_command",
+    "read_wait",
+    "reap_scratch",
     "record_end",
+    "record_survivor_end",
+    "write_wait",
     "reports_root",
     "run_id_time",
     "run_sort_key",

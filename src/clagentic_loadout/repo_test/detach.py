@@ -14,7 +14,9 @@ verification, so a detached run is held to the trust checks a foreground run is.
 
 The test command runs in a session of its own, so ending the supervisor's session
 does not reach it. The supervisor records each command it starts in
-``command-process.json`` (pid, start ticks, boot id) for ``test stop``.
+``command-process.json`` (pid, start ticks, boot id) for ``test stop``, and, while it
+waits for a lock or before it spawns, the run's phase in ``wait.json`` (see
+``repo_test.store``), so a run that has no command yet is still observable.
 """
 
 from __future__ import annotations
@@ -129,14 +131,12 @@ def start_detached(prepared: PreparedRun) -> dict[str, Any]:
 
 def _command_recorder(run_dir: Path) -> Callable[[int], None]:
     """A callback that records each command the supervisor starts, so `test stop`
-    can reach the command's own session. Best effort: when the write fails no
-    record exists, and stop then exits 78 rather than guessing at the command."""
+    can reach the command's own session. A failed write raises OSError, which
+    ``finish_run`` keeps going past and names in the run's result (``record_problems``):
+    without the record stop exits 78 rather than guessing at the command."""
 
     def record(pid: int) -> None:
-        try:
-            write_json_atomic(run_dir / store.COMMAND_FILE, liveness.capture_identity(pid))
-        except OSError:
-            pass
+        write_json_atomic(run_dir / store.COMMAND_FILE, liveness.capture_identity(pid))
 
     return record
 

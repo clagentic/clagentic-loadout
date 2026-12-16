@@ -198,6 +198,12 @@ open file, so it is released on every exit, a kill included.
   that is not a whole number from 0 to 1024 is refused (exit `1`) with the value and its source
   named; nothing is run or recorded.
 
+Each lock file has a `.holder` record beside it, written after the lock is taken and removed when
+it is released. It names the run that holds the lock (run id, pid, start identity). A run that
+waits reads it to say which run it waits on (see [what a running run is doing](#what-a-running-or-interrupted-run-is-doing)); a record whose
+process is not alive, or a lock with no record (one held by a version that wrote none), names
+nobody.
+
 A test id is `<classname>::<name>` from the JUnit `testcase` (just `<name>` when there is no
 class name). A case with a `failure` or `error` child is failing; one with `skipped` is
 skipped.
@@ -449,9 +455,19 @@ never needs a host-side kill. It takes a run id only (not `latest`, not a path).
   `stopped_by` (the stopping user) and `stopped_at`, and `counts` is null. The run summary is
   printed to stdout and the exit is `0`. If the run finished by itself just before, that result
   stands and is printed.
-- A run that is not running (`complete`, `unrunnable`, `interrupted`, `timed_out` or `stopped`)
-  is printed as it stands, nothing is changed or signalled, and the exit is `0`. `stop` is safe to
-  repeat. A foreground run has no supervisor to stop; it ends with its caller.
+- A [queued run](#what-a-running-or-interrupted-run-is-doing) has no command: its wait record shows no spawn was reached, so
+  `stop` ends the supervisor, the run reads `stopped`, its scratch directory is removed, the run
+  it waited on is untouched, and the exit is `0`. `stop` does not wait for a command record in
+  that case.
+- An `interrupted` run whose recorded command is still alive (the supervisor was killed, the
+  command outlived it) has that command's process group ended, again only by the recorded
+  identity and only when it leads its own group. The run stays `interrupted`: its record gains
+  `surviving_command` (`pid`, `ended_by`, `ended_at`, `note`), its `processes` field is dropped,
+  its scratch is removed, and the exit is `0`.
+- Any other run that is not running (`complete`, `unrunnable`, `interrupted` with no live
+  command, `timed_out` or `stopped`) is printed as it stands, nothing is changed or signalled,
+  and the exit is `0`. `stop` is safe to repeat. A foreground run has no supervisor to stop; it
+  ends with its caller.
 
 | Code | Meaning |
 |---|---|
@@ -459,7 +475,7 @@ never needs a host-side kill. It takes a run id only (not `latest`, not a path).
 | `1` | Usage error. |
 | `74` | The processes were ended but the `stopped` record could not be written. |
 | `76` | The run id is malformed, or no such run exists (a foreground run still in progress has no record to stop). |
-| `78` | Refused: the run was started by another user, its processes were still running after being signalled, or its command was never recorded and so could not be identified (the supervisor was ended). |
+| `78` | Refused: the run was started by another user, its processes were still running after being signalled, or its command was never recorded and so could not be identified (the supervisor was ended; the message gives the run's recorded phase, since a command spawned in the `starting` phase may still be running unseen). |
 
 ## Detached runs
 
@@ -506,8 +522,37 @@ clagentic-loadout test report <run-id> --wait 540
 An interrupted read is written once as `result.json` (atomically), so every later read gives the
 same answer, including its `finished_at`. It is written only into a run directory owned by the
 reader. `interrupted` is terminal. The command a killed supervisor started may still be running
-in its own session; `test stop` does not reach it, because a run whose supervisor is gone is
-already terminal.
+in its own session. The interrupted record says so (`processes`, below) and `test stop` ends
+that command by its recorded identity; the state stays `interrupted`.
+
+### What a running or interrupted run is doing
+
+A `running` summary carries `phase`, `waiting_on` and `processes`; an `interrupted` one carries
+`processes`. `test report` also prints a one-line text version of them on stderr.
+
+- `phase`: `queued` while the run waits for a host slot or the checkout lock, `starting` after
+  its locks are taken and before a command exists, `command` once the command record names a
+  live process (the prepare step counts as a command), `finishing` once the command has ended
+  and the supervisor is reading its report and recording the result.
+- `waiting_on`: null unless queued; then `{scope, runs, since}`: `scope` is `host` or
+  `checkout`, `runs` the run ids that hold the lock (null when no live holder is recorded), and
+  `since` when the run began to wait.
+- `processes`: `supervisor` is `{pid, alive}`. `command` is `{pid, alive, state}` (plus
+  `group_alive` once a command is recorded). Before a command exists `pid` and `alive` are null
+  and `state` is `not started` (queued) or `starting`. Once one is recorded `state` is `running`
+  or `exited`. `alive` null means unknown: an interrupted run whose command record is missing
+  or unreadable, or that was `starting` when it was killed, reads `unknown` and its scratch is
+  kept.
+
+A queued run is not a new state: it is `running` with `phase: queued`, so `--wait` and every
+reader that waits while the state is `running` keep waiting. An interrupted run whose wait record
+says `queued` and that has no command record never reached a spawn: its `processes.command.state`
+is `not started` and its scratch is removed like any other confirmed-gone run's.
+
+The supervisor writes `wait.json` in the run directory (`phase`, `scope`, `waiting_on`,
+`since`). A record it cannot write is named in the finished run's `record_problems`; a `queued`
+record that cannot be replaced is removed, so a stale one never claims that no command exists.
+The command record is written as before; a failed write there is named in `record_problems` too.
 
 A `running` summary also carries `activity`, read from the size and modification time of the run's
 own `output.log` and never from its content: `output_bytes`, `output_last_written_at` (ISO UTC) and

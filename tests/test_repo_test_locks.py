@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from _repo_test_support import make_repo, profile_text, wait_for_file
 
-from clagentic_loadout.repo_test import exits, locks, store
+from clagentic_loadout.repo_test import exits, liveness, locks, store
 from clagentic_loadout.repo_test.spec import TestBlockError, parse_test_block
 from clagentic_loadout.repo_test.verb import main
 
@@ -39,10 +39,12 @@ _PREPARE = (
 # Fails unless `built/ok` is there before and after its pause.
 _COMMAND = (
     "import os, sys, time\n"
+    # Read before the marker is written: a test may rewrite the file once it sees the marker.
+    "pause = float(open('command-pause.txt').read())\n"
     "open('command-started.txt', 'w').write(str(os.getpid()))\n"
     "needs_build = os.path.exists('needs-build.txt')\n"
     "ok = (not needs_build) or os.path.exists('built/ok')\n"
-    "time.sleep(float(open('command-pause.txt').read()))\n"
+    "time.sleep(pause)\n"
     "ok = ok and ((not needs_build) or os.path.exists('built/ok'))\n"
     "case = '' if ok else '<failure message=\"half built\"/>'\n"
     "open(sys.argv[1], 'w').write(f'<testsuite><testcase classname=\"a\" name=\"t\">{case}</testcase></testsuite>')\n"
@@ -112,6 +114,94 @@ def test_two_runs_in_one_checkout_serialize_and_the_second_records_its_wait(
     assert a["counts"]["failed"] == b["counts"]["failed"] == 0
     assert a["waited_seconds"] < 0.5
     assert b["waited_seconds"] >= 0.8
+
+
+def _verb(*argv: str) -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, "-m", "clagentic_loadout.repo_test.verb", *argv],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        env=dict(os.environ),
+    )
+
+
+def _verb_json(*argv: str) -> tuple[int, dict]:
+    return _finish(_verb(*argv))
+
+
+def _until_phase(run_id: str, phase: str, seconds: float = 20.0) -> dict:
+    deadline = time.monotonic() + seconds
+    while True:
+        _, summary = _verb_json("report", run_id, "--summary")
+        if summary.get("phase") == phase:
+            return summary
+        assert time.monotonic() < deadline, f"run {run_id} never reached {phase}: {summary}"
+        time.sleep(0.1)
+
+
+def test_a_detached_run_waiting_on_a_lock_is_queued_and_report_wait_returns_only_with_its_result(
+    tmp_path: Path, reports: Path
+) -> None:
+    repo = _repo(tmp_path / "repo", command_pause=2.5)
+    holder = _start(repo)
+    wait_for_file(repo / "command-started.txt")
+    (repo / "command-pause.txt").write_text("0")
+    _, queued = _verb_json("run", "full", "--detach", "--repo-root", str(repo))
+    waiting = _until_phase(queued["run_id"], store.PHASE_QUEUED)
+    # The holder wrote its record when it took the lock; it names the holder's run.
+    holder_id = waiting["waiting_on"]["runs"]
+    assert len(holder_id) == 1 and waiting["waiting_on"]["scope"] == "checkout"
+
+    started = time.monotonic()
+    reader = _verb("report", queued["run_id"], "--wait", "60")
+    still_waiting = reader.poll() is None
+    (code_h, held), (code, final) = _finish(holder), _finish(reader)
+
+    assert still_waiting
+    assert held["run_id"] == holder_id[0] and code_h == exits.EXIT_OK
+    assert (code, final["state"]) == (exits.EXIT_OK, "complete")
+    assert time.monotonic() - started >= 1.0
+    # A finished run carries no queue fields, and the holder record is gone with the lock.
+    assert "phase" not in final and "waiting_on" not in final
+    assert list(locks._locks_path(reports).glob("*.holder")) == []
+
+
+def test_a_lock_held_without_a_holder_record_is_waited_on_by_nobody_named(tmp_path: Path, reports: Path) -> None:
+    repo = _repo(tmp_path / "repo")
+    held = locks.Held()
+    locks.acquire_checkout(held, reports, repo, None)
+    try:
+        _, queued = _verb_json("run", "full", "--detach", "--repo-root", str(repo))
+        waiting = _until_phase(queued["run_id"], store.PHASE_QUEUED)
+    finally:
+        held.release()
+    final_code, final = _verb_json("report", queued["run_id"], "--wait", "30")
+
+    assert waiting["waiting_on"]["runs"] is None and waiting["waiting_on"]["scope"] == "checkout"
+    assert (final_code, final["state"]) == (exits.EXIT_OK, "complete")
+
+
+# holder record, then who a waiter names ("self" is this test process, which is alive)
+_HOLDER_ROWS = [
+    pytest.param({"run_id": "r-1"}, "alive", ["r-1"], id="live-holder-is-named"),
+    pytest.param({"run_id": "r-1"}, "dead", [], id="dead-holder-is-stale"),
+    pytest.param({"pid": 1}, "alive", [], id="record-without-run-id-names-nobody"),
+    pytest.param(None, "alive", [], id="no-record-names-nobody"),
+]
+
+
+@pytest.mark.parametrize("record,process,expected", _HOLDER_ROWS)
+def test_only_a_live_recorded_holder_is_named(
+    tmp_path: Path, record: dict | None, process: str, expected: list[str]
+) -> None:
+    lock = tmp_path / "checkout-x.lock"
+    if record is not None:
+        identity = liveness.capture_identity(os.getpid()) if process == "alive" else {"pid": 2**30}
+        lock.with_suffix(locks.HOLDER_SUFFIX).write_text(json.dumps({**identity, **record}))
+
+    assert locks.live_holders([lock]) == expected
 
 
 def test_runs_in_different_checkouts_do_not_wait(tmp_path: Path, reports: Path) -> None:

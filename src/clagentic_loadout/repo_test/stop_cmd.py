@@ -15,9 +15,15 @@ is ended and stop reports that the command could not be identified. Each process
 ended with everything it started (``process_tree.end_process_tree``); a process that
 daemonised, sharing no session or group with the tree, is not reached.
 
-A run that is not running (complete, unrunnable, interrupted, timed out or already
-stopped) is reported as it stands and nothing is changed or signalled. Only the user
-that owns the run's directory may stop it.
+A run that is queued behind another run's lock has no command: its own wait record
+(``wait.json``, ``queued``) shows no spawn was reached, so ending the supervisor ends
+all it has and the run reads ``stopped``. An interrupted run (its supervisor gone) whose
+recorded command is still alive has that command's group ended, and its record says so;
+it keeps the state ``interrupted``.
+
+A run that is not running (complete, unrunnable, timed out or already stopped, or
+interrupted with no live command) is reported as it stands and nothing is changed or
+signalled. Only the user that owns the run's directory may stop it.
 """
 
 from __future__ import annotations
@@ -114,16 +120,7 @@ def _gone(identities: list[Mapping[str, Any]]) -> bool:
     return not any(liveness.is_alive(identity) for identity in identities)
 
 
-def stop_run(root: Path, run_id: str) -> StopOutcome:
-    """Stop the run *run_id* under *root* if it is running. Raises StopRefused when the
-    run is unknown, is another user's, cannot be ended, or its end cannot be recorded."""
-    try:
-        run = store.load_run(root, run_id, persist_interrupted=False)
-    except StoreError as exc:
-        raise StopRefused(str(exc), exits.EXIT_BAD_RUN_ID) from exc
-    if run.state != store.STATE_RUNNING:
-        return StopOutcome(run, False)
-    run_dir = root / run_id
+def _require_owner(run_id: str, run_dir: Path) -> None:
     try:
         owner = run_dir.stat().st_uid
     except OSError as exc:
@@ -133,6 +130,54 @@ def stop_run(root: Path, run_id: str) -> StopOutcome:
             f"run {run_id} was started by another user (uid {owner}); only that user can stop it",
             exits.EXIT_REPO_MISMATCH,
         )
+
+
+def _end_survivor(run: RunRecord, run_dir: Path) -> StopOutcome:
+    """An interrupted run (its supervisor is gone) whose recorded command is still
+    alive: end that command's group and say so in the record. The command is found only
+    by the identity its supervisor recorded, never by pid. An interrupted run with no
+    live command is reported as it stands and nothing is changed."""
+    identity = _recorded_command(run_dir)
+    if identity is None or not _is_live_group_leader(identity):
+        return StopOutcome(run, False)
+    run_id = run.run_id
+    _require_owner(run_id, run_dir)
+    _end_group(identity)
+    deadline = time.monotonic() + _SETTLE_SECONDS
+    while not _gone([identity]) and time.monotonic() < deadline:
+        time.sleep(_POLL_SECONDS)
+    if not _gone([identity]):
+        raise StopRefused(
+            f"run {run_id}: its surviving command was signalled but is still running after "
+            f"{_SETTLE_SECONDS:g} seconds",
+            exits.EXIT_REPO_MISMATCH,
+        )
+    process = run.provenance.get(store.PROCESS_KEY)
+    try:
+        ended = store.record_survivor_end(
+            run_dir, run_id, process if isinstance(process, dict) else {}, identity["pid"], stopping_user()
+        )
+    except (OSError, StoreError) as exc:
+        raise StopRefused(
+            f"run {run_id}: its surviving command was ended but the record could not be written: {exc}",
+            exits.EXIT_STORE_WRITE,
+        ) from exc
+    return StopOutcome(ended, True)
+
+
+def stop_run(root: Path, run_id: str) -> StopOutcome:
+    """Stop the run *run_id* under *root* if it is running. Raises StopRefused when the
+    run is unknown, is another user's, cannot be ended, or its end cannot be recorded."""
+    try:
+        run = store.load_run(root, run_id, persist_interrupted=False)
+    except StoreError as exc:
+        raise StopRefused(str(exc), exits.EXIT_BAD_RUN_ID) from exc
+    if run.state not in (store.STATE_RUNNING, store.STATE_INTERRUPTED):
+        return StopOutcome(run, False)
+    run_dir = root / run_id
+    if run.state == store.STATE_INTERRUPTED:
+        return _end_survivor(run, run_dir)
+    _require_owner(run_id, run_dir)
     process = run.provenance.get(store.PROCESS_KEY)
     supervisor = process if isinstance(process, dict) else {}
     supervisor_pid = supervisor.get("pid")
@@ -144,11 +189,20 @@ def stop_run(root: Path, run_id: str) -> StopOutcome:
     # own for a command that is being ended; the record is read once more after it is
     # gone, in case it was written in between.
     was_alive = liveness.is_alive(supervisor)
-    deadline = time.monotonic() + _SETTLE_SECONDS
-    commands = _command_groups(run_dir, supervisor, deadline)
-    _end_group(supervisor)
-    if not commands:
+    # A run queued behind a lock has no command to wait for: its own wait record shows
+    # no spawn was reached, so ending the supervisor ends everything it has.
+    queued = was_alive and store.command_never_started(run_dir)
+    if queued:
+        _end_group(supervisor)
+        # A spawn between the check and the kill left a record; end that command too.
+        recorded = _recorded_command(run_dir)
+        commands = [recorded] if _is_live_group_leader(recorded) and recorded is not None else []
+    else:
+        deadline = time.monotonic() + _SETTLE_SECONDS
         commands = _command_groups(run_dir, supervisor, deadline)
+        _end_group(supervisor)
+        if not commands:
+            commands = _command_groups(run_dir, supervisor, deadline)
     for command in commands:
         _end_group(command)
 
@@ -163,14 +217,22 @@ def stop_run(root: Path, run_id: str) -> StopOutcome:
             exits.EXIT_REPO_MISMATCH,
         )
 
-    if was_alive and not commands:
+    if was_alive and not commands and not (queued and store.command_never_started(run_dir)):
+        wait = store.read_wait(run_dir)
+        phase = wait["phase"] if wait is not None else "not recorded"
         raise StopRefused(
             f"run {run_id}: its supervisor was ended but it never recorded a live command, "
-            "so the command could not be identified; only what the supervisor itself started was ended",
+            "so the command could not be identified; only what the supervisor itself started was ended "
+            f"(the run's phase was {phase}, so a command it spawned may still be running unseen)",
             exits.EXIT_REPO_MISMATCH,
         )
 
     user = stopping_user()
+    extra: dict[str, Any] = {}
+    # The command is gone, so the run's scratch directory can go too.
+    scratch = store.reap_scratch(run_dir)
+    if scratch is not None:
+        extra["scratch"] = scratch
     try:
         ended = store.record_end(
             run_dir,
@@ -180,6 +242,7 @@ def stop_run(root: Path, run_id: str) -> StopOutcome:
             f"stopped by {user} with `test stop`",
             stopped_by=user,
             stopped_at=datetime.now(timezone.utc).isoformat(),
+            **extra,
         )
     except (OSError, StoreError) as exc:
         raise StopRefused(
