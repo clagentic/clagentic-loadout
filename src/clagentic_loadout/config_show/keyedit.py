@@ -45,7 +45,11 @@ def strict_equal(a: Any, b: Any) -> bool:
     if type(a) is not type(b):
         return False
     if isinstance(a, dict):
-        return a.keys() == b.keys() and all(strict_equal(a[k], b[k]) for k in a)
+        # Keys are typed too: dict lookup alone would alias 1, True and 1.0.
+        typed_b = {(type(k), k): v for k, v in b.items()}
+        return len(a) == len(b) and all(
+            (type(k), k) in typed_b and strict_equal(v, typed_b[(type(k), k)]) for k, v in a.items()
+        )
     if isinstance(a, list):
         return len(a) == len(b) and all(strict_equal(x, y) for x, y in zip(a, b))
     return a == b

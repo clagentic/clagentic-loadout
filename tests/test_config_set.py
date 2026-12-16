@@ -110,6 +110,11 @@ def _final_types(root, outs):
     assert _load(root)["wait"] == {"patterns": ["a", "b"], "flag": True, "count": 3, "text": "true"}
 
 
+def _final_bool_key(root, outs):
+    keys = list(_load(root)["m"])
+    assert keys == [True] and type(keys[0]) is bool
+
+
 # (id, initial text or None, steps, final check). A step is
 # (argv, exit code, stdout needles, stderr needles, state unchanged by the step).
 ROWS = [
@@ -146,6 +151,7 @@ ROWS = [
         _final_types,
     ),
     ("equal-value-is-a-noop", INITIAL, [(["wait.patterns=[a, b]"], 0, ["nothing changed"], [], True)], _final_untouched),
+    ("int-key-vs-bool-key-is-a-change", "m:\n  1: x\n", [(["m={true: x}"], 0, ["m"], [], False)], _final_bool_key),
     ("unparsable-file", BAD_YAML, [(["a.b=1"], EXIT_CONFIG_INVALID, [], ["config.yaml"], True)], _final_untouched),
     ("non-mapping-file", LIST_TOP, [(["a.b=1"], EXIT_CONFIG_INVALID, [], ["config.yaml"], True)], _final_untouched),
     ("pair-without-equals", INITIAL, [(["a.b"], 1, [], ["no '='"], True)], _final_untouched),
@@ -257,7 +263,9 @@ def test_config_set_faults(row_id, target, fragment, expect, initial, tmp_path, 
     assert not [p for p in root.iterdir() if p.name.endswith(".tmp")]
 
 
-def test_help_and_version_through_the_installed_entry_point() -> None:
+def test_help_through_the_installed_entry_point() -> None:
+    # `config --version` is refused by the grouped-verb dispatcher before the
+    # config parser sees it, so only --help is reachable through the entry point.
     src_dir = str(Path(__file__).resolve().parent.parent / "src")
     env = {**os.environ, "PYTHONPATH": src_dir}
     result = subprocess.run(
