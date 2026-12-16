@@ -22,6 +22,9 @@ Exit codes:
       printed as an empty config
   83  section_not_found: --section names a section the file does not have; the
       sections present are listed on stderr
+
+`config set` shares this module's parser and codes (see config_show.set_verb and
+config_show.exits).
 """
 
 from __future__ import annotations
@@ -35,6 +38,13 @@ from typing import Any
 import yaml
 
 from clagentic_loadout._version import get_version
+from clagentic_loadout.config_show import set_verb
+from clagentic_loadout.config_show.exits import (
+    EXIT_CONFIG_INVALID,
+    EXIT_OK,
+    EXIT_SECTION_NOT_FOUND,
+    EXIT_USAGE,
+)
 from clagentic_loadout.config_show.masking import mask_section
 from clagentic_loadout.config_show.registry import secret_keys_by_section
 from clagentic_loadout.transport.provider_config import (
@@ -43,11 +53,6 @@ from clagentic_loadout.transport.provider_config import (
     user_config_path,
 )
 
-EXIT_OK = 0
-EXIT_USAGE = 1
-EXIT_CONFIG_INVALID = 82
-EXIT_SECTION_NOT_FOUND = 83
-
 PATH_SOURCE_DEFAULT = "default"
 PATH_SOURCE_FLAG = "--config-root"
 
@@ -55,7 +60,7 @@ PATH_SOURCE_FLAG = "--config-root"
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="clagentic-loadout config",
-        description="Show the user-level config file loadout reads, with secrets masked.",
+        description="Show the user-level config file loadout reads, with secrets masked (show), or set keys in it (set).",
     )
     parser.add_argument("--version", action="version", version=f"clagentic-loadout config {get_version()}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -69,6 +74,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--config-root",
         help="Read <DIR>/config.yaml instead of the default user config root.",
     )
+    set_verb.add_parser(sub)
     return parser
 
 
@@ -113,6 +119,8 @@ def main(argv: list[str] | None = None) -> int:
         args = _build_arg_parser().parse_args(argv)
     except SystemExit as exc:
         return EXIT_OK if exc.code in (0, None) else EXIT_USAGE
+    if args.command == "set":
+        return set_verb.run(args)
     root = args.config_root
     path_source = PATH_SOURCE_FLAG if root else PATH_SOURCE_DEFAULT
     path = user_config_path(root or None)

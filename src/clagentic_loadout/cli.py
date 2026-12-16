@@ -221,6 +221,12 @@ def _config_show_main(argv: list[str]) -> int:
     return config_main(["show", *argv])
 
 
+def _config_set_main(argv: list[str]) -> int:
+    from clagentic_loadout.config_show.verb import main as config_main
+
+    return config_main(["set", *argv])
+
+
 def _ci_rerun_main(argv: list[str]) -> int:
     from clagentic_loadout.ci.verb import rerun_main
 
@@ -309,6 +315,10 @@ _GROUPED_VERBS: dict[str, dict[str, tuple[str, Callable[[list[str]], int]]]] = {
         "show": (
             "Print the user-level config file loadout reads, secret values masked.",
             _config_show_main,
+        ),
+        "set": (
+            "Set keys of the user config file in one atomic write; prints key paths, never values.",
+            _config_set_main,
         ),
     },
     "ci": {

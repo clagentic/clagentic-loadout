@@ -4390,6 +4390,54 @@ mapping (the path and the problem on stderr; never shown as `{}`); `83` `--secti
 section the file does not have (the sections present on stderr). The parse problem names its
 line and column, not the file's text.
 
+### `clagentic-loadout config set` — write keys of the user config
+
+```
+clagentic-loadout config set KEY=VALUE [KEY=VALUE ...] [--check] [--json] [--config-root DIR]
+```
+
+Sets keys of the file `config show` reads (`transport.provider_config.user_config_path`;
+`--config-root DIR` writes `<DIR>/config.yaml`). KEY is a dotted path: a top-level section and
+nested mapping keys; missing mappings along the path are created. VALUE is parsed with
+`yaml.safe_load`, so a list or mapping is given in YAML flow form
+(`'identity.environment.roles={agent-a: [builder]}'`); a bare `true` or `12` becomes a boolean or a
+number, so quote it (`'key="true"'`) for a string. All pairs of one call are applied in one atomic
+write, and keys not named keep their values. Keys cannot be deleted.
+
+**Output names key paths, never values**, with and without `--json`, with `--check` and on every
+error. Text: one `changed KEY` line per changed key and `wrote PATH` after a write, or
+`nothing changed in PATH`. `--json` prints one object: `path`, `path_source` (`default` or
+`--config-root`), `changed` (key paths), `written`, `check`, `backup` (path or `null`).
+
+**Write.** The new file is staged beside the original at mode `0600`, fsynced, parsed with the
+strict reader's rules and compared with the intended mapping, then renamed over the original, read
+back through the strict reader and compared again. A mismatch exits `86` and leaves the prior file
+(restored from the backup when the rename had happened). Before the rename the prior bytes are
+copied to `<file>.bak` at mode `0600`, replacing the previous backup. A directory the verb creates
+gets mode `0700`; a file created from nothing has no backup.
+
+**A write re-serializes the whole file**: key order is kept, YAML comments and formatting are not.
+The backup keeps the prior bytes.
+
+**No-op.** When every named key already holds the requested value (same type: `1`, `true` and `1.0`
+differ), nothing is written: the file's bytes and mtime stay, no backup is made or replaced, and the
+verb prints that nothing changed.
+
+**`--check`** prints the key paths that would change and writes nothing; it exits `84` when any key
+would change and `0` when none would.
+
+**Identity.** A set touching `identity.*` is checked before it is written by the identity owner's own
+validator (`identity.config.validate_identity_candidate`, the checks `load_identity_config` applies,
+plus the environment declaration when the provider is `environment`: the three `*_var` names and a
+non-empty `roles` map of non-empty role lists). A refusal exits `85` with that validator's message,
+values quoted in it replaced by `[value]`. Other sections get the strict YAML parse only.
+
+**Exit codes.** `0` ok (including a no-op and a clean `--check`); `1` usage (a pair without `=`, an
+empty key or path segment, a VALUE that is not YAML, a KEY whose intermediate path is a value that is
+not a mapping; the message names the KEY, never the VALUE); `82` the existing file cannot be read,
+does not parse, is empty, or is not a mapping; `84` `--check` found a change; `85` the identity
+section the set would produce is invalid; `86` the write or its verification failed.
+
 ### `clagentic-loadout lint` and `build` — run the declared lint and build commands
 
 ```

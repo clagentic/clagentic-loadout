@@ -271,8 +271,8 @@ def check_assertion_provider(assertion: object) -> None:
         )
 
 
-def load_identity_config(*, config_root: str | Path | None = None) -> IdentityConfig:
-    raw = load_user_config_section(SECTION, config_root=config_root)
+def _checked_config(raw: dict) -> IdentityConfig:
+    """The section checks shared by the loader and the candidate validator."""
     provider = raw.get("provider")
     module = raw.get("provider_module")
     assertion = raw.get("assertion_provider")
@@ -296,3 +296,19 @@ def load_identity_config(*, config_root: str | Path | None = None) -> IdentityCo
         assertion_provider=assertion,
         raw=raw,
     )
+
+
+def load_identity_config(*, config_root: str | Path | None = None) -> IdentityConfig:
+    return _checked_config(load_user_config_section(SECTION, config_root=config_root))
+
+
+def validate_identity_candidate(raw: object) -> None:
+    """Raise `config_invalid` when *raw*, a candidate `identity:` section, would
+    not load: the loader's own checks, plus the environment declaration when the
+    provider is `environment`. Pure: reads no file. Used by writers of the user
+    config so a section is checked by its owner's rules before it is stored."""
+    if not isinstance(raw, dict):
+        raise _invalid("identity must be a mapping")
+    config = _checked_config(raw)
+    if config.provider == PROVIDER_ENVIRONMENT:
+        config.environment_declaration()
