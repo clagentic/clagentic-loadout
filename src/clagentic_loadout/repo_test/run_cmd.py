@@ -493,7 +493,13 @@ def finish_run(
             problem = f"{exc}; the tests were not run"
         if not prepare_failed:
             # Before any spawn, so a reader never sees "not started" while a command may exist.
-            note_problem(store.write_wait(run_dir, store.PHASE_STARTING))
+            starting_problem = store.write_wait(run_dir, store.PHASE_STARTING)
+            note_problem(starting_problem)
+            if starting_problem is not None and os.path.lexists(run_dir / store.WAIT_FILE):
+                # write_wait could not remove the stale record either: it may still say
+                # queued, and a reader would take a spawned command for none. Spawn nothing.
+                prepare_failed = True
+                problem = f"{starting_problem}, and the stale wait record could not be removed; the tests were not run"
         if not prepare_failed and prepared.prepare:
             current = (
                 locks.inputs_digest(root, prepared.prepare_when, prepared.prepare)

@@ -376,21 +376,26 @@ def test_a_running_run_reads_phase_command_and_a_finished_one_carries_no_phase(
     assert not {"phase", "waiting_on", "processes"} & set(done)
 
 
-def test_a_wait_record_that_cannot_be_written_is_named_in_the_result_not_swallowed(
+def test_a_wait_record_that_cannot_be_replaced_or_removed_stops_the_run_before_any_spawn(
     tmp_path: Path, reports: Path
 ) -> None:
     from clagentic_loadout.repo_test.run_cmd import finish_run, prepare_run
 
     repo = make_repo(tmp_path / "repo")
     prepared = prepare_run(mode="full", paths=[], repo_root=repo, base=None, timeout_seconds=None)
-    # A directory where the record belongs: neither the write nor the clean-up can succeed.
+    # A directory where the record belongs: neither the write nor the clean-up can succeed,
+    # so a stale queued record could outlive a spawned command.
     (prepared.run_dir / store.WAIT_FILE).mkdir()
 
     outcome = finish_run(prepared)
 
-    assert outcome.exit_code == exits.EXIT_OK
+    assert outcome.exit_code == exits.EXIT_UNRUNNABLE
+    assert outcome.summary["state"] == store.STATE_UNRUNNABLE
+    assert "could not be removed" in outcome.summary["problem"]
     problems = outcome.summary["record_problems"]
     assert len(problems) == 1 and "starting phase" in problems[0]
+    assert not (prepared.run_dir / store.COMMAND_FILE).exists()
+    assert not (prepared.run_dir / store.JUNIT_FILE).exists()
 
 
 # command_state: the test command at the first read after the supervisor is killed.
