@@ -40,6 +40,16 @@ def parse_pair(index: int, arg: str) -> Pair:
     return key, path, value
 
 
+def check_overlap(pairs: list[Pair]) -> None:
+    """Refuse a call where one KEY equals, or is a dotted-path prefix of, another:
+    the later pair would replace the earlier one, so the changed list would lie."""
+    for i, (key_a, path_a, _va) in enumerate(pairs):
+        for key_b, path_b, _vb in pairs[i + 1 :]:
+            shorter = min(len(path_a), len(path_b))
+            if path_a[:shorter] == path_b[:shorter]:
+                raise PairError(f"keys {key_a!r} and {key_b!r} overlap: one replaces the other; give each path once")
+
+
 def strict_equal(a: Any, b: Any) -> bool:
     """Equality that keeps `1`, `True` and `1.0` apart, recursively."""
     if type(a) is not type(b):

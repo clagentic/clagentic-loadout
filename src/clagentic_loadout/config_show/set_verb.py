@@ -29,6 +29,7 @@ from typing import Any
 
 import yaml
 
+from clagentic_loadout._version import get_version
 from clagentic_loadout.config_show import keyedit
 from clagentic_loadout.config_show.exits import (
     EXIT_CHECK_CHANGED,
@@ -59,6 +60,7 @@ def add_parser(sub: Any) -> None:
         "set",
         help="Set keys of the user config file in one atomic write; prints changed key paths, never values.",
     )
+    parser.add_argument("--version", action="version", version=f"clagentic-loadout config set {get_version()}")
     parser.add_argument("pairs", nargs="+", metavar="KEY=VALUE", help="Dotted key path and a YAML value.")
     parser.add_argument(
         "--check",
@@ -157,6 +159,7 @@ def run(args: Any) -> int:
     path_source = PATH_SOURCE_FLAG if root else PATH_SOURCE_DEFAULT
     try:
         pairs = [keyedit.parse_pair(i, arg) for i, arg in enumerate(args.pairs, start=1)]
+        keyedit.check_overlap(pairs)
     except keyedit.PairError as exc:
         return _fail(str(exc), EXIT_USAGE)
     try:

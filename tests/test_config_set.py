@@ -36,6 +36,14 @@ IDENTITY_PAIRS = [
     "identity.environment.roles={agent-a: [builder]}",
 ]
 IDENTITY_KEYS = [pair.split("=", 1)[0] for pair in IDENTITY_PAIRS]
+
+
+def _identity_with(pair: str) -> list[str]:
+    """IDENTITY_PAIRS with the pair for *pair*'s key replaced (a repeated key is refused)."""
+    key = pair.split("=", 1)[0]
+    return [p for p in IDENTITY_PAIRS if p.split("=", 1)[0] != key] + [pair]
+
+
 IDENTITY_DOC = {
     "provider": "environment",
     "environment": {"agent_var": "A", "agent_id_var": "B", "session_id_var": "C", "roles": {"agent-a": ["builder"]}},
@@ -169,27 +177,28 @@ ROWS = [
     (
         "identity-environment-blank-var",
         INITIAL,
-        [([*IDENTITY_PAIRS, "identity.environment.agent_var='  '"], EXIT_IDENTITY_INVALID, [], ["identity.environment.agent_var"], True)],
+        [(_identity_with("identity.environment.agent_var='  '"), EXIT_IDENTITY_INVALID, [], ["identity.environment.agent_var"], True)],
         _final_untouched,
     ),
     (
         "identity-environment-empty-roles",
         INITIAL,
-        [([*IDENTITY_PAIRS, "identity.environment.roles={}"], EXIT_IDENTITY_INVALID, [], ["identity.environment.roles"], True)],
+        [(_identity_with("identity.environment.roles={}"), EXIT_IDENTITY_INVALID, [], ["identity.environment.roles"], True)],
         _final_untouched,
     ),
     (
         "identity-roles-entry-not-a-list",
         INITIAL,
-        [([*IDENTITY_PAIRS, "identity.environment.roles={agent-a: builder}"], EXIT_IDENTITY_INVALID, [], ["identity.environment.roles"], True)],
+        [(_identity_with("identity.environment.roles={agent-a: builder}"), EXIT_IDENTITY_INVALID, [], ["identity.environment.roles"], True)],
         _final_untouched,
     ),
+    ("overlapping-keys-refused", INITIAL, [(["a.b=1", f"a={{c: {SENTINEL}}}"], 1, [], ["'a.b'", "'a'"], True)], _final_untouched),
     ("secret-key-plain", INITIAL, [([f"credentials.token_command_forgejo={SENTINEL}"], 0, ["credentials.token_command_forgejo"], [], False)], _final_untouched),
     ("secret-key-check", INITIAL, [(["--check", f"credentials.token_command_forgejo={SENTINEL}"], EXIT_CHECK_CHANGED, ["credentials.token_command_forgejo"], [], True)], _final_untouched),
     ("secret-key-json", INITIAL, [(["--json", f"credentials.token_command_forgejo={SENTINEL}"], 0, ["credentials.token_command_forgejo"], [], False)], _final_untouched),
     ("secret-unowned-section", INITIAL, [([f"other.token={SENTINEL}", "other..x=1"], 1, [], ["'other..x'"], True)], _final_untouched),
     ("secret-in-rejected-identity-value", INITIAL, [([f"identity.provider={SENTINEL}"], EXIT_IDENTITY_INVALID, [], ["identity.provider"], True)], _final_untouched),
-    ("secret-in-rejected-identity-roles", INITIAL, [([*IDENTITY_PAIRS, f"identity.environment.roles={{{SENTINEL}: x}}"], EXIT_IDENTITY_INVALID, [], ["identity.environment.roles"], True)], _final_untouched),
+    ("secret-in-rejected-identity-roles", INITIAL, [(_identity_with(f"identity.environment.roles={{{SENTINEL}: x}}"), EXIT_IDENTITY_INVALID, [], ["identity.environment.roles"], True)], _final_untouched),
     ("secret-in-unparsable-value", INITIAL, [([f"a.b={{{SENTINEL}"], 1, [], ["'a.b'"], True)], _final_untouched),
 ]
 
