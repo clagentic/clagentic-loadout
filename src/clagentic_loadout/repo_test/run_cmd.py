@@ -549,6 +549,9 @@ def finish_run(
                 )
             finally:
                 held.release()
+            # The command has ended: a reader that finds its record not alive then sees a
+            # run that is finishing, not one that is about to spawn.
+            note_problem(store.write_wait(run_dir, store.PHASE_FINISHING))
             problem = outcome.problem
             if outcome.timed_out:
                 timed_out = True

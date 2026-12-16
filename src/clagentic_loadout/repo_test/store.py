@@ -99,6 +99,8 @@ WAIT_FILE = "wait.json"
 PHASE_QUEUED = "queued"
 PHASE_STARTING = "starting"
 PHASE_COMMAND = "command"
+# The command has ended and the supervisor is reading its report and recording the result.
+PHASE_FINISHING = "finishing"
 # What the processes object says of a command that never existed.
 COMMAND_NOT_STARTED = "not started"
 _RESULT_SCHEMA = 1
@@ -374,6 +376,8 @@ def _phase_of(run_dir: Path, command: Mapping[str, Any]) -> tuple[str, dict[str,
             "runs": runs if isinstance(runs, list) else None,
             "since": wait.get("since"),
         }
+    if wait is not None and wait["phase"] == PHASE_FINISHING and command["state"] == "exited":
+        return PHASE_FINISHING, None
     return PHASE_STARTING, None
 
 
@@ -654,6 +658,7 @@ __all__ = [
     "COMMAND_FILE",
     "COMMAND_NOT_STARTED",
     "PHASE_COMMAND",
+    "PHASE_FINISHING",
     "PHASE_QUEUED",
     "PHASE_STARTING",
     "WAIT_FILE",

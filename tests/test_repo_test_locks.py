@@ -39,10 +39,12 @@ _PREPARE = (
 # Fails unless `built/ok` is there before and after its pause.
 _COMMAND = (
     "import os, sys, time\n"
+    # Read before the marker is written: a test may rewrite the file once it sees the marker.
+    "pause = float(open('command-pause.txt').read())\n"
     "open('command-started.txt', 'w').write(str(os.getpid()))\n"
     "needs_build = os.path.exists('needs-build.txt')\n"
     "ok = (not needs_build) or os.path.exists('built/ok')\n"
-    "time.sleep(float(open('command-pause.txt').read()))\n"
+    "time.sleep(pause)\n"
     "ok = ok and ((not needs_build) or os.path.exists('built/ok'))\n"
     "case = '' if ok else '<failure message=\"half built\"/>'\n"
     "open(sys.argv[1], 'w').write(f'<testsuite><testcase classname=\"a\" name=\"t\">{case}</testcase></testsuite>')\n"

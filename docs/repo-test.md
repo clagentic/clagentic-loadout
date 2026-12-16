@@ -532,7 +532,8 @@ A `running` summary carries `phase`, `waiting_on` and `processes`; an `interrupt
 
 - `phase`: `queued` while the run waits for a host slot or the checkout lock, `starting` after
   its locks are taken and before a command exists, `command` once the command record names a
-  live process (the prepare step counts as a command).
+  live process (the prepare step counts as a command), `finishing` once the command has ended
+  and the supervisor is reading its report and recording the result.
 - `waiting_on`: null unless queued; then `{scope, runs, since}`: `scope` is `host` or
   `checkout`, `runs` the run ids that hold the lock (null when no live holder is recorded), and
   `since` when the run began to wait.
