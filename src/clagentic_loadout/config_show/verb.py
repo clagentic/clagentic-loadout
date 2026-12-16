@@ -68,7 +68,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "show",
         help="Print the effective user config file, whole or one section, secret values masked.",
     )
-    show.add_argument("--section", help="Print only this top-level section.")
+    show.add_argument("--version", action="version", version=f"clagentic-loadout config show {get_version()}")
+    show.add_argument("--section",help="Print only this top-level section.")
     show.add_argument("--json", action="store_true", help="Print one JSON object instead of YAML.")
     show.add_argument(
         "--config-root",
