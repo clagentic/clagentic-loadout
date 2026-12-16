@@ -351,6 +351,48 @@ def test_a_running_run_without_a_log_reads_activity_null_and_finished_runs_carry
     assert "activity" not in done and "scratch" not in done
 
 
+def test_a_running_run_reads_phase_command_and_a_finished_one_carries_no_phase(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo, go = _gated_repo(tmp_path)
+    _, started, _ = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
+    run_id = started["run_id"]
+    run_dir = reports / run_id
+    try:
+        _until(lambda: (run_dir / store.COMMAND_FILE).is_file(), "the command was recorded")
+        _, running, err = _call(capsys, "report", run_id, "--summary")
+        wait = json.loads((run_dir / store.WAIT_FILE).read_text())
+    finally:
+        go.write_text("")
+    _call(capsys, "report", run_id, "--wait", str(_GOOD_ENOUGH_TO_WAIT))
+    _, done, _ = _call(capsys, "report", run_id, "--summary")
+
+    # No lock was contended, so no queued marker was written: the phase before the spawn is starting.
+    assert wait["phase"] == store.PHASE_STARTING
+    assert (running["phase"], running["waiting_on"]) == (store.PHASE_COMMAND, None)
+    assert running["processes"]["supervisor"] == {"pid": started["pid"], "alive": True}
+    assert running["processes"]["command"]["alive"] is True and running["processes"]["command"]["pid"]
+    assert f"supervisor pid {started['pid']} alive" in err
+    assert not {"phase", "waiting_on", "processes"} & set(done)
+
+
+def test_a_wait_record_that_cannot_be_written_is_named_in_the_result_not_swallowed(
+    tmp_path: Path, reports: Path
+) -> None:
+    from clagentic_loadout.repo_test.run_cmd import finish_run, prepare_run
+
+    repo = make_repo(tmp_path / "repo")
+    prepared = prepare_run(mode="full", paths=[], repo_root=repo, base=None, timeout_seconds=None)
+    # A directory where the record belongs: neither the write nor the clean-up can succeed.
+    (prepared.run_dir / store.WAIT_FILE).mkdir()
+
+    outcome = finish_run(prepared)
+
+    assert outcome.exit_code == exits.EXIT_OK
+    problems = outcome.summary["record_problems"]
+    assert len(problems) == 1 and "starting phase" in problems[0]
+
+
 # command_state: the test command at the first read after the supervisor is killed.
 # "alive_then_gone" is read again after the command ends. "unrecorded" is a supervisor
 # killed after the scratch was recorded but before the command record was written.

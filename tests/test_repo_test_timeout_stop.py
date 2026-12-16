@@ -70,6 +70,42 @@ def _hanging_repo(tmp_path: Path, **block: object) -> tuple[Path, Path]:
     return make_repo(tmp_path / "repo", profile="class: internal\ntest: " + json.dumps(declared) + "\n"), pids
 
 
+def _cli(*argv: str) -> tuple[int, dict | None, str]:
+    """One real `clagentic-loadout test` process. A run id is the second plus the
+    caller's pid, so several runs started in one second need separate callers."""
+    done = subprocess.run(
+        [sys.executable, "-m", "clagentic_loadout.repo_test.verb", *argv],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+    )
+    return done.returncode, (json.loads(done.stdout) if done.stdout.strip() else None), done.stderr
+
+
+def _wait_for_phase(run_id: str, phase: str) -> dict:
+    """The run's summary once it reports *phase*; fails the test when it never does."""
+    deadline = time.monotonic() + _WAIT
+    while True:
+        _, summary, _ = _cli("report", run_id, "--summary")
+        if summary is not None and summary.get("phase") == phase:
+            return summary
+        assert time.monotonic() < deadline, f"run {run_id} never reached phase {phase}: {summary}"
+        time.sleep(0.1)
+
+
+def _queued_behind_a_holder(tmp_path: Path) -> tuple[dict, dict, Path]:
+    """A detached run of a hanging command, and a second detached run of the same
+    checkout that waits for its lock, once it reads queued: both started summaries,
+    and the pid file of the holder's command."""
+    repo, pids = _hanging_repo(tmp_path)
+    _, holder, _ = _cli("run", "full", "--detach", "--repo-root", str(repo))
+    _wait_for_phase(holder["run_id"], store.PHASE_COMMAND)
+    _, waiter, _ = _cli("run", "full", "--detach", "--repo-root", str(repo))
+    _wait_for_phase(waiter["run_id"], store.PHASE_QUEUED)
+    return holder, waiter, pids
+
+
 def _live_processes(pids: Path) -> list[dict]:
     """Identities of the hanging command and its child, read once both are running."""
     deadline = time.monotonic() + _WAIT
@@ -142,6 +178,10 @@ def test_stop_ends_the_supervisor_and_the_command_session_and_the_run_reads_stop
     _, started, _ = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
     processes = [liveness.capture_identity(started["pid"]), *_live_processes(pids)]
     assert all(liveness.is_alive(identity) for identity in processes)
+    running = _wait_for_phase(started["run_id"], store.PHASE_COMMAND)
+    command_group = running["processes"]["command"]["pid"]
+    assert running["processes"]["supervisor"] == {"pid": started["pid"], "alive": True}
+    assert running["processes"]["command"]["alive"] is True and os.getpgid(command_group) == command_group
 
     code, stopped, err = _call(capsys, "stop", started["run_id"])
 
@@ -152,10 +192,106 @@ def test_stop_ends_the_supervisor_and_the_command_session_and_the_run_reads_stop
     assert not any(liveness.is_alive(identity) for identity in processes)
     code, read, _ = _call(capsys, "report", started["run_id"], "--summary")
     assert (code, read["state"], read["counts"]) == (exits.EXIT_OK, store.STATE_STOPPED, None)
+    # Its command group is gone as a whole, and the run's scratch went with it.
+    assert liveness.group_gone(command_group)
+    assert read["scratch"]["removed"] is True
     # A second stop finds a terminal run and reports it, changing nothing.
     before = (reports / started["run_id"] / store.RESULT_FILE).read_bytes()
     assert _call(capsys, "stop", started["run_id"])[0] == exits.EXIT_OK
     assert (reports / started["run_id"] / store.RESULT_FILE).read_bytes() == before
+
+
+def _end_run(run_id: str) -> None:
+    """Best-effort cleanup of a run a test left going."""
+    _cli("stop", run_id)
+
+
+def test_a_run_queued_behind_another_says_so_and_stop_ends_it_without_touching_the_holder(
+    tmp_path: Path, reports: Path
+) -> None:
+    holder, waiter, _ = _queued_behind_a_holder(tmp_path)
+    try:
+        code, queued, err = _cli("report", waiter["run_id"])
+        assert code == exits.EXIT_OK
+        assert (queued["state"], queued["phase"]) == (store.STATE_RUNNING, store.PHASE_QUEUED)
+        assert queued["waiting_on"]["scope"] == "checkout" and queued["waiting_on"]["runs"] == [holder["run_id"]]
+        assert queued["processes"]["supervisor"]["alive"] is True
+        assert queued["processes"]["command"] == {"pid": None, "alive": None, "state": store.COMMAND_NOT_STARTED}
+        # The text a reader sees beside the JSON names the run it waits on.
+        assert f"waiting on run {holder['run_id']}" in err and "checkout lock" in err
+        scratch = Path(json.loads((reports / waiter["run_id"] / store.SCRATCH_FILE).read_text())["path"])
+        assert scratch.is_dir()
+
+        code, stopped, _ = _cli("stop", waiter["run_id"])
+
+        assert (code, stopped["state"]) == (exits.EXIT_OK, store.STATE_STOPPED)
+        assert not liveness.is_alive(liveness.capture_identity(waiter["pid"]))
+        assert not (reports / waiter["run_id"] / store.COMMAND_FILE).exists()
+        assert stopped["scratch"]["removed"] is True and not scratch.exists()
+        _, holder_now, _ = _cli("report", holder["run_id"])
+        assert (holder_now["state"], holder_now["phase"]) == (store.STATE_RUNNING, store.PHASE_COMMAND)
+    finally:
+        _end_run(holder["run_id"])
+        _end_run(waiter["run_id"])
+
+
+def test_a_run_killed_while_queued_reads_interrupted_with_no_command_and_its_scratch_is_reaped(
+    tmp_path: Path, reports: Path
+) -> None:
+    holder, waiter, _ = _queued_behind_a_holder(tmp_path)
+    try:
+        scratch = Path(json.loads((reports / waiter["run_id"] / store.SCRATCH_FILE).read_text())["path"])
+        os.kill(waiter["pid"], signal.SIGKILL)
+        deadline = time.monotonic() + _WAIT
+        while liveness.is_alive(liveness.capture_identity(waiter["pid"])) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        _, read, _ = _cli("report", waiter["run_id"])
+
+        assert read["state"] == store.STATE_INTERRUPTED
+        assert read["processes"]["supervisor"]["alive"] is False
+        assert read["processes"]["command"]["state"] == store.COMMAND_NOT_STARTED
+        assert read["scratch"] == {"path": str(scratch), "removed": True, "problem": None}
+        assert not scratch.exists()
+    finally:
+        _end_run(holder["run_id"])
+
+
+def test_stop_ends_the_command_that_outlived_its_killed_supervisor_and_the_record_says_so(
+    tmp_path: Path, reports: Path
+) -> None:
+    repo, pids = _hanging_repo(tmp_path)
+    _, started, _ = _cli("run", "full", "--detach", "--repo-root", str(repo))
+    running = _wait_for_phase(started["run_id"], store.PHASE_COMMAND)
+    command_pid = running["processes"]["command"]["pid"]
+    processes = _live_processes(pids)
+    try:
+        os.kill(started["pid"], signal.SIGKILL)
+        deadline = time.monotonic() + _WAIT
+        while liveness.is_alive(liveness.capture_identity(started["pid"])) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        _, read, _ = _cli("report", started["run_id"])
+        assert read["state"] == store.STATE_INTERRUPTED
+        assert read["processes"]["supervisor"]["alive"] is False
+        assert read["processes"]["command"]["alive"] is True and read["processes"]["command"]["pid"] == command_pid
+        assert read["scratch"]["removed"] is False
+
+        code, stopped, err = _cli("stop", started["run_id"])
+
+        assert code == exits.EXIT_OK
+        assert stopped["state"] == store.STATE_INTERRUPTED
+        assert stopped["surviving_command"]["pid"] == command_pid and stopped["surviving_command"]["ended_by"]
+        assert "surviving command was ended" in err
+        assert liveness.group_gone(command_pid)
+        assert not any(liveness.is_alive(identity) for identity in processes)
+        assert stopped["scratch"]["removed"] is True
+        _, again, _ = _cli("report", started["run_id"])
+        assert again["surviving_command"] == stopped["surviving_command"] and "processes" not in again
+    finally:
+        for identity in processes:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(identity["pid"], signal.SIGKILL)
 
 
 def _start_foreground(tmp_path: Path, reports: Path) -> tuple[subprocess.Popen[bytes], Path, list[int]]:

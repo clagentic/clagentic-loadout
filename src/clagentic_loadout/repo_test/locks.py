@@ -18,6 +18,11 @@ timeout, and then ends as ``timed_out`` like any run that passes its limit. An
 ``flock`` belongs to the open file, so the kernel releases it when the process ends,
 by any route, including a kill.
 
+Beside each lock file is a ``.holder`` record naming the run that holds it (run id,
+pid, start identity). It is written after the lock is taken, removed on release, and
+read only by a run that just failed to take the lock; a record whose process is not
+alive names nobody.
+
 ``prepared`` inside that directory holds, per checkout, the digest of the declared
 ``test.prepare_when`` inputs as they were when a prepare last succeeded.
 """
@@ -30,12 +35,13 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from clagentic_loadout.repo_test import liveness
 from clagentic_loadout.review.atomic_io import ensure_private_dir, write_json_atomic
 from clagentic_loadout.transport.provider_config import load_user_config_section
 
@@ -52,6 +58,9 @@ _MAX_SLOTS = 1024
 LOCKS_DIR_SUFFIX = "-locks"
 # A subdirectory of the locks sibling: the prepare records are not runs either.
 PREPARED_DIR = "prepared"
+# Written beside each lock file once it is taken: the run that holds it, so a run
+# that waits can say which run it waits on.
+HOLDER_SUFFIX = ".holder"
 _POLL_SECONDS = 0.05
 # What a non-blocking flock reports when another holder has the lock; EACCES is how
 # some platforms say it.
@@ -82,11 +91,20 @@ class Held:
     """The locks one run holds. ``release`` is idempotent."""
 
     fds: list[int] = field(default_factory=list)
+    # The holder files this run wrote, with its run id, removed again on release.
+    holders: list[tuple[Path, str]] = field(default_factory=list)
 
-    def add(self, fd: int) -> None:
+    def add(self, fd: int, holder_file: Path | None = None, run_id: str | None = None) -> None:
         self.fds.append(fd)
+        if holder_file is not None and run_id is not None:
+            self.holders.append((holder_file, run_id))
 
     def release(self) -> None:
+        # Holder files go first, while the lock is still held, so a record never
+        # outlives the lock it describes by more than a crash leaves behind.
+        while self.holders:
+            path, run_id = self.holders.pop()
+            _forget_holder(path, run_id)
         while self.fds:
             fd = self.fds.pop()
             try:
@@ -163,35 +181,112 @@ def _try_lock(path: Path) -> int | None:
     return fd
 
 
-def _acquire(paths: list[Path], scope: str, deadline: float | None) -> tuple[int, float]:
+def _holder_path(lock: Path) -> Path:
+    return lock.with_suffix(HOLDER_SUFFIX)
+
+
+def _write_holder(lock: Path, holder: Mapping[str, Any]) -> bool:
+    """Record who holds *lock*, after the lock is taken. Best effort: a waiter then
+    names no holder, which it reports as unknown."""
+    try:
+        write_json_atomic(_holder_path(lock), dict(holder))
+    except OSError:
+        return False
+    return True
+
+
+def _forget_holder(path: Path, run_id: str) -> None:
+    """Remove the holder file at *path* if it still names *run_id*."""
+    try:
+        recorded = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(recorded, dict) and recorded.get("run_id") == run_id:
+            path.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
+def live_holders(locks_held: list[Path]) -> list[str]:
+    """The run ids that hold any of *locks_held*, read from their holder files. A
+    record whose process is not alive is stale and names nobody; the caller read it
+    right after a failed lock attempt, so a live record is the holder's."""
+    names: list[str] = []
+    for lock in locks_held:
+        try:
+            recorded = json.loads(_holder_path(lock).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        run_id = recorded.get("run_id") if isinstance(recorded, dict) else None
+        if isinstance(run_id, str) and liveness.is_alive(recorded) and run_id not in names:
+            names.append(run_id)
+    return names
+
+
+def _acquire(
+    paths: list[Path],
+    scope: str,
+    deadline: float | None,
+    holder: Mapping[str, Any] | None = None,
+    on_wait: Callable[[str, list[str]], None] | None = None,
+) -> tuple[int, Path, float]:
     """Take the first free lock of *paths*, polling until it is free or *deadline*
-    (monotonic) passes. Returns (descriptor, seconds waited)."""
+    (monotonic) passes, and record *holder* beside it. *on_wait* is called with the
+    scope and the run ids holding the locks each time that set changes while waiting
+    (empty when no live holder is recorded). Returns (descriptor, lock path, seconds
+    waited)."""
     started = time.monotonic()
+    announced: list[str] | None = None
     while True:
         for path in paths:
             fd = _try_lock(path)
             if fd is not None:
-                return fd, time.monotonic() - started
+                if holder is not None:
+                    _write_holder(path, holder)
+                return fd, path, time.monotonic() - started
+        if on_wait is not None:
+            names = live_holders(paths)
+            if names != announced:
+                announced = names
+                on_wait(scope, names)
         if deadline is not None and time.monotonic() >= deadline:
             raise LockWaitTimeout(scope, time.monotonic() - started)
         time.sleep(_POLL_SECONDS)
 
 
+def _take(held: Held, fd: int, path: Path, holder: Mapping[str, Any] | None) -> None:
+    run_id = holder.get("run_id") if holder is not None else None
+    held.add(fd, _holder_path(path), run_id if isinstance(run_id, str) else None)
+
+
 def acquire_checkout(
-    held: Held, reports: Path, root: Path, deadline: float | None
+    held: Held,
+    reports: Path,
+    root: Path,
+    deadline: float | None,
+    *,
+    holder: Mapping[str, Any] | None = None,
+    on_wait: Callable[[str, list[str]], None] | None = None,
 ) -> float:
     """Take the lock of the checkout at *root*; returns the seconds waited."""
     path = _lock_dir(reports) / f"checkout-{checkout_key(root)}.lock"
-    fd, waited = _acquire([path], "checkout", deadline)
-    held.add(fd)
+    fd, locked, waited = _acquire([path], "checkout", deadline, holder, on_wait)
+    _take(held, fd, locked, holder)
     return waited
 
 
-def acquire_host_slot(held: Held, reports: Path, slots: int, deadline: float | None) -> float:
+def acquire_host_slot(
+    held: Held,
+    reports: Path,
+    slots: int,
+    deadline: float | None,
+    *,
+    holder: Mapping[str, Any] | None = None,
+    on_wait: Callable[[str, list[str]], None] | None = None,
+) -> float:
     """Take one of *slots* host slots; returns the seconds waited."""
     directory = _lock_dir(reports)
-    fd, waited = _acquire([directory / f"host-full-{index}.lock" for index in range(slots)], "host", deadline)
-    held.add(fd)
+    paths = [directory / f"host-full-{index}.lock" for index in range(slots)]
+    fd, locked, waited = _acquire(paths, "host", deadline, holder, on_wait)
+    _take(held, fd, locked, holder)
     return waited
 
 
@@ -286,6 +381,7 @@ __all__ = [
     "forget_prepared",
     "host_limit",
     "inputs_digest",
+    "live_holders",
     "record_prepared",
     "skip_reason",
 ]

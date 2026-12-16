@@ -385,7 +385,10 @@ def _stop(args: argparse.Namespace) -> int:
         print(f"{_PROG}: {exc}", file=sys.stderr)
         return exc.code
     _print_json(report_cmd.summary_of(outcome.run))
-    what = "stopped" if outcome.ended_now else f"not running (state {outcome.run.state}); nothing changed"
+    if outcome.ended_now and outcome.run.state == store.STATE_INTERRUPTED:
+        what = "was interrupted; its surviving command was ended"
+    else:
+        what = "stopped" if outcome.ended_now else f"not running (state {outcome.run.state}); nothing changed"
     print(f"{_PROG}: run {outcome.run.run_id} {what}", file=sys.stderr)
     return exits.EXIT_OK
 
@@ -454,6 +457,9 @@ def _report(args: argparse.Namespace) -> int:
                 print(test_id)
         else:
             _print_json(report_cmd.summary_of(run))
+            progress = report_cmd.describe_progress(run)
+            if progress is not None:
+                print(f"{_PROG}: {progress}", file=sys.stderr)
     except ReportRefused as exc:
         print(f"{_PROG}: {exc}", file=sys.stderr)
         return exc.code

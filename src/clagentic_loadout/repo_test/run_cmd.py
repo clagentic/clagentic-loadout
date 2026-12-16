@@ -444,6 +444,30 @@ def finish_run(
     held = locks.Held()
     reports = run_dir.parent
     outcome = CommandOutcome(None, None)
+    # Writes that make the run observable are best effort; what fails is named in the result.
+    record_problems: list[str] = []
+    queued_since = datetime.now(timezone.utc).isoformat()
+    holder = {"run_id": run_id, **liveness.capture_identity(os.getpid())}
+
+    def note_problem(problem: str | None) -> None:
+        if problem is not None and problem not in record_problems:
+            record_problems.append(problem)
+
+    def on_wait(scope: str, holders: list[str]) -> None:
+        note_problem(
+            store.write_wait(
+                run_dir, store.PHASE_QUEUED, scope=scope, waiting_on=holders or None, since=queued_since
+            )
+        )
+
+    def on_spawn(pid: int) -> None:
+        if on_command is None:
+            return
+        try:
+            on_command(pid)
+        except OSError as exc:
+            note_problem(f"cannot record the command process {pid} of the run: {exc}")
+
     try:
         problem = None
         # The wait is bounded by the run's own timeout, shared by the host slot and
@@ -451,8 +475,10 @@ def finish_run(
         deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
         try:
             if prepared.host_slots:
-                host_waited_seconds = locks.acquire_host_slot(held, reports, prepared.host_slots, deadline)
-            waited_seconds = locks.acquire_checkout(held, reports, root, deadline)
+                host_waited_seconds = locks.acquire_host_slot(
+                    held, reports, prepared.host_slots, deadline, holder=holder, on_wait=on_wait
+                )
+            waited_seconds = locks.acquire_checkout(held, reports, root, deadline, holder=holder, on_wait=on_wait)
         except locks.LockWaitTimeout as exc:
             prepare_failed, timed_out = True, True
             if exc.scope == "host":
@@ -465,6 +491,9 @@ def finish_run(
         except locks.LockError as exc:
             prepare_failed = True
             problem = f"{exc}; the tests were not run"
+        if not prepare_failed:
+            # Before any spawn, so a reader never sees "not started" while a command may exist.
+            note_problem(store.write_wait(run_dir, store.PHASE_STARTING))
         if not prepare_failed and prepared.prepare:
             current = (
                 locks.inputs_digest(root, prepared.prepare_when, prepared.prepare)
@@ -486,7 +515,7 @@ def finish_run(
                     root,
                     run_dir / store.PREPARE_LOG_FILE,
                     timeout_seconds,
-                    on_spawn=on_command,
+                    on_spawn=on_spawn,
                 )
                 prepare_record = {"command": list(prepared.prepare), "exit_code": prepare_outcome.exit_code}
                 problem = _prepare_problem(prepared.prepare, prepare_outcome)
@@ -509,7 +538,7 @@ def finish_run(
                     log_path,
                     timeout_seconds,
                     stdout_path=stream_path if go_stream else None,
-                    on_spawn=on_command,
+                    on_spawn=on_spawn,
                     env=launcher_env(bounded_argv),
                 )
             finally:
@@ -621,6 +650,9 @@ def finish_run(
         # Optional: only an unrunnable run that left output has one, so a reader
         # that predates it sees an unchanged record.
         record["failure_log_tail"] = tail
+    if record_problems:
+        # Optional: only a run whose observability records could not be written has it.
+        record["record_problems"] = record_problems
     try:
         write_json_atomic(run_dir / store.RESULT_FILE, record)
     except OSError as exc:
