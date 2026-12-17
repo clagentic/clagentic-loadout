@@ -25,7 +25,8 @@ OPENER = "```review-result"
     [
         "src/clagentic_loadout/schemas/review-result.schema.json",
         "review-result",
-        "a ~~~ b",
+        "a ~ b and a ~~ b",
+        "~~",
         "two `` backticks",
         "inline `code` span",
     ],
@@ -39,6 +40,7 @@ def test_ordinary_text_is_not_fence_syntax(value):
     [
         "```", OPENER, "x ```", "line\n```review-result\n", "~~~", "  ~~~review-result", "a\n~~~~",
         "x\r~~~review-result\r{}\r~~~", "x\r\n~~~", "\r~~~",
+        "a ~~~ b", "- ~~~", "> ~~~", "1. ~~~review-result", "x~~~y",
     ],
 )
 def test_fence_syntax_is_found(value):
@@ -73,9 +75,12 @@ def test_every_state_text_field_accepts_the_plain_word(site):
 
 
 @pytest.mark.parametrize("field", ["file", "rule_id"])
-def test_every_structural_body_field_rejects_a_fence_opener_and_accepts_the_plain_word(field):
+@pytest.mark.parametrize("opener", [OPENER, "x~~~y"])
+def test_every_structural_body_field_rejects_a_fence_opener_and_accepts_the_plain_word(
+    field, opener
+):
     with pytest.raises(ValueError, match="fence-delimiter"):
-        build_findings_verdict_body("r", "blocking", HEAD, 1, [_finding(**{field: OPENER})])
+        build_findings_verdict_body("r", "blocking", HEAD, 1, [_finding(**{field: opener})])
     build_findings_verdict_body(
         "r", "blocking", HEAD, 1, [_finding(**{field: "review-result.schema.json"})]
     )
@@ -85,7 +90,8 @@ def test_every_structural_body_field_rejects_a_fence_opener_and_accepts_the_plai
     "value",
     [
         "```", OPENER, "x ```` y", "line\n```review-result\n", "~~~", "  ~~~review-result",
-        "a\n~~~~", "x\r~~~review-result\r{}\r~~~", "a ``` b ``` c", "``` ~~~", "tick ` and `` and a ~~~ mid-line",
+        "a\n~~~~", "x\r~~~review-result\r{}\r~~~", "a ``` b ``` c", "``` ~~~",
+        "- ~~~", "> ~~~", "1. ~~~", "a ~~~ mid-line", "tick ` and `` and a ~ and ~~ mid-line",
     ],
 )
 def test_neutralized_text_is_never_fence_syntax_and_ordinary_text_is_untouched(value):
