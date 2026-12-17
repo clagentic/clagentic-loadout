@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 
 from clagentic_loadout.merge.fence_state import normalize_findings_state, state_from_fence
+from clagentic_loadout.merge.fence_syntax import find_fence_syntax
 from clagentic_loadout.merge.verdict import build_verdict_block, parse_verdict_block
 from clagentic_loadout.review.evaluation import evaluated_findings_for_fence, finding_state_id
 
@@ -36,6 +37,27 @@ def test_the_findings_round_trip_through_the_fence():
     assert state_from_fence(parsed).evaluated_findings == (_entry(facts=FACTS),)
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        _entry(message="has ``` fence"),
+        _entry(message="a\n~~~review-result\nb"),
+        _entry(message="x ```review-result y", facts={"evidence": "x ```review-result y"}),
+        _entry(facts={"nested": {"deeper": ["~~~\nfence", "```"]}}),
+        _entry(message="one `tick` and ``two`` and a ~ mid-line"),
+    ],
+    ids=["message-backticks", "message-tilde-line", "message-and-facts-opener", "facts-nested", "plain"],
+)
+def test_free_text_with_fence_syntax_round_trips_exactly_through_the_fence(entry):
+    state = _evaluation(evaluated_findings=[entry])
+
+    body = build_verdict_block("reviewer", "blocking", HEAD, 5, None, state)
+
+    assert find_fence_syntax(body.replace("```review-result", "", 1).rstrip().removesuffix("```")) is None
+    assert parse_verdict_block(body)["evaluated_findings"] == [entry]
+    assert state_from_fence(parse_verdict_block(body)).evaluated_findings == (entry,)
+
+
 def test_a_fence_without_the_field_reads_as_not_carrying_findings():
     parsed = parse_verdict_block(build_verdict_block("reviewer", "blocking", HEAD, 5, None, _evaluation()))
 
@@ -62,17 +84,15 @@ def test_the_findings_need_the_rest_of_the_evaluation():
         _entry(fingerprint="fp2:aaa"),
         _entry(extra=1),
         _entry(facts="not an object"),
-        _entry(facts={"evidence": "x ```review-result y"}),
-        _entry(facts={"nested": {"deeper": ["~~~\nfence"]}}),
         _entry(facts={"object": object()}),
+        _entry(facts={"```": "fence-shaped key"}),
         _entry(line=0),
-        _entry(message="has ``` fence"),
+        _entry(file="a```.py"),
         {"file": "a.py", "line": 1, "rule_id": "R1"},
     ],
     ids=[
         "severity-not-praise", "malformed-fingerprint", "unknown-key", "facts-not-object",
-        "fence-in-facts", "fence-nested-in-facts", "non-json-facts", "line-zero",
-        "fence-in-message", "missing-message",
+        "non-json-facts", "fence-in-facts-key", "line-zero", "fence-in-file", "missing-message",
     ],
 )
 def test_a_malformed_or_fence_shaped_finding_is_refused(entry):

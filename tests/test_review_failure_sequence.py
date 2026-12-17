@@ -181,11 +181,14 @@ def test_a_non_string_sequence_handed_to_the_builder_is_refused():
         )
 
 
-def test_a_fence_shaped_sequence_is_refused_by_the_builder():
-    with pytest.raises(ValueError, match="fence-delimiter"):
-        build_findings_verdict_body(
-            "reviewer", "blocking", HEAD, 7, [_finding(failure_sequence="```review-result")]
-        )
+def test_a_fence_shaped_sequence_is_escaped_by_the_builder_and_kept_exactly_in_the_fence():
+    body = build_findings_verdict_body(
+        "reviewer", "blocking", HEAD, 7, [_finding(failure_sequence="```review-result")]
+    )
+
+    assert parse_verdict_block(body)[KEY_FAILURE_SEQUENCES][0]["failure_sequence"] == (
+        "```review-result"
+    )
 
 
 def test_failure_sequences_are_listed_in_finding_order_for_findings_that_have_one():

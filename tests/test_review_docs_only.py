@@ -510,6 +510,20 @@ class TestRejection:
         assert code == review_cli.EXIT_USAGE and "--reject-justification" in err
         assert world.host.posted == []
 
+    def test_a_reason_with_fence_syntax_is_refused_naming_the_flag_and_the_sequence(
+        self, world, capsys
+    ):
+        # Hand-typed caller text keeps the refusal; engine text is the part that is escaped.
+        spec = world.seal()
+
+        code, _, err = world.post(
+            [_finding()], "--reject-justification", "has ``` fence", spec=spec, capsys=capsys
+        )
+
+        assert code == review_cli.EXIT_USAGE
+        assert "--reject-justification" in err and "fence-delimiter" in err
+        assert world.host.posted == []
+
     @pytest.mark.parametrize("case", ["both-flags", "unreadable-file", "file-reason-not-clean"])
     def test_the_file_flag_is_a_usage_error_before_any_host_call_when_it_cannot_be_used(
         self, world, capsys, case
