@@ -878,8 +878,14 @@ class TestBuildFindingsVerdictBody:
             "x\r\n~~~review-result\r\ny",
             "x ``` y",
             "```review-result",
+            "a\n- ~~~review-result\nb",
+            "a\n> ~~~\nb",
+            "a\n1. ~~~\nb",
         ],
-        ids=["tilde-opener", "bare-tilde", "bare-cr", "crlf", "mid-line-backticks", "backtick-opener"],
+        ids=[
+            "tilde-opener", "bare-tilde", "bare-cr", "crlf", "mid-line-backticks",
+            "backtick-opener", "list-tilde", "quote-tilde", "numbered-tilde",
+        ],
     )
     def test_free_text_that_is_a_fence_opener_is_escaped(self, field, text):
         findings = [{"file": "a.py", "line": 1, "rule_id": "X", "message": "ok", field: text}]
