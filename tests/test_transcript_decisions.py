@@ -391,6 +391,8 @@ def test_text_and_json_output_on_a_mixed_session(tmp_path, capsys):
             "  person-asked: 1",
             "  unclassified: 1",
             "  rule-or-config: 1",
+            "transcript agent main, agent type None: person-asked 1, unclassified 1, rule-or-config 0",
+            f"transcript agent {AGENT}, agent type None: person-asked 0, unclassified 0, rule-or-config 1",
             "by decision/source/reasonType:",
             "  accept/never_recorded/other: 1 (unclassified)",
             "  accept/user_permanent/rule: 1 (rule-or-config)",
@@ -681,3 +683,98 @@ def test_no_denials_and_no_open_calls_print_zeros_and_exit_ok(tmp_path, capsys):
 def test_usage_error_exits_one(capsys):
     assert main(["decisions"]) == verb.EXIT_USAGE
     capsys.readouterr()
+
+
+OTHER_AGENT = "d4e5f6"
+THIRD_AGENT = "0a9b8c"
+
+
+def _meta(tmp_path: Path, agent: str, content: str) -> None:
+    (tmp_path / SESSION / "subagents" / f"agent-{agent}.meta.json").write_text(content, encoding="utf-8")
+
+
+def _typed_session(tmp_path: Path) -> Path:
+    lead = _lead(tmp_path, [_use("t1", "Bash", {}), _result("t1", "user_reject", "other", "reject")])
+    _sub(tmp_path, [_use("s1", "Read", {}, AGENT), _result("s1", "config", "rule", agent=AGENT)])
+    _sub(
+        tmp_path,
+        [
+            _use("u1", "Write", {}, OTHER_AGENT),
+            _result("u1", "never_recorded", "other", agent=OTHER_AGENT),
+            _use("u2", "Read", {}, OTHER_AGENT),
+            _result("u2", "config", "rule", agent=OTHER_AGENT),
+        ],
+        OTHER_AGENT,
+    )
+    _meta(tmp_path, AGENT, json.dumps({"agentType": "type-alpha", "description": "x"}))
+    _meta(tmp_path, OTHER_AGENT, json.dumps({"agentType": "type-beta"}))
+    return lead
+
+
+def test_each_transcript_reports_its_agent_type_and_counts_that_sum_to_the_totals(tmp_path, capsys):
+    lead = _typed_session(tmp_path)
+
+    rc, raw, _ = _run(["decisions", str(lead), "--json"], capsys)
+
+    data = json.loads(raw)
+    assert rc == EXIT_OK
+    assert [(t["agent"], t["agent_type"], t["decisions"]) for t in data["transcripts"]] == [
+        ("main", None, 1),
+        (AGENT, "type-alpha", 1),
+        (OTHER_AGENT, "type-beta", 2),
+    ]
+    assert data["transcripts"][2]["counts_by_class"] == {"person-asked": 0, "unclassified": 1, "rule-or-config": 1}
+    assert sum(t["decisions"] for t in data["transcripts"]) == data["decisions"]
+    for cls, total in data["counts_by_class"].items():
+        assert sum(t["counts_by_class"][cls] for t in data["transcripts"]) == total
+
+
+#: (label, metadata file content or None for no file)
+BAD_META_ROWS = [
+    ("no file", None),
+    ("not json", "{not json"),
+    ("not an object", "[1, 2]"),
+    ("type not a string", json.dumps({"agentType": 7})),
+]
+
+
+@pytest.mark.parametrize("label, content", BAD_META_ROWS, ids=[r[0] for r in BAD_META_ROWS])
+def test_missing_or_bad_metadata_gives_a_null_agent_type_and_changes_no_count(tmp_path, capsys, label, content):
+    lead = _typed_session(tmp_path)
+    _, base, _ = _run(["decisions", str(lead), "--json"], capsys)
+    _sub(tmp_path, [_use("v1", "Read", {}, THIRD_AGENT), _result("v1", "config", "rule", agent=THIRD_AGENT)], THIRD_AGENT)
+    if content is not None:
+        _meta(tmp_path, THIRD_AGENT, content)
+
+    rc, raw, _ = _run(["decisions", str(lead), "--json"], capsys)
+
+    data = json.loads(raw)
+    assert rc == EXIT_OK
+    assert {t["agent"]: t["agent_type"] for t in data["transcripts"]}[THIRD_AGENT] is None
+    assert data["decisions"] == json.loads(base)["decisions"] + 1
+    assert data["denials"] == json.loads(base)["denials"]
+
+
+def test_text_output_has_one_line_per_transcript_and_keeps_the_rest(tmp_path, capsys):
+    lead = _typed_session(tmp_path)
+
+    _, text, _ = _run(["decisions", str(lead)], capsys)
+
+    lines = text.splitlines()
+    assert lines[lines.index("  rule-or-config: 2") + 1 :][:3] == [
+        "transcript agent main, agent type None: person-asked 1, unclassified 0, rule-or-config 0",
+        f"transcript agent {AGENT}, agent type type-alpha: person-asked 0, unclassified 0, rule-or-config 1",
+        f"transcript agent {OTHER_AGENT}, agent type type-beta: person-asked 0, unclassified 1, rule-or-config 1",
+    ]
+    assert lines[:2] == [f"transcript: {lead}", "subagent transcripts read: 2"]
+    assert NETWORK_LINE in lines
+
+
+def test_main_agent_type_comes_from_its_own_records_only(tmp_path, capsys):
+    named = json.dumps({"type": "system", "agentType": "type-gamma"})
+    about_sub = json.dumps({"type": "user", "agentId": AGENT, "agentType": "type-alpha"})
+    lead = _lead(tmp_path, [about_sub, named])
+
+    _, raw, _ = _run(["decisions", str(lead), "--json"], capsys)
+
+    assert json.loads(raw)["transcripts"][0]["agent_type"] == "type-gamma"
