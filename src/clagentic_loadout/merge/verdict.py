@@ -150,7 +150,11 @@ from clagentic_loadout.merge.fence_state import (
     unresolved_prior_findings,
     with_derived_failure_sequences,
 )
-from clagentic_loadout.merge.fence_syntax import find_fence_syntax
+from clagentic_loadout.merge.fence_syntax import (
+    escape_json_fence_chars,
+    find_fence_syntax,
+    neutralize_fence_syntax,
+)
 from clagentic_loadout.merge.guidance_section import section_lines as class_guidance_lines
 from clagentic_loadout.merge.guidance_section import validate_guidance
 from clagentic_loadout.merge.scanner_coverage import (
@@ -192,21 +196,17 @@ _FENCE_RE = re.compile(r"```review-result\s*\n(.*?)\n```", re.DOTALL)
 
 
 def _reject_fence_delimiters(value: str, finding_index: int, field_name: str) -> None:
-    """Raise ValueError if *value* contains a fence-delimiter sequence.
+    """Raise ValueError if the STRUCTURAL field *value* contains a fence-delimiter
+    sequence.
 
     Fence-shaped means what merge.fence_syntax.find_fence_syntax says, the one
     definition shared with the findings-state validator; the plain word
-    review-result is not fence syntax. Caller data that could open or close a
-    block is rejected (fail pre-post), not escaped, because a tool-CONSTRUCTED
-    body must never contain fence syntax it did not itself emit (security-audit
-    finding, lr-c26110).
-
-    Called on every findings[idx]['file'|'rule_id'|'message'] field before
-    it is inserted into the body's prose/bullet lines — the only findings
-    fields build_findings_verdict_body actually writes into free text
-    (findings[idx]['line'] is coerced by the existing f-string but is
-    caller-typed as an int per this function's documented contract, not a
-    string a fence could hide inside).
+    review-result is not fence syntax. File paths and rule ids identify a
+    finding, so they are refused rather than rewritten. Free text (a finding's
+    message, notes and failure sequence) is not checked here: the body's prose
+    is neutralized as a whole and the fence payload escapes backticks and
+    tildes, so such text cannot open or close a block (security-audit finding,
+    lr-c26110).
     """
     offending = find_fence_syntax(value)
     if offending is not None:
@@ -265,14 +265,15 @@ def build_verdict_block(
     payload_fields.update(
         normalize_findings_state(findings_state, head_sha=head_sha, review_status=review_status)
     )
-    payload = json.dumps(payload_fields, separators=(", ", ": "))
+    payload = escape_json_fence_chars(json.dumps(payload_fields, separators=(", ", ": ")))
     return f"\n```{VERDICT_FENCE}\n{payload}\n```\n"
 
 
 def _validate_notes(finding: Mapping[str, Any], index: int) -> None:
     """A finding may carry ``notes`` (lines the tool rendered under its bullet)
     and ``blocking`` (whether the computed verdict blocks on it). Notes are
-    plain single lines with no fence syntax, like every other caller field."""
+    single lines of free text; fence syntax in them is neutralized with the
+    rest of the prose."""
     notes = finding.get("notes")
     if notes is not None:
         if not isinstance(notes, list):
@@ -280,7 +281,6 @@ def _validate_notes(finding: Mapping[str, Any], index: int) -> None:
         for note in notes:
             if not isinstance(note, str) or "\n" in note or "\r" in note:
                 raise ValueError(f"findings[{index}]['notes'] must hold single-line strings")
-            _reject_fence_delimiters(note, index, "notes")
     blocking = finding.get("blocking")
     if blocking is not None and not isinstance(blocking, bool):
         raise ValueError(f"findings[{index}]['blocking'] must be a boolean when present")
@@ -395,11 +395,11 @@ def build_findings_verdict_body(
 
     Raises ValueError if review_status is not 'clean'/'blocking' (via
     build_verdict_block), if any finding dict is missing one of the
-    required keys, or if any finding's 'file', 'rule_id', or 'message'
+    required keys, or if any finding's structural 'file' or 'rule_id'
     field carries a fence-delimiter sequence (see
-    _reject_fence_delimiters below) — a REJECT, not an escape, matching
-    this module's existing fail-closed posture (security-audit finding,
-    lr-c26110).
+    _reject_fence_delimiters). Free text (message, notes, failure sequence,
+    reasons) is ESCAPED instead: the prose is neutralized and the fence
+    payload carries backticks and tildes as unicode escapes.
     """
     required_keys = ("file", "line", "rule_id", "message")
     # The reviewer name is written raw into the header line, so it goes through
@@ -419,7 +419,7 @@ def build_findings_verdict_body(
                 f"{finding!r}. Each finding must have 'file', 'line', "
                 f"'rule_id', and 'message'."
             )
-        for field in ("file", "rule_id", "message"):
+        for field in ("file", "rule_id"):
             _reject_fence_delimiters(finding[field], idx, field)
 
     for idx, finding in enumerate(findings):
@@ -431,7 +431,6 @@ def build_findings_verdict_body(
                 f"findings[{idx}]['failure_sequence'] must be a string when present, "
                 f"got {type(sequence).__name__}"
             )
-        _reject_fence_delimiters(sequence, idx, "failure_sequence")
 
     for idx, finding in enumerate(findings):
         _validate_notes(finding, idx)
@@ -523,7 +522,11 @@ def build_findings_verdict_body(
                 f"- {entry['file']}:{entry['line']} [{entry['rule_id']}] "
                 f"{entry['message']} (reason: {entry['reason']})"
             )
-    prose = "\n".join(lines)
+    # Every line above is tool text or free text (messages, reasons, sequences);
+    # neutralizing the whole prose at the one point it is joined covers every
+    # rendered site, so none can open or close a block. The exact text lives in
+    # the fence payload.
+    prose = neutralize_fence_syntax("\n".join(lines))
     fence = build_verdict_block(
         reviewer, review_status, head_sha, pr_number, model_attested, findings_state
     )

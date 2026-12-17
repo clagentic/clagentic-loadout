@@ -18,6 +18,7 @@ from clagentic_loadout.merge.fence_state import (
 from clagentic_loadout.merge.verdict import (
     build_findings_verdict_body,
     build_verdict_block,
+    find_all_verdict_blocks,
     parse_verdict_block,
 )
 
@@ -206,7 +207,6 @@ def test_a_clean_body_has_no_reasons_section():
         {"notes": "not a list"},
         {"notes": ["two\nlines"]},
         {"notes": [3]},
-        {"notes": ["has ``` fence"]},
         {"blocking": "yes"},
     ],
     ids=str,
@@ -216,6 +216,17 @@ def test_notes_and_blocking_are_validated_like_every_other_field(extra):
 
     with pytest.raises(ValueError):
         build_findings_verdict_body("reviewer", "blocking", HEAD, 5, findings, None, _evaluation())
+
+
+def test_a_note_with_fence_syntax_is_escaped_in_the_body():
+    findings = [
+        {"file": "a.py", "line": 1, "rule_id": "R1", "message": "bad", "notes": ["has ``` fence"]}
+    ]
+
+    body = build_findings_verdict_body("reviewer", "blocking", HEAD, 5, findings, None, _evaluation())
+
+    assert "has \\`\\`\\` fence" in body
+    assert len(find_all_verdict_blocks(body)) == 1
 
 
 def test_a_body_without_the_evaluation_is_unchanged():
