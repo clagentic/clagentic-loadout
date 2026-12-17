@@ -24,7 +24,10 @@ from __future__ import annotations
 import re
 
 _BACKTICK_RUN = re.compile(r"`{3,}")
-_TILDE_FENCE_LINE = re.compile(r"^[ \t]*~{3,}", re.MULTILINE)
+# A line starts at the text start or after \n or \r: CommonMark ends a line on a
+# bare \r too, which re.MULTILINE's ^ does not see.
+_LINE_START = r"(?:\A|(?<=[\r\n]))"
+_TILDE_FENCE_LINE = re.compile(_LINE_START + r"[ \t]*~{3,}")
 
 
 def find_fence_syntax(value: str) -> str | None:
@@ -39,7 +42,7 @@ def find_fence_syntax(value: str) -> str | None:
 
 
 _BACKTICK_RUN_SUB = re.compile(r"`{3,}")
-_TILDE_FENCE_SUB = re.compile(r"^([ \t]*)(~{3,})", re.MULTILINE)
+_TILDE_FENCE_SUB = re.compile(_LINE_START + r"([ \t]*)(~{3,})")
 
 
 def neutralize_fence_syntax(value: str) -> str:

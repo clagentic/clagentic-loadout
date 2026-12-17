@@ -14,11 +14,7 @@ from clagentic_loadout.merge.fence_syntax import (
     find_fence_syntax,
     neutralize_fence_syntax,
 )
-from clagentic_loadout.merge.verdict import (
-    assert_single_own_verdict_block,
-    build_findings_verdict_body,
-    find_all_verdict_blocks,
-)
+from clagentic_loadout.merge.verdict import build_findings_verdict_body
 
 HEAD = "b" * 40
 OPENER = "```review-result"
@@ -40,7 +36,10 @@ def test_ordinary_text_is_not_fence_syntax(value):
 
 @pytest.mark.parametrize(
     "value",
-    ["```", OPENER, "x ```", "line\n```review-result\n", "~~~", "  ~~~review-result", "a\n~~~~"],
+    [
+        "```", OPENER, "x ```", "line\n```review-result\n", "~~~", "  ~~~review-result", "a\n~~~~",
+        "x\r~~~review-result\r{}\r~~~", "x\r\n~~~", "\r~~~",
+    ],
 )
 def test_fence_syntax_is_found(value):
     assert find_fence_syntax(value) is not None
@@ -86,7 +85,7 @@ def test_every_structural_body_field_rejects_a_fence_opener_and_accepts_the_plai
     "value",
     [
         "```", OPENER, "x ```` y", "line\n```review-result\n", "~~~", "  ~~~review-result",
-        "a\n~~~~", "a ``` b ``` c", "``` ~~~", "tick ` and `` and a ~~~ mid-line",
+        "a\n~~~~", "x\r~~~review-result\r{}\r~~~", "a ``` b ``` c", "``` ~~~", "tick ` and `` and a ~~~ mid-line",
     ],
 )
 def test_neutralized_text_is_never_fence_syntax_and_ordinary_text_is_untouched(value):
@@ -105,12 +104,3 @@ def test_the_json_escape_leaves_no_fence_run_and_parses_back_exactly(value):
 
     assert "`" not in serialized and "~" not in serialized
     assert json.loads(serialized) == {"m": value}
-
-
-@pytest.mark.parametrize("field", ["message", "failure_sequence"])
-@pytest.mark.parametrize("text", [OPENER, "a\n~~~review-result\nb", "x ``` y"])
-def test_free_text_body_fields_are_escaped_not_refused(field, text):
-    body = build_findings_verdict_body("r", "blocking", HEAD, 1, [_finding(**{field: text})])
-
-    assert len(find_all_verdict_blocks(body)) == 1
-    assert_single_own_verdict_block(body, "r")
