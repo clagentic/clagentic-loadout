@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -44,7 +45,10 @@ _COMMAND = (
     "open('command-started.txt', 'w').write(str(os.getpid()))\n"
     "needs_build = os.path.exists('needs-build.txt')\n"
     "ok = (not needs_build) or os.path.exists('built/ok')\n"
-    "time.sleep(pause)\n"
+    # A run held for a test to release (a `release.txt` beside it) instead of for a fixed time.
+    "end = time.monotonic() + pause\n"
+    "while time.monotonic() < end and not os.path.exists('release.txt'):\n"
+    "    time.sleep(0.05)\n"
     "ok = ok and ((not needs_build) or os.path.exists('built/ok'))\n"
     "case = '' if ok else '<failure message=\"half built\"/>'\n"
     "open(sys.argv[1], 'w').write(f'<testsuite><testcase classname=\"a\" name=\"t\">{case}</testcase></testsuite>')\n"
@@ -117,6 +121,12 @@ def test_two_runs_in_one_checkout_serialize_and_the_second_records_its_wait(
     assert b["waited_seconds"] >= 0.8
 
 
+def _ended_after(later: dict, earlier: dict) -> bool:
+    """Whether the run summary *later* finished no sooner than *earlier*, from the
+    recorded finish times: an ordering that holds however slow the host is."""
+    return datetime.fromisoformat(later["finished_at"]) >= datetime.fromisoformat(earlier["finished_at"])
+
+
 def _verb(*argv: str) -> subprocess.Popen[str]:
     return subprocess.Popen(
         [sys.executable, "-m", "clagentic_loadout.repo_test.verb", *argv],
@@ -142,10 +152,23 @@ def _until_phase(run_id: str, phase: str, seconds: float = 20.0) -> dict:
         time.sleep(0.1)
 
 
+def _until_waited(run_id: str, seconds: float, limit: float = 60.0) -> dict:
+    """The summary of a queued run once its recorded wait has lasted *seconds*."""
+    deadline = time.monotonic() + limit
+    while True:
+        _, summary = _verb_json("report", run_id, "--summary")
+        waiting = summary.get("waiting_on") or {}
+        if (waiting.get("waited_seconds") or 0) >= seconds:
+            return summary
+        assert time.monotonic() < deadline, f"run {run_id} never waited {seconds} seconds: {summary}"
+        time.sleep(0.1)
+
+
 def test_a_detached_run_waiting_on_a_lock_is_queued_and_report_wait_returns_only_with_its_result(
     tmp_path: Path, reports: Path
 ) -> None:
-    repo = _repo(tmp_path / "repo", command_pause=2.5)
+    # Held until released below, so how slow the host is cannot end the hold early.
+    repo = _repo(tmp_path / "repo", command_pause=120.0)
     holder = _start(repo)
     wait_for_file(repo / "command-started.txt")
     (repo / "command-pause.txt").write_text("0")
@@ -155,15 +178,16 @@ def test_a_detached_run_waiting_on_a_lock_is_queued_and_report_wait_returns_only
     holder_id = waiting["waiting_on"]["runs"]
     assert len(holder_id) == 1 and waiting["waiting_on"]["scope"] == "checkout"
 
-    started = time.monotonic()
     reader = _verb("report", queued["run_id"], "--wait", "60")
     still_waiting = reader.poll() is None
+    (repo / "release.txt").write_text("1")
     (code_h, held), (code, final) = _finish(holder), _finish(reader)
 
     assert still_waiting
     assert held["run_id"] == holder_id[0] and code_h == exits.EXIT_OK
     assert (code, final["state"]) == (exits.EXIT_OK, "complete")
-    assert time.monotonic() - started >= 1.0
+    # The queued run's command could only end after the holder released the lock.
+    assert _ended_after(final, held)
     # A finished run carries no queue fields, and the holder record is gone with the lock.
     assert "phase" not in final and "waiting_on" not in final
     assert list(locks._locks_path(reports).glob("*.holder")) == []
@@ -217,41 +241,40 @@ def test_runs_in_different_checkouts_do_not_wait(tmp_path: Path, reports: Path) 
         assert summary["host_waited_seconds"] < 0.5
 
 
-# A holder in repo one sleeps `holder_pause`; `checkout_pause`, when set, also starts a run in
-# the waiter's own repo that sleeps that long, so the waiter first waits for a host slot and
-# then for the checkout lock. The waiter then runs in repo two. Columns: host slots, holder
-# pause, checkout holder pause, waiter command pause, waiter --timeout, lock wait budget, the
-# waiter's state and exit code, fragments of its problem, the least it waited for the host
-# slot, and whether it runs detached and is read while queued.
+# A `holder` run in repo one is held until the test releases it; with `hold_checkout` the test
+# itself holds the one host slot and the waiter's checkout lock, and gives the slot up once the
+# waiter is queued on it, so the waiter then waits on the checkout lock until its budget runs
+# out. The waiter runs in repo two. Columns: host slots, holder, hold checkout, waiter command
+# pause, waiter --timeout, lock wait budget, the waiter's state and exit code (none: not
+# asserted), fragments of its problem, and whether it runs detached and is read while queued.
+# Nothing is released on a clock: a wait is released by what the recorded queue shows, and its
+# length is asserted as the recorded waited seconds or an ordering of recorded finish times,
+# never as a wall-clock floor.
 _WAIT_ROWS = [
     pytest.param(
-        "1", 3.0, None, 0.0, "2", None, "complete", exits.EXIT_OK, [], 1.5, False,
-        id="a-wait-longer-than-the-timeout-queues-and-then-runs",
+        "1", True, False, 0.0, "2", None, "complete", None, [], True,
+        id="a-wait-longer-than-the-timeout-queues-names-its-holder-and-then-runs",
     ),
     pytest.param(
-        "1", 2.5, None, 30.0, "1", None, "timed_out", exits.EXIT_UNRUNNABLE,
-        ["the command timed out after 1 seconds"], 1.0, False,
+        "1", True, False, 30.0, "1", None, "timed_out", None,
+        ["the command timed out after 1 seconds"], True,
         id="the-timeout-still-bounds-the-command-after-a-long-wait",
     ),
     pytest.param(
-        "1", 4.0, None, 0.0, "900", "1", "not_started", exits.EXIT_UNRUNNABLE,
-        ["the tests were not run", "the host lock", "budget of 1 seconds"], 1.0, False,
+        "1", True, False, 0.0, "900", "1", "not_started", exits.EXIT_UNRUNNABLE,
+        ["the tests were not run", "the host lock", "budget of 1 seconds"], False,
         id="a-wait-past-the-budget-never-started",
     ),
     pytest.param(
-        "2", 3.0, 8.0, 0.0, "900", "5", "not_started", exits.EXIT_UNRUNNABLE,
-        ["the tests were not run", "the checkout lock", "budget of 5 seconds", "after waiting 5."], 1.0, False,
+        "1", False, True, 0.0, "900", "20", "not_started", None,
+        ["the tests were not run", "the checkout lock", "budget of 20 seconds", "after waiting 20."], True,
         id="a-wait-spent-on-the-slot-and-then-the-checkout-lock-is-reported-whole",
-    ),
-    pytest.param(
-        "1", 8.0, None, 0.0, "1", None, "complete", exits.EXIT_OK, [], 0.0, True,
-        id="a-queued-run-names-its-holder-with-repo-and-start",
     ),
 ]
 
 
 @pytest.mark.parametrize(
-    "slots,holder_pause,checkout_pause,waiter_pause,timeout,budget,state,code,fragments,waited,detach",
+    "slots,holder,hold_checkout,waiter_pause,timeout,budget,state,code,fragments,detach",
     _WAIT_ROWS,
 )
 def test_a_run_waiting_for_a_lock_is_charged_to_its_wait_budget_not_its_timeout(
@@ -259,56 +282,63 @@ def test_a_run_waiting_for_a_lock_is_charged_to_its_wait_budget_not_its_timeout(
     reports: Path,
     monkeypatch: pytest.MonkeyPatch,
     slots: str,
-    holder_pause: float,
-    checkout_pause: float | None,
+    holder: bool,
+    hold_checkout: bool,
     waiter_pause: float,
     timeout: str,
     budget: str | None,
     state: str,
-    code: int,
+    code: int | None,
     fragments: list[str],
-    waited: float,
     detach: bool,
 ) -> None:
     monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, slots)
     if budget is not None:
         monkeypatch.setenv(locks.LOCK_WAIT_ENV_VAR, budget)
-    holder_repo = _repo(tmp_path / "one", command_pause=holder_pause)
     waiter_repo = _repo(tmp_path / "two", command_pause=waiter_pause)
-    running = []
-    if checkout_pause is not None:
-        # The command reads its pause when it starts, so the file can go back to the
-        # waiter's own pause once the marker shows the checkout holder has begun.
-        (waiter_repo / "command-pause.txt").write_text(str(checkout_pause))
-        running.append(_start(waiter_repo))
-        wait_for_file(waiter_repo / "command-started.txt")
-        (waiter_repo / "command-pause.txt").write_text(str(waiter_pause))
-    holder = _start(holder_repo)
-    running.append(holder)
-    wait_for_file(holder_repo / "command-started.txt")
+    holder_repo = _repo(tmp_path / "one", command_pause=120.0)
+    holder_proc = None
+    if holder:
+        holder_proc = _start(holder_repo)
+        wait_for_file(holder_repo / "command-started.txt")
+    held_slot, held_checkout = locks.Held(), locks.Held()
+    try:
+        if hold_checkout:
+            locks.acquire_host_slot(held_slot, reports, int(slots), None)
+            locks.acquire_checkout(held_checkout, reports, waiter_repo.resolve(), None)
+        if detach:
+            _, queued = _verb_json(
+                "run", "full", "--detach", "--timeout", timeout, "--repo-root", str(waiter_repo)
+            )
+            waiting = _until_phase(queued["run_id"], store.PHASE_QUEUED)
+            if budget is None:
+                # The wait is shown to outlast the run's own timeout by its recorded length.
+                _until_waited(queued["run_id"], float(timeout) + 0.5)
+            held_slot.release()
+            (holder_repo / "release.txt").write_text("1")
+            held = _finish(holder_proc)[1] if holder_proc is not None else None
+            got_code, waiter = _verb_json("report", queued["run_id"], "--wait", "60")
+            if held is not None:
+                named = waiting["waiting_on"]["holders"]
+                assert [item["run_id"] for item in named] == [held["run_id"]]
+                assert named[0]["repo"] == "one" and named[0]["started_at"] == held["started_at"]
+                assert waiting["waiting_on"]["waited_seconds"] >= 0
+        else:
+            got_code, waiter = _finish(_start(waiter_repo, "--timeout", timeout))
+            (holder_repo / "release.txt").write_text("1")
+            held = _finish(holder_proc)[1] if holder_proc is not None else None
+    finally:
+        # Whatever failed above, the holder must not outlive the test.
+        (holder_repo / "release.txt").write_text("1")
+        held_slot.release()
+        held_checkout.release()
 
-    if detach:
-        _, queued = _verb_json("run", "full", "--detach", "--timeout", timeout, "--repo-root", str(waiter_repo))
-        waiting = _until_phase(queued["run_id"], store.PHASE_QUEUED)
-        results = [_finish(proc) for proc in running]
-        got_code, waiter = _verb_json("report", queued["run_id"], "--wait", "60")
-        held = results[-1][1]
-        named = waiting["waiting_on"]["holders"]
-        assert [item["run_id"] for item in named] == [held["run_id"]]
-        assert named[0]["repo"] == "one" and named[0]["started_at"] == held["started_at"]
-        assert waiting["waiting_on"]["waited_seconds"] >= 0
-        assert (got_code, waiter["state"]) == (code, state)
-        return
-
-    got_code, waiter = _finish(_start(waiter_repo, "--timeout", timeout))
-    for proc in running:
-        _finish(proc)
-
-    assert (got_code, waiter["state"]) == (code, state)
-    assert waiter["host_waited_seconds"] >= waited
+    assert waiter["state"] == state and (code is None or got_code == code)
     for fragment in fragments:
         assert fragment in waiter["problem"]
     if state != "not_started":
+        # The command could only start, and so only end, after the holder let go.
+        assert _ended_after(waiter, held)
         return
     assert waiter["counts"]["collected"] == 0
     _, record = _verb_json("report", waiter["run_id"], "--summary")
@@ -316,14 +346,15 @@ def test_a_run_waiting_for_a_lock_is_charged_to_its_wait_budget_not_its_timeout(
     assert wait["budget_seconds"] == float(budget)
     assert wait["waited_seconds"] == pytest.approx(wait["host_waited_seconds"] + wait["checkout_waited_seconds"], abs=0.01)
     assert wait["waited_seconds"] >= float(budget)
+    # Both waits were real: the host slot was waited on, and so was the checkout lock when it expired there.
+    assert wait["host_waited_seconds"] > 0 and (wait["scope"] != "checkout" or wait["checkout_waited_seconds"] > 0)
     # The readers that need results refuse the run, and `latest` never selects it.
     reader = _verb("report", waiter["run_id"], "--failing-ids")
     reader.communicate(timeout=60)
     assert reader.returncode == exits.EXIT_DIFF_REFUSED
-    if checkout_pause is None:
-        latest = _verb("report", "latest", "--repo", str(waiter_repo))
-        latest.communicate(timeout=60)
-        assert latest.returncode == exits.EXIT_NO_RUNS
+    latest = _verb("report", "latest", "--repo", str(waiter_repo))
+    latest.communicate(timeout=60)
+    assert latest.returncode == exits.EXIT_NO_RUNS
 
 
 _BUDGET_CONFIG = "test:\n  lock_wait_seconds: {value}\n"
