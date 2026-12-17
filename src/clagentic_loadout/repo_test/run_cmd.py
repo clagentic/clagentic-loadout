@@ -318,8 +318,9 @@ def prepare_run(
     )
 
 
-def _lock_wait_problem(exc: locks.LockWaitTimeout, prepared: PreparedRun) -> str:
-    """The problem text of a run whose wait for a lock passed the lock wait budget."""
+def _lock_wait_problem(exc: locks.LockWaitTimeout, prepared: PreparedRun, total_waited: float) -> str:
+    """The problem text of a run whose wait for a lock passed the lock wait budget;
+    *total_waited* counts every lock it waited on, as the budget is shared."""
     sources = {
         "environment": f"the {locks.LOCK_WAIT_ENV_VAR} environment variable",
         "config": f"the test.{locks.CONFIG_KEY_LOCK_WAIT} key of the user config",
@@ -327,7 +328,7 @@ def _lock_wait_problem(exc: locks.LockWaitTimeout, prepared: PreparedRun) -> str
     where = sources.get(prepared.lock_wait_source, prepared.lock_wait_source)
     return (
         f"the tests were not run: the wait for the {exc.scope} lock passed the lock wait budget of "
-        f"{prepared.lock_wait_seconds:g} seconds from {where}, after waiting {exc.waited:.1f} seconds"
+        f"{prepared.lock_wait_seconds:g} seconds from {where}, after waiting {total_waited:.1f} seconds"
     )
 
 
@@ -528,13 +529,17 @@ def finish_run(
                 host_waited_seconds = exc.waited
             else:
                 waited_seconds = exc.waited
+            # The budget is shared, so the wait that used it is the whole of it.
+            total_waited = host_waited_seconds + waited_seconds
             lock_wait_expired = {
                 "scope": exc.scope,
-                "waited_seconds": round(exc.waited, 3),
+                "waited_seconds": round(total_waited, 3),
+                "host_waited_seconds": round(host_waited_seconds, 3),
+                "checkout_waited_seconds": round(waited_seconds, 3),
                 "budget_seconds": prepared.lock_wait_seconds,
                 "holders": exc.holders,
             }
-            problem = _lock_wait_problem(exc, prepared)
+            problem = _lock_wait_problem(exc, prepared, total_waited)
         except locks.LockError as exc:
             prepare_failed = True
             problem = f"{exc}; the tests were not run"

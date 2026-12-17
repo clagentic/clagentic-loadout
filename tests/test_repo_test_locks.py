@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 from _repo_test_support import make_repo, profile_text, wait_for_file
 
-from clagentic_loadout.merge import criterion_evidence
 from clagentic_loadout.repo_test import exits, liveness, locks, store
 from clagentic_loadout.repo_test.spec import TestBlockError, parse_test_block
 from clagentic_loadout.repo_test.verb import main
@@ -218,88 +217,113 @@ def test_runs_in_different_checkouts_do_not_wait(tmp_path: Path, reports: Path) 
         assert summary["host_waited_seconds"] < 0.5
 
 
-# One host slot, a holder in repo one that sleeps `holder_pause`, then a waiter in repo two.
-# holder_pause, waiter command_pause, waiter --timeout, lock wait budget, then the
-# waiter's state, exit code, a fragment of its problem and the least it waited.
+# A holder in repo one sleeps `holder_pause`; `checkout_pause`, when set, also starts a run in
+# the waiter's own repo that sleeps that long, so the waiter first waits for a host slot and
+# then for the checkout lock. The waiter then runs in repo two. Columns: host slots, holder
+# pause, checkout holder pause, waiter command pause, waiter --timeout, lock wait budget, the
+# waiter's state and exit code, fragments of its problem, the least it waited for the host
+# slot, and whether it runs detached and is read while queued.
 _WAIT_ROWS = [
     pytest.param(
-        3.0, 0.0, "2", None, "complete", exits.EXIT_OK, None, 2.0,
+        "1", 3.0, None, 0.0, "2", None, "complete", exits.EXIT_OK, [], 2.0, False,
         id="a-wait-longer-than-the-timeout-queues-and-then-runs",
     ),
     pytest.param(
-        2.5, 30.0, "1", None, "timed_out", exits.EXIT_UNRUNNABLE, "the command timed out after 1 seconds", 1.5,
+        "1", 2.5, None, 30.0, "1", None, "timed_out", exits.EXIT_UNRUNNABLE,
+        ["the command timed out after 1 seconds"], 1.5, False,
         id="the-timeout-still-bounds-the-command-after-a-long-wait",
     ),
     pytest.param(
-        4.0, 0.0, "900", "1", "not_started", exits.EXIT_UNRUNNABLE, "the tests were not run", 1.0,
+        "1", 4.0, None, 0.0, "900", "1", "not_started", exits.EXIT_UNRUNNABLE,
+        ["the tests were not run", "the host lock", "budget of 1 seconds"], 1.0, False,
         id="a-wait-past-the-budget-never-started",
+    ),
+    pytest.param(
+        "2", 3.0, 8.0, 0.0, "900", "5", "not_started", exits.EXIT_UNRUNNABLE,
+        ["the tests were not run", "the checkout lock", "budget of 5 seconds", "after waiting 5."], 1.0, False,
+        id="a-wait-spent-on-the-slot-and-then-the-checkout-lock-is-reported-whole",
+    ),
+    pytest.param(
+        "1", 2.5, None, 0.0, "1", None, "complete", exits.EXIT_OK, [], 0.0, True,
+        id="a-queued-run-names-its-holder-with-repo-and-start",
     ),
 ]
 
 
 @pytest.mark.parametrize(
-    "holder_pause,waiter_pause,timeout,budget,state,code,fragment,waited", _WAIT_ROWS
+    "slots,holder_pause,checkout_pause,waiter_pause,timeout,budget,state,code,fragments,waited,detach",
+    _WAIT_ROWS,
 )
-def test_a_run_waiting_for_the_host_slot_is_charged_to_its_wait_budget_not_its_timeout(
+def test_a_run_waiting_for_a_lock_is_charged_to_its_wait_budget_not_its_timeout(
     tmp_path: Path,
     reports: Path,
     monkeypatch: pytest.MonkeyPatch,
+    slots: str,
     holder_pause: float,
+    checkout_pause: float | None,
     waiter_pause: float,
     timeout: str,
     budget: str | None,
     state: str,
     code: int,
-    fragment: str | None,
+    fragments: list[str],
     waited: float,
+    detach: bool,
 ) -> None:
-    monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, "1")
+    monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, slots)
     if budget is not None:
         monkeypatch.setenv(locks.LOCK_WAIT_ENV_VAR, budget)
     holder_repo = _repo(tmp_path / "one", command_pause=holder_pause)
     waiter_repo = _repo(tmp_path / "two", command_pause=waiter_pause)
+    running = []
+    if checkout_pause is not None:
+        # The command reads its pause when it starts, so the file can go back to the
+        # waiter's own pause once the marker shows the checkout holder has begun.
+        (waiter_repo / "command-pause.txt").write_text(str(checkout_pause))
+        running.append(_start(waiter_repo))
+        wait_for_file(waiter_repo / "command-started.txt")
+        (waiter_repo / "command-pause.txt").write_text(str(waiter_pause))
     holder = _start(holder_repo)
+    running.append(holder)
     wait_for_file(holder_repo / "command-started.txt")
 
+    if detach:
+        _, queued = _verb_json("run", "full", "--detach", "--timeout", timeout, "--repo-root", str(waiter_repo))
+        waiting = _until_phase(queued["run_id"], store.PHASE_QUEUED)
+        results = [_finish(proc) for proc in running]
+        got_code, waiter = _verb_json("report", queued["run_id"], "--wait", "60")
+        held = results[-1][1]
+        named = waiting["waiting_on"]["holders"]
+        assert [item["run_id"] for item in named] == [held["run_id"]]
+        assert named[0]["repo"] == "one" and named[0]["started_at"] == held["started_at"]
+        assert waiting["waiting_on"]["waited_seconds"] >= 0
+        assert (got_code, waiter["state"]) == (code, state)
+        return
+
     got_code, waiter = _finish(_start(waiter_repo, "--timeout", timeout))
-    _finish(holder)
+    for proc in running:
+        _finish(proc)
 
     assert (got_code, waiter["state"]) == (code, state)
     assert waiter["host_waited_seconds"] >= waited
-    if fragment is not None:
+    for fragment in fragments:
         assert fragment in waiter["problem"]
-    if state == "not_started":
-        assert waiter["counts"]["collected"] == 0
-        assert "the host lock" in waiter["problem"] and "budget of 1 seconds" in waiter["problem"]
-        # No gate accepts it, and the readers that need results refuse it.
-        run_problem = criterion_evidence._named_run_problem(reports, waiter["run_id"], "0" * 40, [])
-        assert run_problem is not None and "not_started" in run_problem
-        reader = _verb("report", waiter["run_id"], "--failing-ids")
-        reader.communicate(timeout=60)
-        assert reader.returncode == exits.EXIT_DIFF_REFUSED
-        _, record = _verb_json("report", waiter["run_id"], "--summary")
-        assert record["lock_wait"]["scope"] == "host" and record["lock_wait"]["budget_seconds"] == 1.0
-
-
-def test_a_queued_run_names_the_run_that_holds_the_slot_with_its_repo_and_start(
-    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, "1")
-    holder_repo = _repo(tmp_path / "one", command_pause=2.5)
-    waiter_repo = _repo(tmp_path / "two")
-    holder = _start(holder_repo)
-    wait_for_file(holder_repo / "command-started.txt")
-
-    _, queued = _verb_json("run", "full", "--detach", "--timeout", "1", "--repo-root", str(waiter_repo))
-    waiting = _until_phase(queued["run_id"], store.PHASE_QUEUED)
-    code_h, held = _finish(holder)
-    final_code, final = _verb_json("report", queued["run_id"], "--wait", "60")
-
-    named = waiting["waiting_on"]["holders"]
-    assert [item["run_id"] for item in named] == [held["run_id"]] and code_h == exits.EXIT_OK
-    assert named[0]["repo"] == "one" and named[0]["started_at"] == held["started_at"]
-    assert waiting["waiting_on"]["waited_seconds"] >= 0
-    assert (final_code, final["state"]) == (exits.EXIT_OK, "complete")
+    if state != "not_started":
+        return
+    assert waiter["counts"]["collected"] == 0
+    _, record = _verb_json("report", waiter["run_id"], "--summary")
+    wait = record["lock_wait"]
+    assert wait["budget_seconds"] == float(budget)
+    assert wait["waited_seconds"] == pytest.approx(wait["host_waited_seconds"] + wait["checkout_waited_seconds"], abs=0.01)
+    assert wait["waited_seconds"] >= float(budget)
+    # The readers that need results refuse the run, and `latest` never selects it.
+    reader = _verb("report", waiter["run_id"], "--failing-ids")
+    reader.communicate(timeout=60)
+    assert reader.returncode == exits.EXIT_DIFF_REFUSED
+    if checkout_pause is None:
+        latest = _verb("report", "latest", "--repo", str(waiter_repo))
+        latest.communicate(timeout=60)
+        assert latest.returncode == exits.EXIT_NO_RUNS
 
 
 _BUDGET_CONFIG = "test:\n  lock_wait_seconds: {value}\n"
@@ -320,32 +344,30 @@ _BUDGET_ROWS = [
 
 @pytest.mark.parametrize("env_value,config_text,expected", _BUDGET_ROWS)
 def test_the_lock_wait_budget_comes_from_the_environment_then_the_user_config_then_no_bound(
-    tmp_path: Path, env_value: str | None, config_text: str | None, expected: object
+    tmp_path: Path,
+    reports: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    env_value: str | None,
+    config_text: str | None,
+    expected: object,
 ) -> None:
     if config_text is not None:
         (tmp_path / "config.yaml").write_text(config_text)
     env = {} if env_value is None else {locks.LOCK_WAIT_ENV_VAR: env_value}
 
-    if isinstance(expected, str):
-        with pytest.raises(locks.LockWaitBudgetError) as caught:
-            locks.lock_wait_budget(env, config_root=tmp_path)
-        assert expected in str(caught.value)
-    else:
+    if not isinstance(expected, str):
         assert locks.lock_wait_budget(env, config_root=tmp_path) == expected
-
-
-def test_a_malformed_lock_wait_budget_refuses_the_run_naming_its_value_and_source(
-    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setenv(locks.LOCK_WAIT_ENV_VAR, "soon")
-    repo = _repo(tmp_path / "repo")
-
-    code = main(["run", "files", "test_good.py", "--repo-root", str(repo)])
-
-    err = capsys.readouterr().err
-    assert code == exits.EXIT_USAGE
-    assert "'soon'" in err and locks.LOCK_WAIT_ENV_VAR in err
-    assert not reports.exists() or not any(reports.glob("2*"))
+        return
+    with pytest.raises(locks.LockWaitBudgetError) as caught:
+        locks.lock_wait_budget(env, config_root=tmp_path)
+    assert expected in str(caught.value)
+    if env_value:
+        # The same malformed value refuses a run before anything is recorded.
+        monkeypatch.setenv(locks.LOCK_WAIT_ENV_VAR, env_value)
+        code = main(["run", "files", "test_good.py", "--repo-root", str(_repo(tmp_path / "repo"))])
+        assert code == exits.EXIT_USAGE and expected in capsys.readouterr().err
+        assert not reports.exists() or not any(reports.glob("2*"))
 
 
 def test_the_lock_is_released_when_its_holder_is_killed(tmp_path: Path, reports: Path) -> None:
