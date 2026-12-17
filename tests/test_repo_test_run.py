@@ -7,6 +7,7 @@ import json
 import stat
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,29 @@ def test_full_run_records_a_passing_run_with_provenance(
     assert run.repo["path"] == str(repo.resolve())
     assert run.result["failing_ids"] == []
     assert stat.S_IMODE(reports.stat().st_mode) == 0o700
+
+
+def test_two_runs_in_one_second_keep_their_own_directory_and_provenance(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 1, 0, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(store, "datetime", FixedClock)
+    repo = make_repo(tmp_path / "repo")
+
+    first = _run(capsys, "full", "--repo-root", str(repo))[1]
+    second = _run(capsys, "full", "--repo-root", str(repo))[1]
+
+    assert first["run_id"] != second["run_id"]
+    for summary in (first, second):
+        assert store.RUN_ID_RE.match(summary["run_id"])
+        assert (reports / summary["run_id"] / store.PROVENANCE_FILE).is_file()
+    assert sorted(store.run_sort_key(r.run_id) for r in store.list_runs(reports)) == sorted(
+        store.run_sort_key(s["run_id"]) for s in (first, second)
+    )
 
 
 def test_a_failing_test_gives_the_failed_exit_and_lists_its_id(
