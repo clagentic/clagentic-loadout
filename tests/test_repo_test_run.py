@@ -20,6 +20,11 @@ def _sha(owner: str) -> str:
     return hashlib.sha256(owner.encode()).hexdigest()
 
 
+def _owner(owner: str) -> dict[str, object]:
+    """The owner keys a current record holds: exact and lowercased digests, never text."""
+    return {"owner_digest": _sha(owner), "owner_digest_exact": True, "owner_digest_lower": _sha(owner.lower())}
+
+
 @pytest.fixture
 def reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "reports"
@@ -280,8 +285,7 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
                 "host": "git.example.test",
                 "port": 8443,
                 "owner": None,
-                "owner_digest": _sha("o"),
-                "owner_digest_exact": True,
+                **_owner("o"),
                 "name": "r",
             },
         ),
@@ -291,8 +295,7 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
                 "host": "git.example.test",
                 "port": None,
                 "owner": None,
-                "owner_digest": _sha("Mixed-Case"),
-                "owner_digest_exact": True,
+                **_owner("Mixed-Case"),
                 "name": "r",
             },
         ),
@@ -302,8 +305,7 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
                 "host": "git.example.test",
                 "port": None,
                 "owner": None,
-                "owner_digest": _sha("secret-value"),
-                "owner_digest_exact": True,
+                **_owner("secret-value"),
                 "name": "r",
             },
         ),
@@ -315,8 +317,7 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
                 "host": "gitlab.example.test",
                 "port": None,
                 "owner": None,
-                "owner_digest": _sha("group/sub"),
-                "owner_digest_exact": True,
+                **_owner("group/sub"),
                 "name": "repo",
             },
         ),
@@ -326,8 +327,7 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
                 "host": "dev.example.test",
                 "port": None,
                 "owner": None,
-                "owner_digest": _sha("org/project/_git"),
-                "owner_digest_exact": True,
+                **_owner("org/project/_git"),
                 "name": "repo",
             },
         ),
@@ -337,8 +337,7 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
                 "host": "git.example.test",
                 "port": None,
                 "owner": None,
-                "owner_digest": _sha("secret-value/o"),
-                "owner_digest_exact": True,
+                **_owner("secret-value/o"),
                 "name": "r",
             },
         ),

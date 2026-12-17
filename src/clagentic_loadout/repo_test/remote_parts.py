@@ -38,9 +38,10 @@ class RemoteIdentity(NamedTuple):
     ``port_known`` is False for a record written before ports were recorded: its port
     is unknown, not absent, so ``same_remote`` ignores the port on that side.
 
-    ``owner_digest_lower`` (parsed URLs only) is the sha256 of the lowercased owner and
-    ``digest_lowercased`` marks a recorded digest from a record that lowercased the
-    owner before hashing; the two let ``same_remote`` match such a record."""
+    ``owner_digest_lower`` is the sha256 of the lowercased owner, recorded beside
+    ``owner_digest`` so a record can be matched against a legacy record that hashed the
+    lowercased owner; ``digest_lowercased`` marks that legacy form, where
+    ``owner_digest`` itself is the lowercased digest. Both are digests, never text."""
 
     host: str
     port: int | None
@@ -122,9 +123,10 @@ def identity_from_record(remote: object) -> RemoteIdentity | None:
     """The identity of a recorded ``remote`` parts object (schema 2, 3 or 4), or None
     when it is not one. A schema 3 or 4 record always carries ``port`` (null for none);
     a record without the key predates ports, so its port is unknown. A current record
-    holds ``owner_digest`` (exact bytes, marked ``owner_digest_exact``) with a null
-    ``owner``; an older record holds ``owner`` text (one segment), or an
-    ``owner_digest`` of the lowercased owner (several segments)."""
+    holds ``owner_digest`` (exact bytes, marked ``owner_digest_exact``) and
+    ``owner_digest_lower`` (lowercased bytes) with a null ``owner``; an older record
+    holds ``owner`` text (one segment), or an ``owner_digest`` of the lowercased owner
+    (several segments), which is read as its lowercased digest."""
     if not isinstance(remote, Mapping):
         return None
     host, owner, name = _text(remote.get("host")), _text(remote.get("owner")), _text(remote.get("name"))
@@ -134,28 +136,32 @@ def identity_from_record(remote: object) -> RemoteIdentity | None:
     port = remote.get("port")
     if port is not None and (isinstance(port, bool) or not isinstance(port, int)):
         return None
-    lowercased = digest is not None and remote.get("owner_digest_exact") is not True
-    return RemoteIdentity(host, port, owner, name, digest, "port" in remote, None, lowercased)
+    if digest is not None and remote.get("owner_digest_exact") is not True:
+        # A legacy nested digest hashed the lowercased owner: it is the lowercased
+        # digest, and the exact one is unknown.
+        return RemoteIdentity(host, port, owner, name, digest, "port" in remote, digest, True)
+    return RemoteIdentity(
+        host, port, owner, name, digest, "port" in remote, _text(remote.get("owner_digest_lower")), False
+    )
 
 
-def _owner_key(identity: RemoteIdentity) -> str:
-    """The exact-bytes owner digest, computed from legacy owner text when that is all
-    the identity holds."""
-    if identity.owner_digest is not None:
-        return identity.owner_digest
-    return _sha256(identity.owner or "")
+def _owner_keys(identity: RemoteIdentity) -> tuple[str | None, str | None]:
+    """(exact-bytes digest, lowercased digest) of the owner; either is None when the
+    identity cannot supply it. Legacy owner text yields both."""
+    if identity.owner is not None:
+        return _sha256(identity.owner), _sha256(identity.owner.lower())
+    exact = None if identity.digest_lowercased else identity.owner_digest
+    return exact, identity.owner_digest_lower
 
 
 def _owners_match(left: RemoteIdentity, right: RemoteIdentity) -> bool:
-    if _owner_key(left) == _owner_key(right):
-        return True
-    # Legacy-only: a record that lowercased its owner before hashing matches a parsed
-    # URL whose lowercased owner hashes to it. Two recorded or two parsed identities
-    # never take this branch, so case-distinct owners stay distinct.
-    for recorded, parsed in ((left, right), (right, left)):
-        if recorded.digest_lowercased and parsed.owner_digest_lower is not None:
-            return recorded.owner_digest == parsed.owner_digest_lower
-    return False
+    """Exact digests decide when both sides carry one, so case-distinct owners stay
+    distinct. When either side is a legacy lowercased digest, the lowercased digests
+    decide: that is the most a legacy record can say."""
+    (left_exact, left_lower), (right_exact, right_lower) = _owner_keys(left), _owner_keys(right)
+    if left_exact is not None and right_exact is not None:
+        return left_exact == right_exact
+    return left_lower is not None and left_lower == right_lower
 
 
 def same_remote(left: RemoteIdentity, right: RemoteIdentity) -> bool:

@@ -55,7 +55,8 @@ def remote_parts(url: str | None) -> dict[str, str | int | bool | None] | None:
     never any of the URL text, so a credential in the userinfo, query or fragment
     cannot be recorded. The owner is always recorded as ``owner_digest`` (the sha256
     of its exact bytes) with ``owner`` null, whatever its shape, since any path segment
-    could carry a credential."""
+    could carry a credential; ``owner_digest_lower`` is the sha256 of the lowercased
+    owner, recorded for matching against older records."""
     identity = parse_remote_parts(url)
     if identity is None:
         return None
@@ -65,6 +66,8 @@ def remote_parts(url: str | None) -> dict[str, str | int | bool | None] | None:
     parts["owner_digest"] = identity.owner_digest
     # Absent on a record that hashed the lowercased owner, so readers tell the two apart.
     parts["owner_digest_exact"] = True
+    # Also a digest, so a schema 3 record that hashed the lowercased owner still matches.
+    parts["owner_digest_lower"] = identity.owner_digest_lower
     parts["owner"] = None
     parts["name"] = identity.name
     return parts

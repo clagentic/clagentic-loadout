@@ -70,7 +70,7 @@ def test_url_shapes(url: str, host: str | None, port: int | None, owner: str, na
     if parts is not None:
         assert "tok-en" not in repr(parts) and parts["port"] == port
         assert parts["owner"] is None and parts["owner_digest"] == _digest(owner)
-        assert parts["owner_digest_exact"] is True
+        assert parts["owner_digest_exact"] is True and parts["owner_digest_lower"] == _lowered(owner)
         assert not any(segment in repr(parts) for segment in owner.split("/") if len(segment) > 2)
 
 
@@ -94,7 +94,7 @@ RECORDS = [
     # No exact marker: a legacy nested record hashed the lowercased owner.
     (
         {"remote": {"host": H, "port": 8443, "owner": None, "owner_digest": _digest("g/s"), "name": "r"}},
-        RemoteIdentity(H, 8443, None, "r", _digest("g/s"), True, None, True),
+        RemoteIdentity(H, 8443, None, "r", _digest("g/s"), True, _digest("g/s"), True),
     ),
     (
         {
@@ -104,10 +104,11 @@ RECORDS = [
                 "owner": None,
                 "owner_digest": _digest("O"),
                 "owner_digest_exact": True,
+                "owner_digest_lower": _lowered("O"),
                 "name": "r",
             }
         },
-        RemoteIdentity(H, None, None, "r", _digest("O")),
+        RemoteIdentity(H, None, None, "r", _digest("O"), True, _lowered("O")),
     ),
     ({"remote": {"host": H, "owner": "o", "owner_digest": _digest("g/s"), "name": "r"}}, None),
     ({"remote": {"host": H, "owner": None, "name": "r"}}, None),
