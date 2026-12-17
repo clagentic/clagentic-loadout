@@ -552,8 +552,8 @@ class TestFenceFields:
             {
                 "spec_tags": [
                     {
-                        "file": "a.py", "line": 1, "rule_id": "R1", "spec_tag": "in-spec",
-                        "message": "```review-result",
+                        "file": "```review-result", "line": 1, "rule_id": "R1",
+                        "message": "m", "spec_tag": "in-spec",
                     }
                 ]
             },
@@ -562,6 +562,15 @@ class TestFenceFields:
     def test_malformed_spec_fields_are_refused(self, overrides):
         with pytest.raises(ValueError):
             self._normalize(**overrides)
+
+    def test_a_spec_tag_message_with_fence_syntax_is_kept_exactly(self):
+        tags = [
+            {
+                "file": "a.py", "line": 1, "rule_id": "R1", "spec_tag": "in-spec",
+                "message": "masks single-backtick spans and ``` fences\n~~~",
+            }
+        ]
+        assert self._normalize(spec_tags=tags)["spec_tags"] == tags
 
     def test_the_published_schema_accepts_the_fields_and_names_the_tag_vocabulary(self):
         from clagentic_loadout.envelope import validate_against_schema

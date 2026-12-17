@@ -38,4 +38,28 @@ def find_fence_syntax(value: str) -> str | None:
     return None
 
 
-__all__ = ["find_fence_syntax"]
+_BACKTICK_RUN_SUB = re.compile(r"`{3,}")
+_TILDE_FENCE_SUB = re.compile(r"^([ \t]*)(~{3,})", re.MULTILINE)
+
+
+def neutralize_fence_syntax(value: str) -> str:
+    """*value* with every fence-syntax run made inert, for prose the tool writes.
+
+    A backslash goes before each backtick of a run of three or more, and before
+    the first tilde of a line-start tilde run. Markdown renders the escaped
+    characters literally, and `find_fence_syntax` finds nothing in the result.
+    Single and double backticks and mid-line tildes are untouched.
+    """
+    value = _BACKTICK_RUN_SUB.sub(lambda m: "\\`" * len(m.group(0)), value)
+    return _TILDE_FENCE_SUB.sub(lambda m: f"{m.group(1)}\\{m.group(2)}", value)
+
+
+def escape_json_fence_chars(serialized: str) -> str:
+    """The JSON text *serialized* with every backtick and tilde written as a
+    unicode escape. Neither character is ever JSON syntax outside a string, so
+    the result parses to the same value with any JSON parser while the raw text
+    can carry no fence run, whatever a string value holds."""
+    return serialized.replace("`", "\\u0060").replace("~", "\\u007e")
+
+
+__all__ = ["escape_json_fence_chars", "find_fence_syntax", "neutralize_fence_syntax"]
