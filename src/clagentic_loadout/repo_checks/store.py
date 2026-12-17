@@ -16,13 +16,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from clagentic_loadout.artifact_store import StoreKind, resolve_root
-from clagentic_loadout.repo_test.store import RUN_ID_RE, new_run_id
-from clagentic_loadout.review.atomic_io import ensure_private_dir, write_json_atomic
+from clagentic_loadout.repo_test.store import RUN_ID_RE, create_run_dir
+from clagentic_loadout.review.atomic_io import write_json_atomic
 
 KIND = StoreKind(
     label="check reports",
@@ -36,9 +35,6 @@ REPORT_FILE = "report.json"
 CONFIG_SECRET_KEYS = ({"section": KIND.section, "reason": "a reports directory path only"},)
 
 _MAX_REPORT_BYTES = 8 * 1024 * 1024
-# A second run started in the same second by the same process takes the next
-# second's id rather than colliding.
-_ID_ATTEMPTS = 60
 
 
 class RunNotFound(Exception):
@@ -54,22 +50,6 @@ def reports_root(
 ) -> Path:
     """The reports root. It is not created here."""
     return resolve_root(KIND, env, config_root=config_root)
-
-
-def create_run_dir(root: Path) -> tuple[str, Path]:
-    """Create the private directory of a new run under *root* (made if missing)
-    and return ``(run id, directory)``. Raises OSError when it cannot be made."""
-    ensure_private_dir(root)
-    now = datetime.now(timezone.utc)
-    for attempt in range(_ID_ATTEMPTS):
-        run_id = new_run_id(now + timedelta(seconds=attempt))
-        run_dir = root / run_id
-        try:
-            run_dir.mkdir(mode=0o700)
-        except FileExistsError:
-            continue
-        return run_id, run_dir
-    raise FileExistsError(f"no free run id under {str(root)!r} after {_ID_ATTEMPTS} attempts")
 
 
 def write_report(run_dir: Path, report: Mapping[str, Any]) -> None:
