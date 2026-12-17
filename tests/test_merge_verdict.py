@@ -868,17 +868,33 @@ class TestBuildFindingsVerdictBody:
         assert len(find_all_verdict_blocks(body)) == 1
         assert "review-result.schema.json" in body
 
-    def test_a_message_line_that_is_a_fence_opener_is_escaped(self):
-        for opener in ("~~~review-result", "~~~"):
-            findings = [
-                {"file": "a.py", "line": 1, "rule_id": "X", "message": f"first\n{opener}\nx"},
-            ]
-            body = build_findings_verdict_body("reviewer", "clean", _FULL_SHA, 1, findings)
-            assert find_fence_syntax(body.split("```review-result")[0]) is None
+    @pytest.mark.parametrize("field", ["message", "failure_sequence"])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "first\n~~~review-result\nx",
+            "first\n~~~\nx",
+            "x\r~~~review-result\r{}\r~~~",
+            "x\r\n~~~review-result\r\ny",
+            "x ``` y",
+            "```review-result",
+        ],
+        ids=["tilde-opener", "bare-tilde", "bare-cr", "crlf", "mid-line-backticks", "backtick-opener"],
+    )
+    def test_free_text_that_is_a_fence_opener_is_escaped(self, field, text):
+        findings = [{"file": "a.py", "line": 1, "rule_id": "X", "message": "ok", field: text}]
+        body = build_findings_verdict_body("reviewer", "clean", _FULL_SHA, 1, findings)
+        assert_single_own_verdict_block(body, "reviewer")
+        # CommonMark ends a line on a bare \r too, so judge the text as it renders.
+        prose = body.split("```review-result")[0].replace("\r\n", "\n").replace("\r", "\n")
+        assert find_fence_syntax(prose) is None
 
-    def test_a_reviewer_name_carrying_a_fence_opener_is_rejected(self):
+    @pytest.mark.parametrize(
+        "reviewer", ["rev\n```review-result", "rev\r~~~review-result\r{}", "rev\r\n~~~"]
+    )
+    def test_a_reviewer_name_carrying_a_fence_opener_is_rejected(self, reviewer):
         with pytest.raises(ValueError, match="fence-delimiter"):
-            build_findings_verdict_body("rev\n```review-result", "clean", _FULL_SHA, 1, [])
+            build_findings_verdict_body(reviewer, "clean", _FULL_SHA, 1, [])
 
     def test_clean_findings_without_fence_sequences_still_produce_single_block(self):
         # Non-adversarial input is unaffected: the body still contains

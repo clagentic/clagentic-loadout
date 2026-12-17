@@ -139,8 +139,12 @@ def _without_own_delimiters(body: str) -> str:
         ("message", "a ``` b\n~~~ c"),
         ("message", INJECTION),
         ("failure_sequence", INJECTION),
+        ("message", "x\r~~~review-result\r{}\r~~~"),
     ],
-    ids=["message-fence-syntax", "message-injection", "failure-sequence-injection"],
+    ids=[
+        "message-fence-syntax", "message-injection", "failure-sequence-injection",
+        "message-bare-cr-tilde-opener",
+    ],
 )
 def test_free_text_with_fence_syntax_posts_one_own_block_with_the_text_intact(
     env, tmp_path, capsys, field, text
@@ -152,7 +156,10 @@ def test_free_text_with_fence_syntax_posts_one_own_block_with_the_text_intact(
     assert payload["verdict_block_verified"] is True
     body = env.opener_state["posted_body"]
     assert_single_own_verdict_block(body, "reviewer")
-    assert find_fence_syntax(_without_own_delimiters(body)) is None
+    # CommonMark ends a line on a bare \r too, so judge the body as it renders,
+    # not through the predicate's own idea of a line.
+    rendered = _without_own_delimiters(body).replace("\r\n", "\n").replace("\r", "\n")
+    assert find_fence_syntax(rendered) is None
     fence = parse_verdict_block(body)
     assert fence["reviewer"] == "reviewer"
     assert fence["review_status"] == "blocking"
@@ -166,9 +173,15 @@ def test_free_text_with_fence_syntax_posts_one_own_block_with_the_text_intact(
 def test_a_structural_field_with_fence_syntax_is_still_refused_before_anything_is_posted(
     env, tmp_path, capsys, field
 ):
-    code, _ = _post(env, tmp_path, capsys, [_blocking(**{field: "x ```review-result y"})])
+    findings = _findings(tmp_path, [_blocking(**{field: "x ```review-result y"})])
+    code, _, err = env.invoke(
+        "post", "--findings", str(findings), "--head-sha", HEAD_SHA,
+        "--base-sha", env.base_sha, "--status", "blocking", capsys=capsys,
+    )
 
-    assert code != 0
+    # The refusal is a post failure, not a findings-file error: the builder rejects the field.
+    assert code == review_cli.EXIT_POST_FAILED
+    assert f".{field} contains the fence-delimiter sequence" in err
     assert env.opener_state["posted_body"] is None
 
 

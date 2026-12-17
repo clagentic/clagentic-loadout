@@ -308,6 +308,25 @@ def test_a_malformed_resolved_findings_file_is_refused(env, tmp_path, capsys, do
     assert env.token_provider.resolved_for == []
 
 
+@pytest.mark.parametrize(
+    "entry, field",
+    [({"id": "x", "reason": "has ``` fence"}, "entry 1.reason"), ({"id": "a.py```"}, "entry 1.id")],
+    ids=["reason", "id"],
+)
+def test_resolution_text_with_fence_syntax_is_refused_naming_the_field(
+    env, tmp_path, capsys, entry, field
+):
+    # Hand-typed caller text keeps the refusal; engine text is the part that is escaped.
+    env.configure(carrier_mode="empty")
+    ruling = _write(tmp_path / "resolved.json", [entry])
+
+    code, _, err = env.invoke("run", "--resolved-findings", ruling, capsys=capsys)
+
+    assert code == review_cli.EXIT_FINDINGS_INVALID
+    assert field in err and "fence-delimiter" in err
+    assert env.token_provider.resolved_for == []
+
+
 def test_resolutions_match_by_id_or_fingerprint(tmp_path):
     finding = _finding(**{"fingerprint": _FP})
     rulings = parse_resolutions([
