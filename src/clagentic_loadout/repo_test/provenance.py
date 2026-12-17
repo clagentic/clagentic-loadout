@@ -4,8 +4,8 @@ Recorded with every run: the repository (top-level path, name and remote), the
 HEAD commit, whether the tree had uncommitted changes, and the base commit when
 one was given. Every field is best effort and never fails the run: a repository
 outside a git work tree, an unreadable remote or a git failure leaves the
-affected fields null. The remote is recorded as parsed parts (host, port, owner, name);
-if it cannot be parsed it is recorded as null, never as URL text.
+affected fields null. The remote is recorded as parsed parts (host, port, owner digest,
+name); if it cannot be parsed it is recorded as null, never as URL text.
 """
 
 from __future__ import annotations
@@ -20,9 +20,10 @@ from clagentic_loadout.sha import FULL_SHA_RE
 
 # Version 2 records the remote as parsed parts (``repo.remote``) in place of
 # ``repo.remote_url`` text. Version 3 adds ``port`` and allows a nested ``owner``.
-# A record with no ``schema`` key, or 1 or 2, is an older form; readers accept all
+# Version 4 records the owner only as ``owner_digest`` over its exact bytes.
+# A record with no ``schema`` key, or 1 to 3, is an older form; readers accept all
 # of them and old records are never rewritten.
-PROVENANCE_SCHEMA = 3
+PROVENANCE_SCHEMA = 4
 _GIT_TIMEOUT_SECONDS = 30
 
 
@@ -48,21 +49,23 @@ def _git(root: Path, *args: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def remote_parts(url: str | None) -> dict[str, str | int | None] | None:
+def remote_parts(url: str | None) -> dict[str, str | int | bool | None] | None:
     """The host, port (null when the URL names none), owner and name *url* names, or None
     when it is not an accepted remote shape. Only parsed parts leave this function,
     never any of the URL text, so a credential in the userinfo, query or fragment
-    cannot be recorded. An owner of several path segments is recorded only as
-    ``owner_digest`` (``owner`` null), since any segment could carry a credential."""
+    cannot be recorded. The owner is always recorded as ``owner_digest`` (the sha256
+    of its exact bytes) with ``owner`` null, whatever its shape, since any path segment
+    could carry a credential."""
     identity = parse_remote_parts(url)
     if identity is None:
         return None
-    parts: dict[str, str | int | None] = {"host": identity.host}
+    parts: dict[str, str | int | bool | None] = {"host": identity.host}
     # Always present, null for none: an absent key marks a record from before ports.
     parts["port"] = identity.port
-    if identity.owner_digest is not None:
-        parts["owner_digest"] = identity.owner_digest
-    parts["owner"] = identity.owner
+    parts["owner_digest"] = identity.owner_digest
+    # Absent on a record that hashed the lowercased owner, so readers tell the two apart.
+    parts["owner_digest_exact"] = True
+    parts["owner"] = None
     parts["name"] = identity.name
     return parts
 

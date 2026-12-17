@@ -33,11 +33,12 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 _GIT_TIMEOUT_SECONDS = 10
-_URL_SCHEMES = frozenset({"http", "https", "ssh", "git", "git+ssh", "ssh+git"})
+# Public: peer modules that parse remote shapes import these rather than keep a copy.
+URL_SCHEMES = frozenset({"http", "https", "ssh", "git", "git+ssh", "ssh+git"})
 # One leading dot is allowed so the ".github" org-profile repository parses;
 # "." and ".." cannot, since a segment must contain an alphanumeric first.
-_SEGMENT_RE = re.compile(r"\A\.?[A-Za-z0-9][A-Za-z0-9._-]*\Z")
-_SCP_RE = re.compile(r"\A(?:[^@/:\s]+@)?(?P<host>[^@/:\s\[\]]+):(?P<path>[^\s:][^\s]*)\Z")
+SEGMENT_RE = re.compile(r"\A\.?[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+SCP_RE = re.compile(r"\A(?:[^@/:\s]+@)?(?P<host>[^@/:\s\[\]]+):(?P<path>[^\s:][^\s]*)\Z")
 
 
 class OriginBindingError(Exception):
@@ -81,7 +82,7 @@ def _owner_and_name(path: str) -> tuple[str, str] | None:
     owner, name = segments
     if name.endswith(".git"):
         name = name[: -len(".git")]
-    if not _SEGMENT_RE.match(owner) or not _SEGMENT_RE.match(name):
+    if not SEGMENT_RE.match(owner) or not SEGMENT_RE.match(name):
         return None
     return owner, name
 
@@ -99,14 +100,14 @@ def parse_origin_url(url: str) -> OriginTarget | None:
             _ = parts.port  # a malformed port raises ValueError here, which is the check
         except ValueError:
             return None
-        if parts.scheme.lower() not in _URL_SCHEMES or not hostname:
+        if parts.scheme.lower() not in URL_SCHEMES or not hostname:
             return None
         if parts.query or parts.fragment:
             return None
         pair = _owner_and_name(parts.path)
         host = hostname.lower()
     else:
-        match = _SCP_RE.match(text)
+        match = SCP_RE.match(text)
         if match is None:
             return None
         pair = _owner_and_name(match.group("path"))
@@ -194,6 +195,9 @@ class ConfigTreeBinding:
 
 
 __all__ = [
+    "SCP_RE",
+    "SEGMENT_RE",
+    "URL_SCHEMES",
     "ConfigTreeBinding",
     "OriginBindingError",
     "OriginTarget",

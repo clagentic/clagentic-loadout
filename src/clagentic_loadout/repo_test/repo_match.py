@@ -3,8 +3,9 @@
 Shared by ``test run --expect-repo`` and ``test report --repo`` so both sides
 apply one rule: a name matches a recorded path, name, ``owner/name`` or ``host/owner/name`` of the
 remote (``host:port/owner/name`` when it has a port), or a remote URL or
-``host/owner/name`` string that parses to the same host, port, owner and name (a nested
-owner is compared by digest, so only the URL or host form names it, never ``owner/name``); a filesystem
+``host/owner/name`` string that parses to the same host, port, owner and name (the owner
+is compared by digest, so a single-segment owner is also named by ``owner/name`` and a
+nested owner only by the URL or host form); a filesystem
 path matches when it resolves to the recorded path. A record written before the
 remote was recorded as parsed parts holds ``remote_url`` text and still matches.
 """
@@ -68,9 +69,13 @@ def repo_matches(repo: Mapping[str, Any], wanted: str) -> bool:
         identities.add(identity.name)
         if identity.owner is not None:
             identities.update({f"{identity.owner}/{identity.name}", identity.label})
-        # The full identity: a port is part of it, so host:8443/o/r is not host/o/r. A
-        # nested owner is compared by digest, so only a URL or host/owner/.../name names it.
+        # The full identity: a port is part of it, so host:8443/o/r is not host/o/r. An
+        # owner is compared by digest, so a URL, host/owner/name or a bare owner/name
+        # (on the recorded host) names it; a nested owner needs the URL or host form.
         named = _wanted_identity(wanted)
+        if named is None and wanted.count("/") == 1 and "://" not in wanted and "@" not in wanted:
+            named = parse_remote_parts(f"https://{identity.host}/{wanted}")
+            named = named._replace(port=identity.port) if named is not None else None
         if named is not None and same_remote(named, identity):
             return True
     if wanted in identities:

@@ -19,7 +19,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 # One source for the scheme and segment rules, so the two parsers cannot drift.
-from clagentic_loadout.git_origin import _SCP_RE, _SEGMENT_RE, _URL_SCHEMES
+from clagentic_loadout.git_origin import SCP_RE, SEGMENT_RE, URL_SCHEMES
 
 _AZURE_GIT_SEGMENT = "_git"
 _DEFAULT_PORTS = {"https": 443, "http": 80, "ssh": 22, "git": 9418}
@@ -29,13 +29,18 @@ class RemoteIdentity(NamedTuple):
     """Lowercased host, port (None when the URL names none), the owner and the name
     (``.git`` removed).
 
-    An owner of one segment is ``owner`` text. An owner of several segments (a GitLab
-    subgroup, an Azure DevOps path) is never text: ``owner`` is None and
-    ``owner_digest`` is the sha256 of its lowercased, ``/``-joined segments, because
-    a path segment can carry a credential.
+    The owner of a parsed URL is never text, whatever its shape (one segment, a
+    GitLab subgroup, an Azure DevOps path): ``owner`` is None and ``owner_digest`` is
+    the sha256 of its exact ``/``-joined bytes, because any path segment can carry a
+    credential and a server may treat case as significant. ``owner`` text is held only
+    by an identity read back from a record written before owners were digested.
 
     ``port_known`` is False for a record written before ports were recorded: its port
-    is unknown, not absent, so ``same_remote`` ignores the port on that side."""
+    is unknown, not absent, so ``same_remote`` ignores the port on that side.
+
+    ``owner_digest_lower`` (parsed URLs only) is the sha256 of the lowercased owner and
+    ``digest_lowercased`` marks a recorded digest from a record that lowercased the
+    owner before hashing; the two let ``same_remote`` match such a record."""
 
     host: str
     port: int | None
@@ -43,6 +48,8 @@ class RemoteIdentity(NamedTuple):
     name: str
     owner_digest: str | None = None
     port_known: bool = True
+    owner_digest_lower: str | None = None
+    digest_lowercased: bool = False
 
     @property
     def label(self) -> str:
@@ -53,11 +60,15 @@ class RemoteIdentity(NamedTuple):
 
 
 def _segment_ok(segment: str) -> bool:
-    return segment == _AZURE_GIT_SEGMENT or _SEGMENT_RE.match(segment) is not None
+    return segment == _AZURE_GIT_SEGMENT or SEGMENT_RE.match(segment) is not None
 
 
-def _owner_and_name(path: str) -> tuple[str | None, str | None, str] | None:
-    """(owner text, owner digest, name); exactly one of the first two is set."""
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _owner_and_name(path: str) -> tuple[str, str] | None:
+    """(``/``-joined owner, name); the owner is digested by the caller, never kept."""
     segments = path.strip("/").split("/")
     if len(segments) < 2:
         return None
@@ -65,11 +76,7 @@ def _owner_and_name(path: str) -> tuple[str | None, str | None, str] | None:
         segments[-1] = segments[-1][: -len(".git")]
     if not all(_segment_ok(segment) for segment in segments):
         return None
-    owner = segments[:-1]
-    if len(owner) == 1:
-        return owner[0], None, segments[-1]
-    digest = hashlib.sha256("/".join(owner).lower().encode("utf-8")).hexdigest()
-    return None, digest, segments[-1]
+    return "/".join(segments[:-1]), segments[-1]
 
 
 def parse_remote_parts(url: str | None) -> RemoteIdentity | None:
@@ -86,7 +93,7 @@ def parse_remote_parts(url: str | None) -> RemoteIdentity | None:
         except ValueError:
             return None
         scheme = parts.scheme.lower()
-        if scheme not in _URL_SCHEMES or not hostname:
+        if scheme not in URL_SCHEMES or not hostname:
             return None
         # The scheme's default port names the same remote as no port at all.
         if port == _DEFAULT_PORTS.get(scheme):
@@ -96,14 +103,15 @@ def parse_remote_parts(url: str | None) -> RemoteIdentity | None:
         pair = _owner_and_name(parts.path)
         host = hostname.lower()
     else:
-        match = _SCP_RE.match(text)
+        match = SCP_RE.match(text)
         if match is None:
             return None
         pair = _owner_and_name(match.group("path"))
         host = match.group("host").lower()
     if pair is None:
         return None
-    return RemoteIdentity(host, port, pair[0], pair[2], pair[1])
+    owner, name = pair
+    return RemoteIdentity(host, port, None, name, _sha256(owner), True, _sha256(owner.lower()))
 
 
 def _text(value: object) -> str | None:
@@ -111,10 +119,12 @@ def _text(value: object) -> str | None:
 
 
 def identity_from_record(remote: object) -> RemoteIdentity | None:
-    """The identity of a recorded ``remote`` parts object (schema 2 or 3), or None
-    when it is not one. A schema 3 record always carries ``port`` (null for none); a
-    record without the key predates ports, so its port is unknown. A nested owner is
-    recorded as ``owner_digest`` with a null ``owner``."""
+    """The identity of a recorded ``remote`` parts object (schema 2, 3 or 4), or None
+    when it is not one. A schema 3 or 4 record always carries ``port`` (null for none);
+    a record without the key predates ports, so its port is unknown. A current record
+    holds ``owner_digest`` (exact bytes, marked ``owner_digest_exact``) with a null
+    ``owner``; an older record holds ``owner`` text (one segment), or an
+    ``owner_digest`` of the lowercased owner (several segments)."""
     if not isinstance(remote, Mapping):
         return None
     host, owner, name = _text(remote.get("host")), _text(remote.get("owner")), _text(remote.get("name"))
@@ -124,20 +134,38 @@ def identity_from_record(remote: object) -> RemoteIdentity | None:
     port = remote.get("port")
     if port is not None and (isinstance(port, bool) or not isinstance(port, int)):
         return None
-    return RemoteIdentity(host, port, owner, name, digest, "port" in remote)
+    lowercased = digest is not None and remote.get("owner_digest_exact") is not True
+    return RemoteIdentity(host, port, owner, name, digest, "port" in remote, None, lowercased)
+
+
+def _owner_key(identity: RemoteIdentity) -> str:
+    """The exact-bytes owner digest, computed from legacy owner text when that is all
+    the identity holds."""
+    if identity.owner_digest is not None:
+        return identity.owner_digest
+    return _sha256(identity.owner or "")
+
+
+def _owners_match(left: RemoteIdentity, right: RemoteIdentity) -> bool:
+    if _owner_key(left) == _owner_key(right):
+        return True
+    # Legacy-only: a record that lowercased its owner before hashing matches a parsed
+    # URL whose lowercased owner hashes to it. Two recorded or two parsed identities
+    # never take this branch, so case-distinct owners stay distinct.
+    for recorded, parsed in ((left, right), (right, left)):
+        if recorded.digest_lowercased and parsed.owner_digest_lower is not None:
+            return recorded.owner_digest == parsed.owner_digest_lower
+    return False
 
 
 def same_remote(left: RemoteIdentity, right: RemoteIdentity) -> bool:
     """Whether two identities name one remote. Ports are compared only when both are
     known; an unknown port (a pre-schema-3 record) matches any port."""
-    if left.port_known and right.port_known:
-        return left == right
-    return (left.host, left.owner, left.owner_digest, left.name) == (
-        right.host,
-        right.owner,
-        right.owner_digest,
-        right.name,
-    )
+    if (left.host, left.name) != (right.host, right.name):
+        return False
+    if left.port_known and right.port_known and left.port != right.port:
+        return False
+    return _owners_match(left, right)
 
 
 __all__ = ["RemoteIdentity", "identity_from_record", "parse_remote_parts", "same_remote"]

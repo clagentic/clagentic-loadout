@@ -324,6 +324,31 @@ def test_latest_finds_a_run_whose_remote_is_recorded_as_parts(
     assert code == exits.EXIT_OK and json.loads(out)["run_id"] == "20260101T000000Z-10"
 
 
+CURRENT_O = {**PARTS, "owner": None, "owner_digest": hashlib.sha256(b"o").hexdigest()}
+CURRENT_O["owner_digest_exact"] = True
+LEGACY_GS = {**PARTS, "owner": None, "owner_digest": hashlib.sha256(b"g/s").hexdigest()}
+
+
+@pytest.mark.parametrize(
+    ("remote", "wanted"),
+    [
+        (CURRENT_O, "o/alpha"),
+        (CURRENT_O, "https://h.example.test/o/alpha.git"),
+        (LEGACY_GS, "https://h.example.test/G/S/alpha"),
+    ],
+    ids=["current-owner-name", "current-url", "legacy-lowercased-nested"],
+)
+def test_latest_finds_a_run_whose_owner_is_recorded_as_a_digest(
+    reports: Path, capsys: pytest.CaptureFixture[str], remote: dict, wanted: str
+) -> None:
+    write_run(reports, "20260101T000000Z-10", repo_path="/repos/alpha", remote=remote)
+    write_run(reports, "20260102T000000Z-11", repo_path="/repos/beta", remote={**PARTS, "name": "beta"})
+
+    code, out, _ = _report(capsys, "latest", "--repo", wanted)
+
+    assert code == exits.EXIT_OK and json.loads(out)["run_id"] == "20260101T000000Z-10"
+
+
 def test_diff_compares_an_old_format_run_with_a_new_format_run_of_the_same_remote(
     reports: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -365,7 +390,8 @@ def test_diff_reads_schema_2_and_3_records_and_distinct_ports_are_distinct_repos
     assert code == exits.EXIT_DIFF_REFUSED and "h.example.test:8443/o/alpha" in err
 
     code, _, err = _report(capsys, "20260105T000000Z-14", "--diff", "20260103T000000Z-12")
-    assert code == exits.EXIT_DIFF_REFUSED and "h.example.test/.../alpha" in err and "0" * 64 not in err
+    assert code == exits.EXIT_DIFF_REFUSED and "h.example.test/.../alpha" in err
+    assert "0" * 64 not in err and digest not in err
 
 
 def test_diff_refuses_runs_from_different_repositories(reports: Path, capsys: pytest.CaptureFixture[str]) -> None:

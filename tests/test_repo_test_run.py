@@ -276,11 +276,36 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
     [
         (
             "https://user:secret-value@git.example.test:8443/o/r.git",
-            {"host": "git.example.test", "port": 8443, "owner": "o", "name": "r"},
+            {
+                "host": "git.example.test",
+                "port": 8443,
+                "owner": None,
+                "owner_digest": _sha("o"),
+                "owner_digest_exact": True,
+                "name": "r",
+            },
         ),
         (
-            "https://secret-value@git.example.test/o/r.git",
-            {"host": "git.example.test", "port": None, "owner": "o", "name": "r"},
+            "https://secret-value@git.example.test/Mixed-Case/r.git",
+            {
+                "host": "git.example.test",
+                "port": None,
+                "owner": None,
+                "owner_digest": _sha("Mixed-Case"),
+                "owner_digest_exact": True,
+                "name": "r",
+            },
+        ),
+        (
+            "https://git.example.test/secret-value/r.git",
+            {
+                "host": "git.example.test",
+                "port": None,
+                "owner": None,
+                "owner_digest": _sha("secret-value"),
+                "owner_digest_exact": True,
+                "name": "r",
+            },
         ),
         ("https://git.example.test/o/r.git?access_token=secret-value", None),
         ("https://git.example.test/o/r.git#secret-value", None),
@@ -291,6 +316,7 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
                 "port": None,
                 "owner": None,
                 "owner_digest": _sha("group/sub"),
+                "owner_digest_exact": True,
                 "name": "repo",
             },
         ),
@@ -301,6 +327,7 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
                 "port": None,
                 "owner": None,
                 "owner_digest": _sha("org/project/_git"),
+                "owner_digest_exact": True,
                 "name": "repo",
             },
         ),
@@ -311,11 +338,21 @@ def test_a_repo_outside_a_git_work_tree_runs_with_null_commit_fields(
                 "port": None,
                 "owner": None,
                 "owner_digest": _sha("secret-value/o"),
+                "owner_digest_exact": True,
                 "name": "r",
             },
         ),
     ],
-    ids=["userinfo-password-port", "userinfo-token", "query", "fragment", "gitlab-subgroup", "azure-git", "path"],
+    ids=[
+        "userinfo-password-port",
+        "mixed-case-owner",
+        "token-like-owner",
+        "query",
+        "fragment",
+        "gitlab-subgroup",
+        "azure-git",
+        "path",
+    ],
 )
 def test_the_remote_is_recorded_as_parts_and_never_as_text(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], origin: str, recorded: dict[str, str] | None
@@ -327,7 +364,9 @@ def test_the_remote_is_recorded_as_parts_and_never_as_text(
 
     run = store.load_run(reports, summary["run_id"])
     assert run.repo["remote"] == recorded and "remote_url" not in run.repo
-    assert run.provenance["schema"] == 3
+    assert run.provenance["schema"] == 4
+    result_text = (reports / summary["run_id"] / "result.json").read_text()
+    assert "secret-value" not in result_text
     assert "secret-value" not in json.dumps(dict(run.provenance))
     assert "secret-value" not in json.dumps(summary)
     if recorded and recorded.get("owner_digest"):
