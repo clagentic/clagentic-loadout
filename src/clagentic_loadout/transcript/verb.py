@@ -66,6 +66,9 @@ def render_text(report: Report) -> str:
     ]
     for cls, count in report.counts_by_class.items():
         lines.append(f"  {cls}: {count}")
+    for info in report.transcripts:
+        per_class = ", ".join(f"{cls} {count}" for cls, count in info.counts_by_class.items())
+        lines.append(f"transcript agent {info.agent}, agent type {info.agent_type}: {per_class}")
     lines.append("by decision/source/reasonType:")
     for row in report.counts_by_combination:
         lines.append(

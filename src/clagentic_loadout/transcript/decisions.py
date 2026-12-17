@@ -222,10 +222,32 @@ def denial_bucket(item: "Decision") -> str | None:
     return DENIAL_SOURCE_BUCKETS.get(item.source or "", UNCLASSIFIED)
 
 
+@dataclass(frozen=True)
+class TranscriptInfo:
+    """One counted transcript: *agent* is ``main`` or the subagent id, *agent_type*
+    what the harness recorded for it (null when it recorded nothing readable)."""
+
+    path: str
+    agent: str
+    agent_type: str | None
+    decisions: int
+    counts_by_class: dict[str, int]
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "agent": self.agent,
+            "agent_type": self.agent_type,
+            "decisions": self.decisions,
+            "counts_by_class": dict(self.counts_by_class),
+        }
+
+
 @dataclass
 class Report:
     transcript: str
     decisions: list[Decision] = field(default_factory=list)
+    transcripts: list[TranscriptInfo] = field(default_factory=list)
     network_denials: list[NetworkDenial] = field(default_factory=list)
     unresolved_calls: list[UnresolvedCall] = field(default_factory=list)
     subagent_transcripts: int = 0
@@ -313,6 +335,7 @@ class Report:
                 "listed": [d.to_json_dict() for d in self.network_denials],
             },
             "network_prompts": NETWORK_PROMPTS_STATEMENT,
+            "transcripts": [t.to_json_dict() for t in self.transcripts],
             "subagent_transcripts": self.subagent_transcripts,
             "skipped_lines": self.skipped_lines,
             "ambiguous_records": self.ambiguous_records,
@@ -497,6 +520,37 @@ def _unresolved_calls_of(records: list[dict[str, Any]], agent_for: Any) -> list[
     return found
 
 
+SUBAGENT_META_SUFFIX = ".meta.json"
+AGENT_TYPE_KEY = "agentType"
+
+
+def _subagent_type(path: Path) -> str | None:
+    """The agent type the harness recorded beside subagent transcript *path*
+    (``agent-<id>.meta.json``, key ``agentType``). Metadata is optional: a missing,
+    unreadable or unparseable file, or a non-string value, is None."""
+    try:
+        meta = json.loads(path.with_name(path.stem + SUBAGENT_META_SUFFIX).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _str_or_none(meta.get(AGENT_TYPE_KEY)) if isinstance(meta, dict) else None
+
+
+def _main_type(records: list[dict[str, Any]]) -> str | None:
+    """The agent type a main-session record carries itself: a top-level ``agentType``
+    on a record with no ``agentId`` (a record naming a subagent is about that subagent)."""
+    for record in records:
+        if "agentId" not in record and isinstance(record.get(AGENT_TYPE_KEY), str):
+            return record[AGENT_TYPE_KEY]
+    return None
+
+
+def _counts_of(decisions: list[Decision]) -> dict[str, int]:
+    counts = {cls: 0 for cls in CLASSES}
+    for item in decisions:
+        counts[item.cls] += 1
+    return counts
+
+
 def read_decisions(transcript: Path) -> Report:
     """Read *transcript* and its subagent transcripts. Every path that could not be
     read is listed in ``Report.unreadable``; the decisions are then incomplete and a
@@ -507,11 +561,11 @@ def read_decisions(transcript: Path) -> Report:
     except OSError:
         report.unreadable.append(str(transcript.parent / transcript.stem / SUBAGENT_DIR))
         subagents = []
-    sources: list[tuple[Path, Any]] = [(transcript, lambda _record: MAIN_AGENT)]
+    sources: list[tuple[Path, Any, str]] = [(transcript, lambda _record: MAIN_AGENT, MAIN_AGENT)]
     for path in subagents:
         fallback = path.stem[len(SUBAGENT_FILE_PREFIX) :]
-        sources.append((path, lambda record, fb=fallback: _str_or_none(record.get("agentId")) or fb))
-    for path, agent_for in sources:
+        sources.append((path, lambda record, fb=fallback: _str_or_none(record.get("agentId")) or fb, fallback))
+    for path, agent_for, agent_id in sources:
         try:
             records, skipped = _read_records(path)
         except OSError:
@@ -522,6 +576,15 @@ def read_decisions(transcript: Path) -> Report:
         report.skipped_lines += skipped
         decisions, ambiguous = _decisions_of(records, agent_for)
         report.decisions.extend(decisions)
+        report.transcripts.append(
+            TranscriptInfo(
+                path=str(path),
+                agent=agent_id,
+                agent_type=_main_type(records) if path is transcript else _subagent_type(path),
+                decisions=len(decisions),
+                counts_by_class=_counts_of(decisions),
+            )
+        )
         report.ambiguous_records += ambiguous
         report.network_denials.extend(_network_denials_of(records, agent_for))
         report.unresolved_calls.extend(_unresolved_calls_of(records, agent_for))

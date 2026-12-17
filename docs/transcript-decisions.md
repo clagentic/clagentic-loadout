@@ -24,6 +24,7 @@ input whatever the counts; nothing in it checks, gates or refuses on a count.
 | Subagent transcripts | `<directory of TRANSCRIPT>/<session id>/subagents/agent-<id>.jsonl`, where `<session id>` is the transcript file's stem |
 | Network denial | a line `deny network-outbound <host>:<port> (<reason>)` inside a `<sandbox_violations>` block of the result text of a `Bash` call: a record whose `type` is `user`, whose `message.content[]` holds exactly one `tool_result` block, and whose `tool_use_id` is the `id` of a `tool_use` block named `Bash` in the same file. The result `content` is a string or a list of `text` blocks. The block opens on a line that is exactly `<sandbox_violations>` and closes on `</sandbox_violations>` (or runs to the end of the text); lines of other shapes inside it, such as filesystem denials, are not network denials. Host, port and reason are kept as raw strings |
 | Attribution | the `agentId` each subagent record carries (the file name's `<id>` when a record has none); decisions in TRANSCRIPT itself are attributed to `main` |
+| Agent type | of a subagent: the `agentType` string in the `agent-<id>.meta.json` the harness writes beside `agent-<id>.jsonl`; of the main transcript: a top-level `agentType` string on a record with no `agentId`. Absent or not readable: `null`, never a guess |
 
 One decision is counted per record whose `message.content[]` holds exactly one
 `tool_result` block. A record carrying `permissionDecision` with no such block, or with
@@ -31,7 +32,8 @@ two or more, has no single call to tie the decision to: it yields no decision an
 counted in `ambiguous records`. A decision whose `tool_use` block is
 not in the file is still counted; its tool and input print as `null`. A call that
 has a `tool_use` and no result (a prompt unanswered when the session ended) is not
-counted. The subagents' `meta.json` files are not read.
+counted. Metadata is optional: a missing, unreadable or unparseable `meta.json`, or
+one whose `agentType` is not a string, gives an agent type of `null` and changes no count.
 
 ## Network denials, and why network prompts are not counted
 
@@ -96,6 +98,7 @@ decisions: <n>
   person-asked: <n>
   unclassified: <n>
   rule-or-config: <n>
+transcript agent <main | agent id>, agent type <type | None>: person-asked <n>, unclassified <n>, rule-or-config <n>
 by decision/source/reasonType:
   <decision>/<source>/<reasonType>: <n> (<class>)
 listed (person-asked and unclassified): <n>
@@ -133,7 +136,10 @@ plus `ruleSource` when present), `network_denials` (`total`, `by_host`: a sorted
 of `host`, `port`, `reason`, `count`, and `listed`: each denial with `agent`,
 `tool_use_id`, `host`, `port`, `reason`, `timestamp`), `network_prompts` (the fixed
 value `not countable from a transcript`), `subagent_transcripts`, `skipped_lines` and
-`ambiguous_records`. It also carries `denials` (`total`, `by_source`: `hook`, `config`,
+`ambiguous_records`. `transcripts` lists the main transcript and each subagent transcript
+read, each with `path`, `agent` (`main` or the subagent id), `agent_type` (string or
+`null`), `decisions` and `counts_by_class`; the per-transcript counts sum to the top-level
+ones. It also carries `denials` (`total`, `by_source`: `hook`, `config`,
 `user`, `network`, `unclassified`; `network_unit`: `per connection, not per prompt`;
 `unclassified_listed`: each unclassified denial in the listed-decision shape) and
 `calls_without_result` (`total`, `listed`: each with `agent`, `tool`, `tool_use_id`, and
