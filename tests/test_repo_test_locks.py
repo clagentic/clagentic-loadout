@@ -225,12 +225,12 @@ def test_runs_in_different_checkouts_do_not_wait(tmp_path: Path, reports: Path) 
 # slot, and whether it runs detached and is read while queued.
 _WAIT_ROWS = [
     pytest.param(
-        "1", 3.0, None, 0.0, "2", None, "complete", exits.EXIT_OK, [], 2.0, False,
+        "1", 3.0, None, 0.0, "2", None, "complete", exits.EXIT_OK, [], 1.5, False,
         id="a-wait-longer-than-the-timeout-queues-and-then-runs",
     ),
     pytest.param(
         "1", 2.5, None, 30.0, "1", None, "timed_out", exits.EXIT_UNRUNNABLE,
-        ["the command timed out after 1 seconds"], 1.5, False,
+        ["the command timed out after 1 seconds"], 1.0, False,
         id="the-timeout-still-bounds-the-command-after-a-long-wait",
     ),
     pytest.param(
@@ -244,7 +244,7 @@ _WAIT_ROWS = [
         id="a-wait-spent-on-the-slot-and-then-the-checkout-lock-is-reported-whole",
     ),
     pytest.param(
-        "1", 2.5, None, 0.0, "1", None, "complete", exits.EXIT_OK, [], 0.0, True,
+        "1", 8.0, None, 0.0, "1", None, "complete", exits.EXIT_OK, [], 0.0, True,
         id="a-queued-run-names-its-holder-with-repo-and-start",
     ),
 ]
