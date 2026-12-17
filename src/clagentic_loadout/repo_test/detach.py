@@ -57,6 +57,9 @@ def _job_of(prepared: PreparedRun) -> str:
             "env_passthrough": list(prepared.env_passthrough),
             "prepare_when": list(prepared.prepare_when),
             "host_slots": prepared.host_slots,
+            "lock_wait_seconds": prepared.lock_wait_seconds,
+            "lock_wait_source": prepared.lock_wait_source,
+            "repo_name": prepared.repo_name,
         }
     )
 
@@ -81,6 +84,9 @@ def _prepared_of(job: str) -> PreparedRun:
         env_passthrough=tuple(data.get("env_passthrough") or ()),
         prepare_when=tuple(data.get("prepare_when") or ()),
         host_slots=int(data.get("host_slots") or 0),
+        lock_wait_seconds=data.get("lock_wait_seconds"),
+        lock_wait_source=data.get("lock_wait_source") or "default",
+        repo_name=data.get("repo_name") or "",
         # The supervisor prints no summary, so it has no use for the provenance.
         recorded={},
     )

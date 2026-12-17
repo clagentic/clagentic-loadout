@@ -8,8 +8,9 @@ in the run and never returned, so none of these can be mistaken for it.
   70  run: the tests failed (a failing test, or a non-zero command exit)
   71  run: the repository has no valid profile
   72  run: the profile does not declare what this run needs (names the key)
-  73  run: the command could not run, passed its timeout (state timed_out), or left
-      no readable JUnit report. Also a host that cannot build the sandbox the command
+  73  run: the command could not run, passed its timeout (state timed_out), never
+      started because its wait for a lock passed the lock wait budget (state
+      not_started), or left no readable JUnit report. Also a host that cannot build the sandbox the command
       runs in (the sandbox executable is absent, cannot start, or does not bound
       writes): the message names the executable and the failed check, and the
       command never ran

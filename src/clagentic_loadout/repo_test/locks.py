@@ -13,15 +13,19 @@ the reports root so the run store holds runs only:
   ``test.max_concurrent_full``, else ``DEFAULT_MAX_CONCURRENT_FULL``; ``0`` means no
   bound.
 
-Waiting never refuses: a run that cannot get a lock keeps trying until its own
-timeout, and then ends as ``timed_out`` like any run that passes its limit. An
-``flock`` belongs to the open file, so the kernel releases it when the process ends,
-by any route, including a kill.
+Waiting never refuses: a run that cannot get a lock keeps trying, queued, and the wait
+is not charged to the run's own timeout, which bounds only its prepare step and its
+command. The wait has a budget of its own, ``CLAGENTIC_LOADOUT_TEST_LOCK_WAIT_SECONDS``,
+else the user config key ``test.lock_wait_seconds``, else no bound: every holder is
+bounded by its own run timeout and an ``flock`` belongs to the open file, so the kernel
+releases it when the process ends, by any route, including a kill. A run whose wait
+passes a configured budget never started, and the caller records that as such, not as
+``timed_out``.
 
 Beside each lock file is a ``.holder`` record naming the run that holds it (run id,
-pid, start identity). It is written after the lock is taken, removed on release, and
-read only by a run that just failed to take the lock; a record whose process is not
-alive names nobody.
+pid, start identity, repo, checkout root and start time). It is written after the lock
+is taken, removed on release, and read only by a run that just failed to take the
+lock; a record whose process is not alive names nobody.
 
 ``prepared`` inside that directory holds, per checkout, the digest of the declared
 ``test.prepare_when`` inputs as they were when a prepare last succeeded.
@@ -53,6 +57,12 @@ CONFIG_KEY_MAX_CONCURRENT_FULL = "max_concurrent_full"
 DEFAULT_MAX_CONCURRENT_FULL = 2
 _MAX_SLOTS = 1024
 
+LOCK_WAIT_ENV_VAR = "CLAGENTIC_LOADOUT_TEST_LOCK_WAIT_SECONDS"
+CONFIG_KEY_LOCK_WAIT = "lock_wait_seconds"
+# The holder fields a waiter may show: text only, so a hand-edited record cannot put
+# anything else in a report.
+HOLDER_SHOWN_KEYS = ("run_id", "repo", "root", "started_at")
+
 # Appended to the reports root's own name, so the locks resolve wherever the reports
 # root does (environment, user config, default) yet the store holds runs only.
 LOCKS_DIR_SUFFIX = "-locks"
@@ -73,17 +83,24 @@ class LockError(Exception):
 
 
 class LockWaitTimeout(Exception):
-    """The wait for a lock passed the run's timeout. ``scope`` is ``checkout`` or ``host``."""
+    """The wait for a lock passed the configured lock wait budget. ``scope`` is
+    ``checkout`` or ``host``; ``holders`` are the holders last seen."""
 
-    def __init__(self, scope: str, waited: float) -> None:
+    def __init__(self, scope: str, waited: float, holders: list[dict[str, str]] | None = None) -> None:
         super().__init__(f"{scope} lock not obtained after {waited:.1f} seconds")
         self.scope = scope
         self.waited = waited
+        self.holders = holders or []
 
 
 class SlotLimitError(ValueError):
     """The configured host bound is not a whole number of zero or more. The message
     names the value and where it came from."""
+
+
+class LockWaitBudgetError(ValueError):
+    """The configured lock wait budget is not a number of seconds of zero or more. The
+    message names the value and where it came from."""
 
 
 @dataclass
@@ -146,6 +163,40 @@ def _parse_limit(value: Any, where: str) -> int:
     return number
 
 
+def lock_wait_budget(
+    env: Mapping[str, str] | None = None, *, config_root: str | Path | None = None
+) -> tuple[float | None, str]:
+    """(seconds, source) a run may wait for its locks; None seconds means no bound.
+    Raises LockWaitBudgetError naming the value and its source when malformed."""
+    environ = os.environ if env is None else env
+    raw = environ.get(LOCK_WAIT_ENV_VAR, "").strip()
+    if raw:
+        return _parse_budget(raw, f"the {LOCK_WAIT_ENV_VAR} environment variable"), "environment"
+    section = load_user_config_section("test", config_root=config_root)
+    if CONFIG_KEY_LOCK_WAIT in section:
+        where = f"the test.{CONFIG_KEY_LOCK_WAIT} key of the user config"
+        return _parse_budget(section[CONFIG_KEY_LOCK_WAIT], where), "config"
+    return None, "default"
+
+
+def _parse_budget(value: Any, where: str) -> float | None:
+    text = value.strip() if isinstance(value, str) else value
+    number: float | None = None
+    if isinstance(text, (int, float)) and not isinstance(text, bool):
+        number = float(text)
+    elif isinstance(text, str) and text.isascii():
+        try:
+            number = float(text)
+        except ValueError:
+            number = None
+    # nan and inf parse as floats but are not budgets.
+    if number is None or number != number or number in (float("inf"), float("-inf")) or number < 0:
+        raise LockWaitBudgetError(
+            f"{value!r} from {where} is not a number of seconds of zero or more (0 means no bound)"
+        )
+    return number or None
+
+
 def checkout_key(root: Path) -> str:
     return hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:32]
 
@@ -205,20 +256,30 @@ def _forget_holder(path: Path, run_id: str) -> None:
         pass
 
 
-def live_holders(locks_held: list[Path]) -> list[str]:
-    """The run ids that hold any of *locks_held*, read from their holder files. A
-    record whose process is not alive is stale and names nobody; the caller read it
-    right after a failed lock attempt, so a live record is the holder's."""
-    names: list[str] = []
+def live_holder_records(locks_held: list[Path]) -> list[dict[str, str]]:
+    """The holders of any of *locks_held*, read from their holder files: each is the
+    run id with the repo, checkout root and start time the record carries (a record
+    of an older version has the run id alone). A record whose process is not alive is
+    stale and names nobody; the caller read it right after a failed lock attempt, so a
+    live record is the holder's."""
+    holders: list[dict[str, str]] = []
     for lock in locks_held:
         try:
             recorded = json.loads(_holder_path(lock).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         run_id = recorded.get("run_id") if isinstance(recorded, dict) else None
-        if isinstance(run_id, str) and liveness.is_alive(recorded) and run_id not in names:
-            names.append(run_id)
-    return names
+        if not (isinstance(run_id, str) and liveness.is_alive(recorded)):
+            continue
+        if any(item["run_id"] == run_id for item in holders):
+            continue
+        holders.append({key: recorded[key] for key in HOLDER_SHOWN_KEYS if isinstance(recorded.get(key), str)})
+    return holders
+
+
+def live_holders(locks_held: list[Path]) -> list[str]:
+    """The run ids that hold any of *locks_held*; see ``live_holder_records``."""
+    return [item["run_id"] for item in live_holder_records(locks_held)]
 
 
 def _acquire(
@@ -226,15 +287,16 @@ def _acquire(
     scope: str,
     deadline: float | None,
     holder: Mapping[str, Any] | None = None,
-    on_wait: Callable[[str, list[str]], None] | None = None,
+    on_wait: Callable[[str, list[dict[str, str]]], None] | None = None,
 ) -> tuple[int, Path, float]:
     """Take the first free lock of *paths*, polling until it is free or *deadline*
     (monotonic) passes, and record *holder* beside it. *on_wait* is called with the
-    scope and the run ids holding the locks each time that set changes while waiting
+    scope and the holders of the locks each time that set changes while waiting
     (empty when no live holder is recorded). Returns (descriptor, lock path, seconds
     waited)."""
     started = time.monotonic()
-    announced: list[str] | None = None
+    announced: list[dict[str, str]] | None = None
+    seen: list[dict[str, str]] = []
     while True:
         for path in paths:
             fd = _try_lock(path)
@@ -242,13 +304,12 @@ def _acquire(
                 if holder is not None:
                     _write_holder(path, holder)
                 return fd, path, time.monotonic() - started
-        if on_wait is not None:
-            names = live_holders(paths)
-            if names != announced:
-                announced = names
-                on_wait(scope, names)
+        seen = live_holder_records(paths)
+        if on_wait is not None and seen != announced:
+            announced = seen
+            on_wait(scope, seen)
         if deadline is not None and time.monotonic() >= deadline:
-            raise LockWaitTimeout(scope, time.monotonic() - started)
+            raise LockWaitTimeout(scope, time.monotonic() - started, seen)
         time.sleep(_POLL_SECONDS)
 
 
@@ -264,7 +325,7 @@ def acquire_checkout(
     deadline: float | None,
     *,
     holder: Mapping[str, Any] | None = None,
-    on_wait: Callable[[str, list[str]], None] | None = None,
+    on_wait: Callable[[str, list[dict[str, str]]], None] | None = None,
 ) -> float:
     """Take the lock of the checkout at *root*; returns the seconds waited."""
     path = _lock_dir(reports) / f"checkout-{checkout_key(root)}.lock"
@@ -280,7 +341,7 @@ def acquire_host_slot(
     deadline: float | None,
     *,
     holder: Mapping[str, Any] | None = None,
-    on_wait: Callable[[str, list[str]], None] | None = None,
+    on_wait: Callable[[str, list[dict[str, str]]], None] | None = None,
 ) -> float:
     """Take one of *slots* host slots; returns the seconds waited."""
     directory = _lock_dir(reports)
@@ -369,10 +430,13 @@ def forget_prepared(reports: Path, root: Path) -> str | None:
 
 
 __all__ = [
+    "CONFIG_KEY_LOCK_WAIT",
     "CONFIG_KEY_MAX_CONCURRENT_FULL",
     "DEFAULT_MAX_CONCURRENT_FULL",
     "Held",
+    "LOCK_WAIT_ENV_VAR",
     "LockError",
+    "LockWaitBudgetError",
     "LockWaitTimeout",
     "MAX_CONCURRENT_FULL_ENV_VAR",
     "SlotLimitError",
@@ -381,7 +445,9 @@ __all__ = [
     "forget_prepared",
     "host_limit",
     "inputs_digest",
+    "live_holder_records",
     "live_holders",
+    "lock_wait_budget",
     "record_prepared",
     "skip_reason",
 ]

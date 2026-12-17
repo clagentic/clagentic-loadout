@@ -56,7 +56,8 @@ _EXIT_CODES_TEXT = (
     "run id, 77 no run for --sha, 78 refused (not the expected repository or commit, a repository "
     "to scope `latest` to is ambiguous, different repositories, unlike tiers, or a run without results), "
     "79 report: the run is still running (--wait timed out, or `latest` found only a running run). "
-    "`run` exits 73 when the command timed out (the run reads timed_out). `stop` exits 0 when the run "
+    "`run` exits 73 when the command timed out (the run reads timed_out) or when its wait for a lock "
+    "passed the lock wait budget so nothing ran (the run reads not_started). `stop` exits 0 when the run "
     "was stopped or was already not running, 76 for a bad or unknown run id, 78 when the run is "
     "another user's or its processes could not be ended, 74 when the stop could not be recorded."
 )
@@ -124,7 +125,8 @@ def _run_parser() -> argparse.ArgumentParser:
         type=_timeout_seconds,
         default=None,
         help="Seconds after which the command and its child processes are killed and the run "
-        "reads timed_out. Overrides the profile's test.timeout_seconds; with neither, 14400.",
+        "reads timed_out; the wait for a lock is not counted. Overrides the profile's "
+        "test.timeout_seconds; with neither, 14400.",
     )
     run.add_argument(
         "--expect-repo",
@@ -172,7 +174,7 @@ def _report_parser() -> argparse.ArgumentParser:
         type=_seconds,
         default=None,
         help="Wait up to this many seconds for the run to end (complete, unrunnable, "
-        "interrupted, timed_out or stopped) before printing. Exit 79 when it is still running after that.",
+        "interrupted, timed_out, not_started or stopped) before printing. Exit 79 when it is still running after that.",
     )
     shape = report.add_mutually_exclusive_group()
     shape.add_argument("--summary", action="store_true", help="Print the run summary (default).")
@@ -239,7 +241,7 @@ def _stop_parser() -> argparse.ArgumentParser:
         "End a run that is still running, started detached by you: its supervisor and the test "
         "command's process group. The run then reads `stopped`, with the time and the stopping "
         "user, and the run summary is printed. A run that is not running (complete, unrunnable, "
-        "interrupted, timed_out or stopped) is printed as it is, unchanged, and the exit is 0. "
+        "interrupted, timed_out, not_started or stopped) is printed as it is, unchanged, and the exit is 0. "
         "Exits: 0 stopped or already ended, 76 bad or unknown run id, 78 the run is another "
         "user's or its processes could not be ended, 74 the stop could not be recorded.",
     )

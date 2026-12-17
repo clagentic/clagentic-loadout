@@ -168,7 +168,7 @@ def _load_runs(
         runs = store.list_runs(root, include_unfinished=True)
     except StoreError as exc:
         raise ReportRefused(str(exc), exits.EXIT_NO_RUNS) from exc
-    # An interrupted, timed-out or stopped run ended without a result, so it is never
+    # An interrupted, timed-out, not-started or stopped run ended without a result, so it is never
     # the answer to `latest` or `--sha`; it is read by its run id.
     runs = [run for run in runs if run.state not in store.NO_RESULT_STATES]
     finished = [run for run in runs if run.state != store.STATE_RUNNING]
@@ -326,6 +326,9 @@ def summary_of(run: RunRecord) -> dict[str, Any]:
     scratch = result.get("scratch")
     if run.state in (store.STATE_INTERRUPTED, store.STATE_STOPPED) and isinstance(scratch, dict):
         summary["scratch"] = scratch
+    lock_wait = result.get("lock_wait")
+    if run.state == store.STATE_NOT_STARTED and isinstance(lock_wait, dict):
+        summary["lock_wait"] = lock_wait
     problems = result.get("record_problems")
     if isinstance(problems, list) and problems:
         summary["record_problems"] = problems
@@ -356,6 +359,13 @@ def describe_progress(run: RunRecord) -> str | None:
             runs = waiting.get("runs")
             who = f"run {', '.join(runs)}" if runs else "a holder that is not recorded"
             parts.append(f"waiting on {who} for the {waiting.get('scope')} lock")
+            for holder in waiting.get("holders") or []:
+                parts.append(
+                    f"holder {holder.get('run_id')} repo {holder.get('repo') or 'unknown'} "
+                    f"started {holder.get('started_at') or 'at an unrecorded time'}"
+                )
+            if waiting.get("waited_seconds") is not None:
+                parts.append(f"waited {waiting['waited_seconds']:g} seconds")
     parts.append(f"supervisor pid {supervisor.get('pid')} {alive(supervisor)}")
     pid = command.get("pid")
     parts.append(

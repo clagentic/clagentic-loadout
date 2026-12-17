@@ -193,6 +193,12 @@ class PreparedRun:
     prepare_when: tuple[str, ...] = ()
     # Host slots a full run waits for; 0 when the run takes none (not a full run, or unbounded).
     host_slots: int = 0
+    # How long the run may wait for its locks, apart from timeout_seconds; None waits
+    # without bound. lock_wait_source says where it came from (environment, config, default).
+    lock_wait_seconds: float | None = None
+    lock_wait_source: str = "default"
+    # The repository's name as a waiter sees it in this run's holder record.
+    repo_name: str = ""
 
 
 def prepare_run(
@@ -262,9 +268,15 @@ def prepare_run(
             host_slots, _ = locks.host_limit(env, config_root=config_root)
         except locks.SlotLimitError as exc:
             raise RunRefused(str(exc), exits.EXIT_USAGE) from exc
+    try:
+        lock_wait, lock_wait_source = locks.lock_wait_budget(env, config_root=config_root)
+    except locks.LockWaitBudgetError as exc:
+        raise RunRefused(str(exc), exits.EXIT_USAGE) from exc
 
     timeout = resolve_timeout(timeout_seconds, declared.timeout_seconds)
     recorded = {**provenance.collect(root, base_sha), "timeout": timeout.as_record()}
+    recorded_repo = recorded.get("repo")
+    repo_name = (recorded_repo.get("name") if isinstance(recorded_repo, dict) else None) or root.name
     check_expectation(recorded, expect_repo, expect_head)
     try:
         # Before the run directory exists, so a host without the sandbox leaves no record.
@@ -300,6 +312,22 @@ def prepare_run(
         env_passthrough=declared.env_passthrough,
         prepare_when=declared.prepare_when,
         host_slots=host_slots,
+        lock_wait_seconds=lock_wait,
+        lock_wait_source=lock_wait_source,
+        repo_name=str(repo_name),
+    )
+
+
+def _lock_wait_problem(exc: locks.LockWaitTimeout, prepared: PreparedRun) -> str:
+    """The problem text of a run whose wait for a lock passed the lock wait budget."""
+    sources = {
+        "environment": f"the {locks.LOCK_WAIT_ENV_VAR} environment variable",
+        "config": f"the test.{locks.CONFIG_KEY_LOCK_WAIT} key of the user config",
+    }
+    where = sources.get(prepared.lock_wait_source, prepared.lock_wait_source)
+    return (
+        f"the tests were not run: the wait for the {exc.scope} lock passed the lock wait budget of "
+        f"{prepared.lock_wait_seconds:g} seconds from {where}, after waiting {exc.waited:.1f} seconds"
     )
 
 
@@ -439,6 +467,8 @@ def finish_run(
     # True when the tests never ran: the prepare step failed or a lock was not obtained.
     prepare_failed = False
     timed_out = False
+    # Set when the wait for a lock passed the lock wait budget: the run never started.
+    lock_wait_expired: dict[str, Any] | None = None
     waited_seconds = 0.0
     host_waited_seconds = 0.0
     held = locks.Held()
@@ -447,16 +477,27 @@ def finish_run(
     # Writes that make the run observable are best effort; what fails is named in the result.
     record_problems: list[str] = []
     queued_since = datetime.now(timezone.utc).isoformat()
-    holder = {"run_id": run_id, **liveness.capture_identity(os.getpid())}
+    holder = {
+        "run_id": run_id,
+        **liveness.capture_identity(os.getpid()),
+        "repo": prepared.repo_name,
+        "root": str(root),
+        "started_at": started.isoformat(),
+    }
 
     def note_problem(problem: str | None) -> None:
         if problem is not None and problem not in record_problems:
             record_problems.append(problem)
 
-    def on_wait(scope: str, holders: list[str]) -> None:
+    def on_wait(scope: str, holders: list[dict[str, str]]) -> None:
         note_problem(
             store.write_wait(
-                run_dir, store.PHASE_QUEUED, scope=scope, waiting_on=holders or None, since=queued_since
+                run_dir,
+                store.PHASE_QUEUED,
+                scope=scope,
+                waiting_on=[item["run_id"] for item in holders] or None,
+                since=queued_since,
+                holders=holders or None,
             )
         )
 
@@ -470,9 +511,11 @@ def finish_run(
 
     try:
         problem = None
-        # The wait is bounded by the run's own timeout, shared by the host slot and
-        # the checkout lock.
-        deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+        # The wait has a budget of its own, shared by the host slot and the checkout
+        # lock; the run's timeout starts counting when its prepare step or command does.
+        deadline = (
+            None if prepared.lock_wait_seconds is None else time.monotonic() + prepared.lock_wait_seconds
+        )
         try:
             if prepared.host_slots:
                 host_waited_seconds = locks.acquire_host_slot(
@@ -480,14 +523,18 @@ def finish_run(
                 )
             waited_seconds = locks.acquire_checkout(held, reports, root, deadline, holder=holder, on_wait=on_wait)
         except locks.LockWaitTimeout as exc:
-            prepare_failed, timed_out = True, True
+            prepare_failed = True
             if exc.scope == "host":
                 host_waited_seconds = exc.waited
             else:
                 waited_seconds = exc.waited
-            problem = (
-                f"{_timed_out_problem(f'the wait for the {exc.scope} lock', prepared)}; the tests were not run"
-            )
+            lock_wait_expired = {
+                "scope": exc.scope,
+                "waited_seconds": round(exc.waited, 3),
+                "budget_seconds": prepared.lock_wait_seconds,
+                "holders": exc.holders,
+            }
+            problem = _lock_wait_problem(exc, prepared)
         except locks.LockError as exc:
             prepare_failed = True
             problem = f"{exc}; the tests were not run"
@@ -598,7 +645,10 @@ def finish_run(
     if cleanup_problem is not None:
         problem = f"{problem}; {cleanup_problem}" if problem else cleanup_problem
 
-    if timed_out:
+    if lock_wait_expired is not None:
+        # Nothing ran: `timed_out` would say a command passed its limit.
+        state, code = store.STATE_NOT_STARTED, exits.EXIT_UNRUNNABLE
+    elif timed_out:
         # A run ended at its limit has no results to trust, but is not unrunnable:
         # reading `timed_out` says the limit, not the command, was the cause.
         state, code = store.STATE_TIMED_OUT, exits.EXIT_UNRUNNABLE
@@ -648,6 +698,9 @@ def finish_run(
     if prepared.host_slots:
         # Only a full run under a host bound waited for a slot.
         record["host_waited_seconds"] = round(host_waited_seconds, 3)
+    if lock_wait_expired is not None:
+        # Optional: only a run that never started because its lock wait ran out has it.
+        record["lock_wait"] = lock_wait_expired
     if go_stream:
         # Optional: absent means junit, so a junit record reads exactly as before.
         record["report_format"] = prepared.report_format
