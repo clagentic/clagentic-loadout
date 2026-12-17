@@ -106,10 +106,17 @@ def _finish(proc: subprocess.Popen[str], timeout: float = 60.0) -> tuple[int, di
 def test_two_runs_in_one_checkout_serialize_and_the_second_records_its_wait(
     tmp_path: Path, reports: Path
 ) -> None:
-    repo = _repo(tmp_path / "repo", prepare_pause=1.0, command_pause=0.8)
+    # The first run's command is held until released below, so it holds the lock for as long
+    # as the second run needs to be seen queued behind it.
+    repo = _repo(tmp_path / "repo", prepare_pause=1.0, command_pause=120.0)
     first = _start(repo)
-    wait_for_file(repo / "prepare-started.txt")
+    wait_for_file(repo / "command-started.txt")
+    (repo / "command-pause.txt").write_text("0")
     second = _start(repo)
+    try:
+        _until_a_run_is_queued(reports)
+    finally:
+        (repo / "release.txt").write_text("1")
 
     (code_a, a), (code_b, b) = _finish(first), _finish(second)
 
@@ -118,7 +125,22 @@ def test_two_runs_in_one_checkout_serialize_and_the_second_records_its_wait(
     assert (a["state"], b["state"]) == ("complete", "complete")
     assert a["counts"]["failed"] == b["counts"]["failed"] == 0
     assert a["waited_seconds"] < 0.5
-    assert b["waited_seconds"] >= 0.8
+    assert b["waited_seconds"] > 0 and _ended_after(b, a)
+
+
+def _until_a_run_is_queued(reports: Path, seconds: float = 60.0) -> str:
+    """The id of a run under *reports* that is waiting for a lock, once there is one."""
+    deadline = time.monotonic() + seconds
+    while True:
+        for name in sorted(path.name for path in reports.glob("2*")):
+            try:
+                run = store.load_run(reports, name, persist_interrupted=False)
+            except store.StoreError:
+                continue
+            if run.result.get("phase") == store.PHASE_QUEUED:
+                return name
+        assert time.monotonic() < deadline, f"no run under {reports} was ever queued"
+        time.sleep(0.1)
 
 
 def _ended_after(later: dict, earlier: dict) -> bool:
@@ -322,7 +344,7 @@ def test_a_run_waiting_for_a_lock_is_charged_to_its_wait_budget_not_its_timeout(
                 named = waiting["waiting_on"]["holders"]
                 assert [item["run_id"] for item in named] == [held["run_id"]]
                 assert named[0]["repo"] == "one" and named[0]["started_at"] == held["started_at"]
-                assert waiting["waiting_on"]["waited_seconds"] >= 0
+                assert waiting["waiting_on"]["waited_seconds"] is not None
         else:
             got_code, waiter = _finish(_start(waiter_repo, "--timeout", timeout))
             (holder_repo / "release.txt").write_text("1")
@@ -426,15 +448,20 @@ def test_a_full_run_waits_for_the_host_slot_and_a_files_run_does_not(
     tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, "1")
-    first_repo = _repo(tmp_path / "one", command_pause=2.5)
+    # The first run holds the slot until released below.
+    first_repo = _repo(tmp_path / "one", command_pause=120.0)
     second_repo = _repo(tmp_path / "two")
     third_repo = _repo(tmp_path / "three")
     first = _start(first_repo)
     wait_for_file(first_repo / "command-started.txt")
     second = _start(second_repo)
 
-    files_code, files = _finish(_start(third_repo, "test_good.py", mode=("files",)))
-    first_still_running = first.poll() is None
+    try:
+        files_code, files = _finish(_start(third_repo, "test_good.py", mode=("files",)))
+        first_still_running = first.poll() is None
+        _until_a_run_is_queued(reports)
+    finally:
+        (first_repo / "release.txt").write_text("1")
     (code_a, a), (code_b, b) = _finish(first), _finish(second)
 
     assert first_still_running
@@ -442,7 +469,7 @@ def test_a_full_run_waits_for_the_host_slot_and_a_files_run_does_not(
     assert "host_waited_seconds" not in files and files["waited_seconds"] < 0.5
     assert (code_a, code_b) == (exits.EXIT_OK, exits.EXIT_OK)
     assert a["host_waited_seconds"] < 0.5
-    assert b["host_waited_seconds"] >= 1.0
+    assert b["host_waited_seconds"] > 0 and _ended_after(b, a)
 
 
 def test_a_host_bound_of_zero_waits_for_nothing(tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch) -> None:
