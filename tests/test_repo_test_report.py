@@ -10,6 +10,7 @@ import pytest
 from _repo_test_support import make_repo, tree_snapshot, write_run, write_unfinished_run
 
 from clagentic_loadout.repo_test import exits, store
+from clagentic_loadout.repo_test.provenance import remote_parts
 from clagentic_loadout.repo_test.verb import main
 
 SHA_A = "a" * 40
@@ -309,14 +310,37 @@ def test_diff_lists_head_only_base_only_and_the_shared_count(
 PARTS = {"host": "h.example.test", "owner": "o", "name": "alpha"}
 
 
+CURRENT_O = remote_parts("https://h.example.test/o/alpha.git")
+LEGACY_GS = {**PARTS, "owner": None, "owner_digest": hashlib.sha256(b"g/s").hexdigest()}
+
+
 @pytest.mark.parametrize(
-    "wanted",
-    ["alpha", "o/alpha", "h.example.test/o/alpha", "https://h.example.test/o/alpha.git", "/repos/alpha"],
+    ("remote", "wanted"),
+    [
+        (PARTS, "alpha"),
+        (PARTS, "o/alpha"),
+        (PARTS, "h.example.test/o/alpha"),
+        (PARTS, "https://h.example.test/o/alpha.git"),
+        (PARTS, "/repos/alpha"),
+        (CURRENT_O, "o/alpha"),
+        (CURRENT_O, "https://h.example.test/o/alpha.git"),
+        (LEGACY_GS, "https://h.example.test/G/S/alpha"),
+    ],
+    ids=[
+        "legacy-plaintext-name",
+        "legacy-plaintext-owner-name",
+        "legacy-plaintext-host-form",
+        "legacy-plaintext-url",
+        "legacy-plaintext-path",
+        "current-owner-name",
+        "current-url",
+        "legacy-lowercased-nested",
+    ],
 )
 def test_latest_finds_a_run_whose_remote_is_recorded_as_parts(
-    reports: Path, capsys: pytest.CaptureFixture[str], wanted: str
+    reports: Path, capsys: pytest.CaptureFixture[str], remote: dict, wanted: str
 ) -> None:
-    write_run(reports, "20260101T000000Z-10", repo_path="/repos/alpha", remote=PARTS)
+    write_run(reports, "20260101T000000Z-10", repo_path="/repos/alpha", remote=remote)
     write_run(reports, "20260102T000000Z-11", repo_path="/repos/beta", remote={**PARTS, "name": "beta"})
 
     code, out, _ = _report(capsys, "latest", "--repo", wanted)
@@ -365,7 +389,44 @@ def test_diff_reads_schema_2_and_3_records_and_distinct_ports_are_distinct_repos
     assert code == exits.EXIT_DIFF_REFUSED and "h.example.test:8443/o/alpha" in err
 
     code, _, err = _report(capsys, "20260105T000000Z-14", "--diff", "20260103T000000Z-12")
-    assert code == exits.EXIT_DIFF_REFUSED and "h.example.test/.../alpha" in err and "0" * 64 not in err
+    assert code == exits.EXIT_DIFF_REFUSED and "h.example.test/.../alpha" in err
+    assert "0" * 64 not in err and digest not in err
+
+
+def _schema3_lowercased(owner: str) -> dict:
+    """A schema 3 nested-owner record: the digest of the lowercased owner, no exact marker."""
+    digest = hashlib.sha256(owner.lower().encode()).hexdigest()
+    return {"host": "h.example.test", "port": None, "owner": None, "owner_digest": digest, "name": "alpha"}
+
+
+def _schema4(owner: str) -> dict | None:
+    return remote_parts(f"https://h.example.test/{owner}/alpha.git")
+
+
+@pytest.mark.parametrize(
+    ("head", "base", "same"),
+    [
+        (_schema4("Group/Sub"), _schema3_lowercased("Group/Sub"), True),
+        (_schema3_lowercased("Group/Sub"), _schema4("Group/Sub"), True),
+        (_schema4("Group/Sub"), _schema3_lowercased("other/sub"), False),
+        (_schema4("Org"), _schema4("Org"), True),
+        (_schema4("Org"), _schema4("org"), False),
+        (_schema4("Group/Sub"), _schema4("group/sub"), False),
+    ],
+    ids=["new-vs-legacy", "legacy-vs-new", "legacy-other-owner", "same-case", "case-distinct", "nested-case-distinct"],
+)
+def test_diff_matches_owners_across_schema_3_and_4_and_keeps_case_distinct_owners_apart(
+    reports: Path, capsys: pytest.CaptureFixture[str], head: dict, base: dict, same: bool
+) -> None:
+    write_run(reports, "20260101T000000Z-10", failing=["t::a"], remote=base)
+    write_run(reports, "20260102T000000Z-11", failing=["t::a"], remote=head)
+
+    code, out, err = _report(capsys, "20260102T000000Z-11", "--diff", "20260101T000000Z-10")
+
+    if same:
+        assert code == exits.EXIT_OK and json.loads(out)["repo_check"] == "same"
+    else:
+        assert code == exits.EXIT_DIFF_REFUSED and "different repositories" in err
 
 
 def test_diff_refuses_runs_from_different_repositories(reports: Path, capsys: pytest.CaptureFixture[str]) -> None:

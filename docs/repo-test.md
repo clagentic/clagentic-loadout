@@ -167,12 +167,19 @@ recorded in `result.json` as the optional `failure_log_tail`, so a detached run 
 with `test report --summary`.
 
 Every run records: the repository (top-level path, name, and the origin remote as parsed
-parts `remote: {host, port, owner, name}`, with `port` null when the URL names none and
-`owner` the single path segment before the name; an owner of several segments (a GitLab subgroup
-`group/sub`, an Azure DevOps `org/project/_git`) is recorded as `owner_digest`, the sha256 of its
-lowercased `/`-joined segments, with `owner` null, because a path segment can carry a credential; the
-record is null when the remote is not an accepted URL shape; URL text, userinfo, query, fragment and nested
-owner text are never recorded, so no credential in them can be), the HEAD commit, whether the tree had uncommitted
+parts `remote: {host, port, owner, owner_digest, owner_digest_exact, owner_digest_lower, name}`, with `port` null when
+the URL names none; the owner, of whatever shape (one segment, a GitLab subgroup `group/sub`, an
+Azure DevOps `org/project/_git`), is recorded as `owner_digest`, the sha256 of its exact `/`-joined
+bytes (case is kept, so owners differing only in case stay distinct), with `owner` always null
+and `owner_digest_exact` true, because a path segment can carry a credential; `owner_digest_lower`
+is the sha256 of the lowercased owner, also a digest, kept so a record can be compared with an older
+one; a label shows the owner as `host/.../name`. The record is null when the remote is not an accepted URL shape; URL text,
+userinfo, query, fragment and owner text are never recorded, so no credential in them can be.
+Older records are read as written and never rewritten: a record with a plaintext `owner` still
+matches `--repo` and `--expect-repo` by that text (its digest is computed from it), and a record
+whose `owner_digest` lacks `owner_digest_exact` hashed the lowercased owner, so it matches a wanted
+remote or a current record whose `owner_digest_lower` equals it. Two current records, or a current
+record and a wanted URL, are compared by exact digest, so owners differing only in case differ. The record also holds the HEAD commit, whether the tree had uncommitted
 changes, the base commit when one was used, the declared command, the command's exit code,
 and the counts.
 

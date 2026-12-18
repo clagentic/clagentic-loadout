@@ -118,6 +118,29 @@ def test_expect_repo_that_matches_by_name_or_path_runs(
     assert len(_run_ids(reports)) == 2
 
 
+# The checkout's origin is recorded as an owner digest, so a wanted owner/name, host form
+# or URL is compared by digest, case included.
+@pytest.mark.parametrize(
+    ("origin", "wanted", "code"),
+    [
+        ("https://git.example.test/Org/r.git", "Org/r", exits.EXIT_OK),
+        ("https://git.example.test/Org/r.git", "git.example.test/Org/r", exits.EXIT_OK),
+        ("https://tok@git.example.test/Org/r.git", "https://git.example.test/Org/r.git", exits.EXIT_OK),
+        ("https://git.example.test/Org/r.git", "org/r", exits.EXIT_REPO_MISMATCH),
+        ("https://git.example.test/Org/r.git", "https://git.example.test/org/r.git", exits.EXIT_REPO_MISMATCH),
+        ("https://git.example.test/group/sub/r.git", "git.example.test/group/sub/r", exits.EXIT_OK),
+        ("https://git.example.test/group/sub/r.git", "group/sub/r", exits.EXIT_REPO_MISMATCH),
+    ],
+)
+def test_expect_repo_compares_a_remote_owner_by_digest(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], origin: str, wanted: str, code: int
+) -> None:
+    repo = make_repo(tmp_path / "alpha")
+    git(repo, "remote", "add", "origin", origin)
+
+    assert _main(capsys, "run", "full", "--repo-root", str(repo), "--expect-repo", wanted)[0] == code
+
+
 def test_expect_head_matches_by_full_sha_and_prefix_and_refuses_otherwise(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
