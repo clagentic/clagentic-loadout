@@ -186,10 +186,22 @@ and the counts.
 ## Concurrent runs
 
 Two advisory `flock` locks, kept in `<reports root>-locks` (a sibling of the reports root, so the run store holds runs only), keep concurrent `test run`
-invocations from breaking each other. A wait never refuses a run: it lasts at most the run's own
-`--timeout` (shared by both locks), and a run still waiting then ends `timed_out` (exit `73`)
-with the wait named in `problem`, as any run that passes its limit does. A lock belongs to the
-open file, so it is released on every exit, a kill included.
+invocations from breaking each other. A wait never refuses a run, and it is not charged to the
+run's `--timeout`, which bounds only the prepare step and the command and starts counting when
+they do. A run that waits for a lock is `running` with phase `queued`, and the report names who it
+waits on. A lock belongs to the open file, so it is released on every exit, a kill included.
+
+The wait has a budget of its own, `CLAGENTIC_LOADOUT_TEST_LOCK_WAIT_SECONDS`, else the user-level
+config key `test.lock_wait_seconds` (`~/.config/clagentic/loadout/config.yaml`), else no bound: the
+run stays queued until the lock is free. That default is safe because every holder is bounded by its
+own run timeout and the lock is released when its process ends. The budget is shared by the host
+slot and the checkout lock. `0` means no bound. A value that is not a number of seconds of zero
+or more is refused (exit `1`) with the value and its source named; nothing is run or recorded. A run
+whose wait passes a configured budget never started: it ends `not_started` (exit `73`, `counts`
+zero), not `timed_out`, with `problem` saying the tests were not run and naming the lock scope and
+the total seconds waited across both locks, and `lock_wait` recording `{scope, waited_seconds,
+host_waited_seconds, checkout_waited_seconds, budget_seconds, holders}` (`scope` the lock whose wait
+ran out, `waited_seconds` the total, the holders last seen). Every gate that requires a `complete` run treats it as not passing.
 
 - **Per checkout.** The lock is keyed by the resolved repository root and held from the start
   of the prepare step until the test command ends (the test command alone when no prepare is
@@ -206,7 +218,8 @@ open file, so it is released on every exit, a kill included.
   named; nothing is run or recorded.
 
 Each lock file has a `.holder` record beside it, written after the lock is taken and removed when
-it is released. It names the run that holds the lock (run id, pid, start identity). A run that
+it is released. It names the run that holds the lock (run id, pid, start identity, repo name,
+checkout root and start time). A run that
 waits reads it to say which run it waits on (see [what a running run is doing](#what-a-running-or-interrupted-run-is-doing)); a record whose
 process is not alive, or a lock with no record (one held by a version that wrote none), names
 nobody.
@@ -266,7 +279,7 @@ the run is then refused (for example the result cannot be recorded): it reads
 | `70` | The tests failed: a failing test, or a non-zero command exit. |
 | `71` | The repository has no valid profile. |
 | `72` | The profile does not declare what this run needs; the message names the key. |
-| `73` | The command could not run (not found), passed its timeout (the run reads `timed_out`), or left no readable JUnit report. Also a host that cannot build the sandbox the command runs in: the message names the executable and the failed check, nothing is recorded and the command never runs. |
+| `73` | The command could not run (not found), passed its timeout (the run reads `timed_out`), never started because its wait for a lock passed the lock wait budget (the run reads `not_started`), or left no readable JUnit report. Also a host that cannot build the sandbox the command runs in: the message names the executable and the failed check, nothing is recorded and the command never runs. |
 | `74` | The run could not be recorded under the reports root. |
 | `78` | Refused: the tree is not the repository or commit given by `--expect-repo` / `--expect-head`. |
 
@@ -358,7 +371,7 @@ below).
   match it exits `77` and lists the runs that exist; a run on a dirty tree, or one that
   recorded no commit ("commit unknown"), is never selected. `--sha` cannot be combined with
   an explicit run id.
-- **`--summary`** (default): JSON with the run id, `state` (`complete`, `unrunnable`, `timed_out`, or for a detached run `running`, `interrupted` or `stopped`), `timeout` (`seconds` and `source`, null for a run recorded before it existed), mode,
+- **`--summary`** (default): JSON with the run id, `state` (`complete`, `unrunnable`, `timed_out`, `not_started`, or for a detached run `running`, `interrupted` or `stopped`), `timeout` (`seconds` and `source`, null for a run recorded before it existed), mode,
   `tier` (the tier name for a tier run, else null), counts, `id_scheme` (the failing-id scheme the run
   was recorded with; null for a run recorded before it existed, and `id_basis` is added when the record
   has one), the repository, `head_sha`, `dirty`, `base_sha` and `commit_known`. An `unrunnable`
@@ -430,7 +443,7 @@ most `N` runs (default 20). Each object has `run_id`, `state`, `mode`, `tier`, `
 `dirty`, `started_at`, `finished_at`, `command_exit_code`, `counts` (null until a run is
 complete) and `date_mark`.
 
-Unlike `latest`, it lists every state: `complete`, `unrunnable`, `timed_out`, and for a detached
+Unlike `latest`, it lists every state: `complete`, `unrunnable`, `timed_out`, `not_started`, and for a detached
 run `running`, `interrupted` and `stopped`. A run dated later than now, or whose date cannot be read, is not
 hidden: its `date_mark` is `future-dated` or `undatable` (else null), so a run that `latest`
 skips can still be found by id. Scoping follows `report`: `--repo` names a repository (path,
@@ -472,7 +485,7 @@ never needs a host-side kill. It takes a run id only (not `latest`, not a path).
   `surviving_command` (`pid`, `ended_by`, `ended_at`, `note`), its `processes` field is dropped,
   its scratch is removed, and the exit is `0`.
 - Any other run that is not running (`complete`, `unrunnable`, `interrupted` with no live
-  command, `timed_out` or `stopped`) is printed as it stands, nothing is changed or signalled,
+  command, `timed_out`, `not_started` or `stopped`) is printed as it stands, nothing is changed or signalled,
   and the exit is `0`. `stop` is safe to repeat. A foreground run has no supervisor to stop; it
   ends with its caller.
 
@@ -513,15 +526,16 @@ clagentic-loadout test report <run-id> --wait 540
 
 ### States
 
-`test report RUN_ID` reads one of six states. `stopped` exists only for detached runs;
+`test report RUN_ID` reads one of seven states. `stopped` exists only for detached runs;
 `running` and `interrupted` read for a foreground run by its own recorded process, and
-`timed_out` can be a foreground run's too.
+`timed_out` and `not_started` can be a foreground run's too.
 
 | State | Meaning |
 |---|---|
 | `running` | The run has no `result.json` and its recorded process (a detached run's supervisor, a foreground run's own process) is alive. `counts` is null. |
 | `interrupted` | The run has no `result.json` and its recorded process is gone (killed, or the host restarted), or a foreground run was ended by a termination signal. `counts` is null, `problem` says so. |
 | `timed_out` | The command passed the run's [timeout](#run-timeout) and was ended with its process tree. `counts` are zero, `problem` names the limit and where it came from. |
+| `not_started` | The run's wait for a lock passed the configured [lock wait budget](#concurrent-runs), so no prepare step or command ran. `counts` are zero, `problem` says the tests were not run and names the scope and the seconds waited, `lock_wait` names the holders last seen. Never passing. |
 | `stopped` | [`test stop`](#test-stop) ended the run. `counts` is null; `stopped_by` and `stopped_at` say who and when. |
 | `complete` | As before. |
 | `unrunnable` | As before. |
@@ -541,9 +555,11 @@ A `running` summary carries `phase`, `waiting_on` and `processes`; an `interrupt
   its locks are taken and before a command exists, `command` once the command record names a
   live process (the prepare step counts as a command), `finishing` once the command has ended
   and the supervisor is reading its report and recording the result.
-- `waiting_on`: null unless queued; then `{scope, runs, since}`: `scope` is `host` or
-  `checkout`, `runs` the run ids that hold the lock (null when no live holder is recorded), and
-  `since` when the run began to wait.
+- `waiting_on`: null unless queued; then `{scope, runs, holders, since, waited_seconds}`: `scope`
+  is `host` or `checkout`, `runs` the run ids that hold the lock (null when no live holder is
+  recorded), `holders` each holder's `{run_id, repo, root, started_at}` (null when none is
+  recorded; a holder of an older version has the run id alone), `since` when the run began to
+  wait and `waited_seconds` how long that is as of the read. Reading it writes nothing.
 - `processes`: `supervisor` is `{pid, alive}`. `command` is `{pid, alive, state}` (plus
   `group_alive` once a command is recorded). Before a command exists `pid` and `alive` are null
   and `state` is `not started` (queued) or `starting`. Once one is recorded `state` is `running`
@@ -586,7 +602,7 @@ read it yet. Read it by its run id.
 ### `--wait SECONDS`
 
 `test report RUN_ID --wait SECONDS` re-reads the run about twice a second until it is terminal
-(`complete`, `unrunnable`, `interrupted`, `timed_out` or `stopped`) or `SECONDS` have passed, then prints what it would
+(`complete`, `unrunnable`, `interrupted`, `timed_out`, `not_started` or `stopped`) or `SECONDS` have passed, then prints what it would
 have printed without `--wait`. It exits `79` only when the run is still running at the end of
 the wait; any other exit code is the one `test report` gives without `--wait`. `SECONDS` is a
 number of zero or more, and is capped only by the caller; for an agent whose tool calls are
@@ -602,7 +618,7 @@ clagentic-loadout test report <run-id> --summary                  # state, count
 
 No call is open for more than the `--wait` given. Repeat the second line until its exit code is
 not `79`; `complete` with `failed: 0` and `dirty: false` at the expected `head_sha` is a passing
-run. `interrupted`, `timed_out` and `stopped` mean the run must be started again. A hung run is
+run. `interrupted`, `timed_out`, `not_started` and `stopped` mean the run must be started again. A hung run is
 ended with `clagentic-loadout test stop <run-id>`; it also ends by itself at its timeout.
 
 ## The optional permission rule

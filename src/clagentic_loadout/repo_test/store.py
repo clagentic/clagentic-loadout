@@ -31,10 +31,12 @@ The reports root is, in order: the ``CLAGENTIC_LOADOUT_TEST_REPORTS_DIR``
 environment variable, the user-level ``test.reports_dir`` setting, then
 ``<user config root>/state/test-reports``.
 
-A run can also end ``timed_out`` (its command passed the effective timeout; written by
-the run itself) or ``stopped`` (``clagentic-loadout test stop``; see
-``repo_test.stop_cmd``). Both are terminal and carry no test results, so like
-``interrupted`` they are never what ``latest`` or ``--sha`` selects.
+A run can also end ``timed_out`` (its prepare step or command passed the effective
+timeout; written by the run itself), ``not_started`` (its wait for a lock passed the
+configured lock wait budget, so nothing ran; written by the run itself) or ``stopped``
+(``clagentic-loadout test stop``; see ``repo_test.stop_cmd``). All are terminal and
+carry no test results, so like ``interrupted`` they are never what ``latest`` or
+``--sha`` selects.
 """
 
 from __future__ import annotations
@@ -79,9 +81,11 @@ STATE_RUNNING = "running"
 STATE_INTERRUPTED = "interrupted"
 STATE_TIMED_OUT = "timed_out"
 STATE_STOPPED = "stopped"
+# The run's wait for a lock passed the configured lock wait budget: no command ever ran.
+STATE_NOT_STARTED = "not_started"
 # States of a run that ended without test results of its own: `latest` and `--sha`
 # never select one.
-NO_RESULT_STATES = frozenset({STATE_INTERRUPTED, STATE_TIMED_OUT, STATE_STOPPED})
+NO_RESULT_STATES = frozenset({STATE_INTERRUPTED, STATE_TIMED_OUT, STATE_STOPPED, STATE_NOT_STARTED})
 # States after which a run never changes.
 TERMINAL_STATES = frozenset({STATE_COMPLETE, STATE_UNRUNNABLE}) | NO_RESULT_STATES
 
@@ -288,14 +292,17 @@ def write_wait(
     scope: str | None = None,
     waiting_on: list[str] | None = None,
     since: str | None = None,
+    holders: list[dict[str, str]] | None = None,
 ) -> str | None:
-    """Record the phase of an unfinished run. Returns a problem text when the record
-    could not be written, else None. A marker that cannot be replaced is removed: a
-    stale ``queued`` marker would claim that no command exists while one is about to."""
+    """Record the phase of an unfinished run. *holders* are the runs it waits on with
+    their repo and start time. Returns a problem text when the record could not be
+    written, else None. A marker that cannot be replaced is removed: a stale
+    ``queued`` marker would claim that no command exists while one is about to."""
     record = {
         "phase": phase,
         "scope": scope,
         "waiting_on": waiting_on,
+        "holders": holders,
         "since": since or datetime.now(timezone.utc).isoformat(),
     }
     try:
@@ -364,6 +371,19 @@ def processes_of(run_dir: Path, process: Mapping[str, Any], *, running: bool) ->
     }
 
 
+def _seconds_since(moment: Any) -> float | None:
+    """Seconds from the ISO time *moment* to now, or None when it is not one."""
+    if not isinstance(moment, str):
+        return None
+    try:
+        then = datetime.fromisoformat(moment)
+    except ValueError:
+        return None
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    return max(0.0, round((datetime.now(timezone.utc) - then).total_seconds(), 1))
+
+
 def _phase_of(run_dir: Path, command: Mapping[str, Any]) -> tuple[str, dict[str, Any] | None]:
     """(phase, waiting_on) of a run whose supervisor is alive."""
     if command["state"] == "running":
@@ -371,10 +391,13 @@ def _phase_of(run_dir: Path, command: Mapping[str, Any]) -> tuple[str, dict[str,
     wait = read_wait(run_dir)
     if wait is not None and wait["phase"] == PHASE_QUEUED and command["state"] == COMMAND_NOT_STARTED:
         runs = wait.get("waiting_on")
+        holders = wait.get("holders")
         return PHASE_QUEUED, {
             "scope": wait.get("scope"),
             "runs": runs if isinstance(runs, list) else None,
+            "holders": holders if isinstance(holders, list) else None,
             "since": wait.get("since"),
+            "waited_seconds": _seconds_since(wait.get("since")),
         }
     if wait is not None and wait["phase"] == PHASE_FINISHING and command["state"] == "exited":
         return PHASE_FINISHING, None
@@ -666,6 +689,7 @@ __all__ = [
     "NO_RESULT_STATES",
     "STATE_COMPLETE",
     "STATE_INTERRUPTED",
+    "STATE_NOT_STARTED",
     "STATE_RUNNING",
     "STATE_STOPPED",
     "STATE_TIMED_OUT",
