@@ -1586,6 +1586,8 @@ def test_install_sh_template_only_config_is_byte_identical_on_repeat(
     [
         ("--git-host-base-url", "https://git.example.com", "!in_section { print }", "forgejo.base_url"),
         ("--groups-file", "/tmp/x/groups.yaml", "function flush", "rules.groups_file"),
+        # The read-side awk (the existing-value probe) failing, not the rewrite.
+        ("--git-host-base-url", "https://git.example.com", "in_section && /^[ \\t]+base_url", "forgejo.base_url"),
     ],
 )
 def test_install_sh_failed_awk_rewrite_leaves_config_untouched(
