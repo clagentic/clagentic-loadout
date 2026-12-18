@@ -52,7 +52,7 @@ from clagentic_loadout.repo_test.spec import (
     EffectiveTimeout,
     resolve_timeout,
 )
-from clagentic_loadout.review.atomic_io import ensure_private_dir, write_json_atomic
+from clagentic_loadout.review.atomic_io import write_json_atomic
 from clagentic_loadout.review.policy_source import (
     PROFILE_INVALID,
     PROFILE_MISSING,
@@ -285,11 +285,11 @@ def prepare_run(
         raise RunRefused(str(exc), exits.EXIT_UNRUNNABLE) from exc
 
     reports = store.reports_root(env)
-    run_id = store.new_run_id()
-    run_dir = reports / run_id
     try:
-        ensure_private_dir(reports)
-        run_dir.mkdir(mode=0o700)
+        run_id, run_dir = store.create_run_dir(reports)
+    except OSError as exc:
+        raise RunRefused(f"cannot record run under {str(reports)!r}: {exc}", exits.EXIT_STORE_WRITE) from exc
+    try:
         write_json_atomic(run_dir / store.PROVENANCE_FILE, recorded)
     except OSError as exc:
         raise RunRefused(f"cannot record run {run_id} under {str(reports)!r}: {exc}", exits.EXIT_STORE_WRITE) from exc

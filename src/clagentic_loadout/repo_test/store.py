@@ -54,7 +54,7 @@ from pathlib import Path
 from typing import Any
 
 from clagentic_loadout.repo_test import liveness
-from clagentic_loadout.review.atomic_io import write_json_atomic
+from clagentic_loadout.review.atomic_io import ensure_private_dir, write_json_atomic
 from clagentic_loadout.transport.provider_config import (
     DEFAULT_USER_CONFIG_ROOT,
     load_user_config_section,
@@ -67,6 +67,9 @@ CONFIG_KEY_REPORTS_DIR = "reports_dir"
 CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION, "reason": "a reports directory path only"},)
 
 RUN_ID_RE = re.compile(r"^(\d{8}T\d{6}Z)-(\d{1,10})\Z")
+# A second run started in the same second by the same process takes the next
+# second's id rather than colliding.
+_ID_ATTEMPTS = 60
 
 PROVENANCE_FILE = "provenance.json"
 RESULT_FILE = "result.json"
@@ -177,6 +180,29 @@ def reports_root(
 def new_run_id(now: datetime | None = None, pid: int | None = None) -> str:
     moment = (now or datetime.now(timezone.utc)).strftime("%Y%m%dT%H%M%SZ")
     return f"{moment}-{os.getpid() if pid is None else pid}"
+
+
+def create_run_dir(root: Path, now: datetime | None = None) -> tuple[str, Path]:
+    """Create the private directory of a new run under *root* (made if missing) and
+    return ``(run id, directory)``. The directory is made exclusively, so a second run
+    started by one process in the same second takes the next second's id instead of
+    sharing the first run's directory. The id keeps the ``YYYYMMDDTHHMMSSZ-<pid>``
+    grammar. Raises OSError when it cannot be made."""
+    ensure_private_dir(root)
+    base = now or datetime.now(timezone.utc)
+    for attempt in range(_ID_ATTEMPTS):
+        if attempt:
+            run_id = new_run_id(base + timedelta(seconds=attempt))
+        else:
+            # No argument when the clock is not pinned: a caller may replace new_run_id.
+            run_id = new_run_id(now) if now is not None else new_run_id()
+        run_dir = root / run_id
+        try:
+            run_dir.mkdir(mode=0o700)
+        except FileExistsError:
+            continue
+        return run_id, run_dir
+    raise FileExistsError(f"no free run id under {str(root)!r} after {_ID_ATTEMPTS} attempts")
 
 
 def run_sort_key(run_id: str) -> tuple[str, int]:
@@ -702,6 +728,7 @@ __all__ = [
     "is_future_dated",
     "is_undatable",
     "command_never_started",
+    "create_run_dir",
     "list_runs",
     "load_run",
     "new_run_id",
