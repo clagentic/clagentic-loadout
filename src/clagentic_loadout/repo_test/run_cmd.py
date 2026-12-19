@@ -406,6 +406,20 @@ def _unrunnable(prepared: PreparedRun, started: datetime, problem: str) -> RunRe
     return RunRefused(problem, exits.EXIT_UNRUNNABLE)
 
 
+def command_recorder(run_dir: Path) -> Callable[[int], None]:
+    """A callback that records each command a run starts in ``command-process.json``,
+    so ``test stop`` can reach the command's own session and ``test report`` can name its
+    pid and liveness. Foreground and detached runs both pass it to ``finish_run``. A
+    failed write raises OSError, which ``finish_run`` keeps going past and names in the
+    run's result (``record_problems``): without the record stop exits 78 rather than
+    guessing at the command."""
+
+    def record(pid: int) -> None:
+        write_json_atomic(run_dir / store.COMMAND_FILE, liveness.capture_identity(pid))
+
+    return record
+
+
 def finish_run(
     prepared: PreparedRun,
     on_start: Callable[[str, Mapping[str, Any]], None] | None = None,
@@ -772,10 +786,11 @@ def execute_run(
         config_root=config_root,
     )
     record_process(prepared, os.getpid())
-    return finish_run(prepared, on_start, config_root=config_root)
+    return finish_run(prepared, on_start, on_command=command_recorder(prepared.run_dir), config_root=config_root)
 
 
 __all__ = [
+    "command_recorder",
     "PreparedRun",
     "RunOutcome",
     "RunRefused",

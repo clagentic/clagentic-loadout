@@ -343,8 +343,10 @@ way, writes `result.json` with state `interrupted` and exits with `128` plus the
 A foreground run records its own process in `provenance.json`, as a detached run records its
 supervisor; one whose process dies without writing a result (SIGKILL, a host restart) therefore
 reads `interrupted`, with the same exit code as a detached interrupted run, instead of "has not
-finished". Its command is not ended in that case; the run id, printed on stderr at the start,
-still finds the run. Callers that run the verb in a pipeline, such as a `push.verify` check,
+finished". A foreground run also records each command it starts in `command-process.json`, as a
+detached supervisor does, so a running one reads phase `command` with the command's pid and
+liveness, and an interrupted one names the command that may have outlived it. Its command is not
+ended in that case; the run id, printed on stderr at the start, still finds the run. Callers that run the verb in a pipeline, such as a `push.verify` check,
 see that line as soon as it is printed, and a check that times out has its whole process tree
 ended, including the test command.
 
