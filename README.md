@@ -138,7 +138,9 @@ the next tier only if the current one is unusable:
 
 The venv tier installs each release into its own virtualenv, `<data-dir>/venvs/<id>` (the
 source commit sha for a git checkout), verifies it (every console script must exit 0 on
-`--help`), and only then repoints the `<data-dir>/venv` symlink at it with a single
+`--help`, `pip check` must pass, and every declared dependency and module must import in the
+release's interpreter; `clagentic-loadout --check-install` runs that import check on demand),
+and only then repoints the `<data-dir>/venv` symlink at it with a single
 atomic rename. The console-script symlinks in the bin dir target `<data-dir>/venv/bin/<name>`
 and never change, so a verb running while an install proceeds sees either the old release
 or the new one, never a half-written one. The previous release is kept for processes still

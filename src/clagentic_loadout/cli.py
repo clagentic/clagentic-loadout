@@ -363,12 +363,19 @@ def _print_help() -> None:
         "",
         f"Usage: {_PROG} <verb> [<subverb>] [args...]",
         f"       {_PROG} --help | --version | --source-commit",
+        f"       {_PROG} --check-install [--json]",
         "",
         "--source-commit prints the commit this install was built from as",
         "commit=<40-hex sha|unknown> and dirty=<true|false|unknown> lines. It",
         "reads a record scripts/install.sh writes into each venv-tier release;",
         "an editable install, an uninstalled checkout or a source without git",
         "metadata reports unknown. Always exits 0.",
+        "",
+        "--check-install is a read-only check that every declared dependency is",
+        "installed and imports, every module imports and the schema validator",
+        "resolves, in the interpreter running this command. It lists each",
+        "dependency with its import status (one JSON object with --json) and",
+        "exits 0 when the install is complete, 65 when it is not.",
         "",
         "Verbs:",
     ]
@@ -459,6 +466,11 @@ def main(argv: list[str] | None = None) -> int:
     if argv[0] == "--source-commit":
         print(get_source_commit().render())
         return 0
+
+    if argv[0] == "--check-install":
+        from clagentic_loadout._install_check import main as check_install_main
+
+        return check_install_main(argv[1:])
 
     if argv[0] in _GROUPED_VERBS:
         group_rc = _group_entry(argv[0], argv[1:])
