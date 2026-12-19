@@ -10,6 +10,7 @@ import errno
 import fcntl
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -17,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from _repo_test_support import make_repo, profile_text, wait_for_file
+from _repo_test_support import git, make_repo, profile_text, wait_for_file
 
 from clagentic_loadout.repo_test import exits, liveness, locks, store
 from clagentic_loadout.repo_test.spec import TestBlockError, parse_test_block
@@ -383,7 +384,46 @@ def test_a_run_waiting_for_a_lock_is_charged_to_its_wait_budget_not_its_timeout(
     assert latest.returncode == exits.EXIT_NO_RUNS
 
 
-_BUDGET_CONFIG = "test:\n  lock_wait_seconds: {value}\n"
+# What happens to the checkout of a detached run while it is queued behind a held host slot:
+# removed, or moved on to another commit under --expect-head. Either way the run ends without
+# spawning and names what it found. Columns: the change, fragments of the problem.
+_CHANGED_WHILE_QUEUED_ROWS = [
+    pytest.param("remove", ["no longer exists", "repo"], id="a-removed-checkout-is-named-not-the-sandbox"),
+    pytest.param("move-head", ["expected head", "is now at"], id="a-moved-head-names-expected-and-found"),
+]
+
+
+@pytest.mark.parametrize("change,fragments", _CHANGED_WHILE_QUEUED_ROWS)
+def test_a_checkout_changed_while_its_run_waits_for_the_host_slot_ends_the_run_unstarted(
+    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch, change: str, fragments: list[str]
+) -> None:
+    monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, "1")
+    repo = _repo(tmp_path / "repo")
+    expected = git(repo, "rev-parse", "HEAD")
+    held_slot = locks.Held()
+    locks.acquire_host_slot(held_slot, reports, 1, None)
+    try:
+        _, queued = _verb_json("run", "full", "--detach", "--expect-head", expected, "--repo-root", str(repo))
+        _until_phase(queued["run_id"], store.PHASE_QUEUED)
+        if change == "remove":
+            shutil.rmtree(repo)
+        else:
+            git(repo, "commit", "-q", "--allow-empty", "-m", "chore: move head")
+    finally:
+        held_slot.release()
+    _, final = _verb_json("report", queued["run_id"], "--wait", "60")
+
+    assert final["state"] == "not_started"
+    for fragment in fragments:
+        assert fragment in final["problem"]
+    assert "bwrap" not in final["problem"] and "command not found" not in final["problem"]
+    assert final["counts"]["collected"] == 0
+    if change == "move-head":
+        assert expected[:12] in final["problem"] and git(repo, "rev-parse", "HEAD") in final["problem"]
+        assert not (repo / "command-started.txt").exists()
+
+
+_BUDGET_CONFIG ="test:\n  lock_wait_seconds: {value}\n"
 _BUDGET_ROWS = [
     # env, config text, expected (seconds, source) or an error fragment
     (None, None, (None, "default")),
