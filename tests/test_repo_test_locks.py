@@ -366,6 +366,10 @@ def test_a_run_waiting_for_a_lock_is_charged_to_its_wait_budget_not_its_timeout(
     _, record = _verb_json("report", waiter["run_id"], "--summary")
     wait = record["lock_wait"]
     assert wait["budget_seconds"] == float(budget)
+    # The record keeps the keys it has without a queue; the position is not added to it.
+    assert set(wait) == {
+        "scope", "waited_seconds", "host_waited_seconds", "checkout_waited_seconds", "budget_seconds", "holders"
+    }
     assert wait["waited_seconds"] == pytest.approx(wait["host_waited_seconds"] + wait["checkout_waited_seconds"], abs=0.01)
     assert wait["waited_seconds"] >= float(budget)
     # Both waits were real: the host slot was waited on, and so was the checkout lock when it expired there.
@@ -482,6 +486,160 @@ def test_a_host_bound_of_zero_waits_for_nothing(tmp_path: Path, reports: Path, m
     for code, summary in results:
         assert (code, summary["state"]) == (exits.EXIT_OK, "complete")
         assert "host_waited_seconds" not in summary
+    # An unbounded host takes no ticket, so the queue was never made.
+    assert not _queue_dir(reports).exists()
+
+
+def _queue_dir(reports: Path) -> Path:
+    return reports.parent / f"{reports.name}{locks.LOCKS_DIR_SUFFIX}" / locks.QUEUE_DIR
+
+
+def _tickets(reports: Path) -> list[Path]:
+    queue = _queue_dir(reports)
+    return sorted(queue.glob(f"{locks.TICKET_PREFIX}*")) if queue.is_dir() else []
+
+
+def _until(condition, what: str, seconds: float = 30.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, f"never saw {what}"
+        time.sleep(0.02)
+
+
+# Takes the one host slot, records its label in the order log, keeps the slot until a
+# `release-<label>` file appears, then lets go. Every change to the runs queued ahead of it
+# is appended to `seen-<label>`; with a wait budget (a fifth argument, seconds) a wait that
+# runs out leaves `expired-<label>` and no slot.
+_QUEUE_WORKER = (
+    "import json, os, sys, time\n"
+    "from pathlib import Path\n"
+    "from clagentic_loadout.repo_test import locks\n"
+    "reports, label, log = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])\n"
+    "budget = float(sys.argv[4]) if len(sys.argv) > 4 else None\n"
+    "def on_wait(scope, holders, ahead):\n"
+    "    fd = os.open(log.parent / ('seen-' + label), os.O_WRONLY | os.O_APPEND | os.O_CREAT)\n"
+    "    os.write(fd, (json.dumps(ahead) + '\\n').encode())\n"
+    "    os.close(fd)\n"
+    "held = locks.Held()\n"
+    "deadline = None if budget is None else time.monotonic() + budget\n"
+    "try:\n"
+    "    locks.acquire_host_slot(held, reports, 1, deadline, holder={'run_id': label}, on_wait=on_wait)\n"
+    "except locks.LockWaitTimeout:\n"
+    "    (log.parent / ('expired-' + label)).write_text('1')\n"
+    "    raise SystemExit(0)\n"
+    "fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT)\n"
+    "os.write(fd, (label + '\\n').encode())\n"
+    "os.close(fd)\n"
+    "while not (log.parent / ('release-' + label)).exists():\n"
+    "    time.sleep(0.02)\n"
+    "held.release()\n"
+)
+
+def _ticket_numbers(reports: Path) -> dict[str, int]:
+    """Each queued run's ticket number, by label."""
+    return {
+        json.loads(ticket.read_text())["run_id"]: locks._ticket_seq(ticket) for ticket in _tickets(reports)
+    }
+
+
+# Labels in the order they ask for the slot, the one killed while it waits (or None), the
+# order the slot is then granted in (None: the order of their ticket numbers), and whether
+# they all start at once, with no wait between starts.
+_QUEUE_ROWS = [
+    pytest.param(["A", "B", "C"], None, ["A", "B", "C"], False, id="arrival-order-kept"),
+    pytest.param(["A", "B", "C"], "A", ["B", "C"], False, id="dead-waiter-skipped-and-cleaned-up"),
+    pytest.param(["A", "B", "C"], "B", ["A", "C"], False, id="dead-middle-waiter-skipped"),
+    pytest.param(list("ABCDEF"), None, None, True, id="concurrent-arrivals-granted-by-ticket-number"),
+]
+
+
+@pytest.mark.parametrize("arrivals,killed,expected,concurrent", _QUEUE_ROWS)
+def test_the_host_slot_goes_to_waiters_in_arrival_order(
+    tmp_path: Path, reports: Path, arrivals: list[str], killed: str | None, expected: list[str] | None, concurrent: bool
+) -> None:
+    log = tmp_path / "order.log"
+    holder = locks.Held()
+    locks.acquire_host_slot(holder, reports, 1, None)
+    procs: dict[str, subprocess.Popen[str]] = {}
+    try:
+        for count, label in enumerate(arrivals, start=1):
+            procs[label] = subprocess.Popen(
+                [sys.executable, "-c", _QUEUE_WORKER, str(reports), label, str(log)],
+                env=dict(os.environ),
+                text=True,
+            )
+            if not concurrent:
+                # The next one asks only once this one has queued: the arrival order is a fact.
+                _until(lambda count=count: len(_tickets(reports)) == count, f"{count} tickets")
+        if concurrent:
+            _until(lambda: len(_tickets(reports)) == len(arrivals), f"{len(arrivals)} tickets")
+            numbers = _ticket_numbers(reports)
+            assert sorted(numbers) == sorted(arrivals)
+            assert len(set(numbers.values())) == len(arrivals)
+            expected = sorted(numbers, key=numbers.__getitem__)
+        assert expected is not None
+        if killed is not None:
+            procs[killed].kill()
+            procs[killed].wait(timeout=30)
+        holder.release()
+        for index, label in enumerate(expected, start=1):
+            _until(lambda index=index: log.exists() and len(log.read_text().split()) == index, f"{label} taking the slot")
+            assert log.read_text().split() == expected[:index]
+            (tmp_path / f"release-{label}").write_text("1")
+        for label, proc in procs.items():
+            proc.wait(timeout=30)
+    finally:
+        holder.release()
+        for proc in procs.values():
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=30)
+
+    assert log.read_text().split() == expected
+    assert _tickets(reports) == []
+
+
+def test_a_wait_that_runs_out_its_budget_leaves_no_ticket_and_moves_the_queue_up(
+    tmp_path: Path, reports: Path
+) -> None:
+    log = tmp_path / "order.log"
+    holder = locks.Held()
+    locks.acquire_host_slot(holder, reports, 1, None)
+    procs: list[subprocess.Popen[str]] = []
+
+    def queue(label: str, *extra: str) -> None:
+        procs.append(
+            subprocess.Popen(
+                [sys.executable, "-c", _QUEUE_WORKER, str(reports), label, str(log), *extra],
+                env=dict(os.environ),
+                text=True,
+            )
+        )
+
+    try:
+        # The budget-limited waiter queues first, with a budget long enough that the
+        # other one is certain to be queued behind it before it runs out.
+        queue("first", "4")
+        _until(lambda: len(_tickets(reports)) == 1, "the first run's ticket")
+        queue("second")
+        _until(lambda: len(_tickets(reports)) == 2, "the second run's ticket")
+        _until(lambda: (tmp_path / "expired-first").exists(), "the first run's wait running out", seconds=60)
+        _until(lambda: len(_tickets(reports)) == 1, "the expired run's ticket gone")
+        _until(lambda: (tmp_path / "seen-second").read_text().count("\n") == 2, "the second run seeing the queue move")
+        # The second run was told of the first while it queued, and of nobody once it expired.
+        seen = [json.loads(line) for line in (tmp_path / "seen-second").read_text().splitlines()]
+        assert seen == [["first"], []]
+    finally:
+        holder.release()
+        (tmp_path / "release-second").write_text("1")
+        for proc in procs:
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=30)
+    assert log.read_text().split() == ["second"]
+    assert _tickets(reports) == []
 
 
 @pytest.mark.parametrize("value", ["two", "-1", "1.5", "99999"])

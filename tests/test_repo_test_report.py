@@ -478,6 +478,35 @@ def test_diff_base_must_be_an_explicit_existing_run_id(reports: Path, capsys: py
     assert code == exits.EXIT_BAD_RUN_ID and "20260101T000000Z-77" in err
 
 
+# What the run records while queued for the host slot (the run ids queued ahead, None when
+# it holds no place) and the position and text a reader sees.
+_QUEUE_POSITION_ROWS = [
+    pytest.param(["r1", "r2"], 3, "queue position 3, behind run r1, r2", id="two-ahead"),
+    pytest.param([], 1, "queue position 1", id="first-in-line"),
+    pytest.param(None, None, "waiting on a holder that is not recorded", id="no-place"),
+]
+
+
+@pytest.mark.parametrize("ahead,position,text", _QUEUE_POSITION_ROWS)
+def test_a_run_queued_for_the_host_slot_reports_its_position_and_the_runs_ahead(
+    reports: Path, capsys: pytest.CaptureFixture[str], ahead: list[str] | None, position: int | None, text: str
+) -> None:
+    write_unfinished_run(reports, RUNNING_ID, "/repos/alpha", alive=True)
+    store.write_wait(reports / RUNNING_ID, store.PHASE_QUEUED, scope="host", queue_ahead=ahead)
+
+    code, out, err = _report(capsys, RUNNING_ID, "--summary")
+
+    waiting = json.loads(out)["waiting_on"]
+    assert code == exits.EXIT_STILL_RUNNING or code == exits.EXIT_OK
+    assert (waiting["position"], waiting["runs_ahead"]) == (position, ahead)
+    assert text in err
+
+    # Once the run takes the slot, the record no longer says it waits.
+    store.write_wait(reports / RUNNING_ID, store.PHASE_STARTING)
+    _, out, _ = _report(capsys, RUNNING_ID, "--summary")
+    assert json.loads(out)["waiting_on"] is None
+
+
 def test_report_changes_nothing_under_the_reports_root_or_beside_it(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
