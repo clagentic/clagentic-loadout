@@ -1686,16 +1686,26 @@ def _emit_verify_records(
     commit the remote holds (create path) or the PR head the checkout was
     proven to be (update path), never a head read before commits were
     re-authored. The exit is the command's own; a run that timed out or never
-    started records -1. A write that fails is reported and leaves the gate
-    reading as not measured. *profile_items* are the completeness items the
-    verification step already read and printed; they are never read again here.
-    Returns the ids written."""
+    started records -1. A run with no test result (ended by a signal, or the
+    test verb's own no-result exit) writes no record: it measured nothing, and a
+    record of it would displace a completed pass at the same head. The gate then
+    reads as not measured, or by the completed record. A write that fails is
+    reported and leaves the gate reading as not measured. *profile_items* are the
+    completeness items the verification step already read and printed; they are
+    never read again here. Returns the ids written."""
     if not results:
         return []
     tree_sha = _tree_sha_of(project_root, head_sha)
     evidence = profile_report.evidence_ref(profile_items)
     ids: list[str] = []
     for result in results:
+        if result.no_result:
+            print(
+                f"push: push.verify check {result.name!r} ended with no result "
+                f"({result.status_label}); no verdict record was written for it",
+                file=sys.stderr,
+            )
+            continue
         record = try_emit_record(
             "push",
             gate=gate_name(KIND_PUSH_VERIFY, result.name),

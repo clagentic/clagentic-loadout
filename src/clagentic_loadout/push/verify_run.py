@@ -40,6 +40,7 @@ from clagentic_loadout.gate_verbs import is_gate_verb
 from clagentic_loadout.process_tree import end_process_tree, raise_on_termination
 from clagentic_loadout.push.push_redaction import redact_then_bound
 from clagentic_loadout.push.verify_config import VerifyEntry
+from clagentic_loadout.repo_test.exits import EXIT_UNRUNNABLE
 from clagentic_loadout.verdict_record.record import utc_timestamp
 
 #: Characters of each captured stream kept in a result. The TAIL is kept:
@@ -80,6 +81,12 @@ _SECTION_BLOCK_RE = re.compile(
     re.DOTALL | re.MULTILINE,
 )
 
+#: The test verb as a verify entry starts it, and the exit it returns when a run
+#: has no results (documented in repo_test.exits).
+_TEST_RUN_PREFIX = ("clagentic-loadout", "test", "run")
+TEST_EXIT_NO_RESULT = EXIT_UNRUNNABLE
+
+
 @dataclass(frozen=True)
 class VerifyResult:
     name: str
@@ -102,7 +109,24 @@ class VerifyResult:
         return self.exit_code == 0 and not self.timed_out and self.start_error is None
 
     @property
+    def no_result(self) -> bool:
+        """True when the command was ended before it produced a test result: a
+        signal ended it (a negative exit), or it is the test verb and exited with
+        the code it uses for a run that has no results (its lock wait ran out,
+        it passed its own timeout, or it left no readable report). Such a run
+        measured nothing, so it is neither a pass nor a failure of the commit."""
+        if self.exit_code is None or self.timed_out:
+            return False
+        if self.exit_code < 0:
+            return True
+        return self.argv[:3] == _TEST_RUN_PREFIX and self.exit_code == TEST_EXIT_NO_RESULT
+
+    @property
     def status_label(self) -> str:
+        if self.no_result and self.exit_code is not None and self.exit_code < 0:
+            return f"ended by signal {-self.exit_code}, no result"
+        if self.no_result:
+            return f"exit {self.exit_code}, no result"
         if self.timed_out:
             return f"TIMEOUT after {self.timeout_seconds:g}s"
         if self.start_error is not None:

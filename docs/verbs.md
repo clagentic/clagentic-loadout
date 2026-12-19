@@ -2791,6 +2791,14 @@ Gate names come from configuration the caller already holds: reviewer roles from
 | `reviewer:<role>` | `loadout-review-post` (and so `loadout-review post`) | after a verdict post whose landed fence read back byte-identical | the `--verdict-head-sha` |
 | `pre_check:<label>`, `ci` | `loadout-merge` itself | at merge time, after the check passed, for the head about to be merged; `--report-only` writes them too | the PR's live head |
 
+A `push.verify` run that produced no test result leaves no record, so it never
+displaces a completed one at the same head: a command ended by a signal (a negative
+exit), or the test verb (`clagentic-loadout test run`) exiting `73` (its lock wait ran
+out, it passed its own timeout, or it left no report). `loadout-push` names the run on
+stderr; with no other record the gate reads as not measured and the re-measure path
+applies. A check that passed its own `timeout_seconds` is still recorded as a failure.
+Records an older release wrote with a negative exit stay failing records.
+
 A step that cannot leave a record (the store is unwritable, the remote head could
 not be read back) says so on stderr and does not undo the work it already did;
 the gate then reads as not measured. `loadout-push` never records against a head

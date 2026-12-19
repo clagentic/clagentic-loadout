@@ -4,16 +4,19 @@ update path, to the PR head the checkout was proven to be."""
 
 from __future__ import annotations
 
+import itertools
 import json
+import os
 import subprocess
 import sys
 
 import pytest
 import yaml
 
-from clagentic_loadout.push import verb
+from clagentic_loadout.push import verb, verify_run
 from clagentic_loadout.push.remote_readback import RemoteReadback
 from clagentic_loadout.verdict_record import verb as record_verb
+from clagentic_loadout.verdict_record.reader import RequiredGate, read_gates
 from clagentic_loadout.verdict_record.store import load_record, records_at_head, records_root
 from tests._support.push_verb import (  # noqa: F401, F811  (fixtures reused, not redefined)
     RecordingTokenProvider as _RecordingTokenProvider,
@@ -260,6 +263,55 @@ class TestUpdatePath:
         (record,) = records_at_head(records_root(), head).records
         assert record.exit == 4
         assert sent == []
+
+    _KILLED = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
+
+    # (first run, second run, status the merge gate's reader gives at the head, records left)
+    # "pass"/"fail"/"killed" are commands; "no-result" is the test verb exiting 73.
+    @pytest.mark.parametrize(
+        "first,second,status,records",
+        [
+            ("pass", "killed", "measured", 1),
+            (None, "killed", "not-measured", 0),
+            ("pass", "no-result", "measured", 1),
+            (None, "no-result", "not-measured", 0),
+            ("pass", "fail", "failed", 2),
+        ],
+    )
+    def test_a_run_with_no_result_never_displaces_a_completed_one(
+        self, repo_with_remote, monkeypatch, tmp_path, first, second, status, records
+    ):
+        repo, _remote = repo_with_remote
+        head = _git(repo, "rev-parse", "HEAD")
+        stub_dir = tmp_path / "stub-bin"
+        stub_dir.mkdir()
+        stub = stub_dir / "clagentic-loadout"
+        stub.write_text("#!/bin/sh\nexit 73\n", encoding="utf-8")
+        stub.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{stub_dir}{os.pathsep}{os.environ['PATH']}")
+        # Each timestamp is a second later than the last, so "newest" is by order of run.
+        ticks = itertools.count()
+        monkeypatch.setattr(
+            verify_run, "utc_timestamp", lambda: f"2026-01-01T00:00:{next(ticks):02d}Z"
+        )
+        commands = {
+            "pass": [PY, "-c", "pass"],
+            "fail": [PY, "-c", "raise SystemExit(4)"],
+            "killed": [PY, "-c", self._KILLED],
+            "no-result": ["clagentic-loadout", "test", "run", "impacted"],
+        }
+        for run in (first, second):
+            if run is None:
+                continue
+            _write_verify(repo, [{"name": "unit", "argv": commands[run], "timeout_seconds": 30}])
+            self._update(repo, monkeypatch, head, [])
+
+        stored = records_at_head(records_root(), head).records
+        assert len(stored) == records
+        readings, _skipped = read_gates(
+            records_root(), [RequiredGate("push.verify:unit")], head
+        )
+        assert readings[0].status == status
 
     def test_a_checkout_that_is_not_the_pr_head_records_nothing(
         self, repo_with_remote, monkeypatch, capsys
