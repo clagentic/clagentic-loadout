@@ -74,11 +74,27 @@ def test_a_timeout_ends_a_child_the_command_started_in_its_own_session(tmp_path:
     assert pid_is_gone(int(wait_for_file(pidfile)))
 
 
-def test_a_command_that_is_not_found_is_reported_without_an_exit_code(tmp_path: Path) -> None:
-    outcome = _run(tmp_path, ["/nonexistent/loadout-test-command"])
+# A spawn FileNotFoundError names what is actually missing: the executable, or the working directory.
+_NOT_FOUND_ROWS = [
+    pytest.param(False, "command not found", "loadout-test-command", id="missing-executable"),
+    pytest.param(True, "working directory not found", "gone-checkout", id="missing-working-directory"),
+]
+
+
+@pytest.mark.parametrize("remove_cwd,fragment,named", _NOT_FOUND_ROWS)
+def test_a_command_that_is_not_found_is_reported_without_an_exit_code(
+    tmp_path: Path, remove_cwd: bool, fragment: str, named: str
+) -> None:
+    cwd = tmp_path / "gone-checkout"
+    cwd.mkdir()
+    if remove_cwd:
+        cwd.rmdir()
+    # An executable that exists, so only the working directory can be what is missing.
+    argv = [sys.executable, "-c", "pass"] if remove_cwd else ["/nonexistent/loadout-test-command"]
+    outcome = run_command(argv, cwd, tmp_path / "log.txt", None)
 
     assert outcome.exit_code is None
-    assert "command not found" in (outcome.problem or "")
+    assert fragment in (outcome.problem or "") and named in (outcome.problem or "")
     assert outcome.process_uids == frozenset()
 
 

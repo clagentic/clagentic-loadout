@@ -128,6 +128,10 @@ def run_command(
                 if not stopped:
                     watcher.stop()
     except FileNotFoundError:
+        # Popen raises this for a missing working directory as well as a missing
+        # executable; name the one that is actually missing.
+        if not cwd.is_dir():
+            return CommandOutcome(None, f"working directory not found: {str(cwd)!r} (command {argv[0]!r} was not started)")
         return CommandOutcome(None, f"command not found: {argv[0]!r} (working directory {str(cwd)!r})")
     except OSError as exc:
         return CommandOutcome(None, f"cannot run {argv[0]!r}: {exc}")

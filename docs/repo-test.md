@@ -223,6 +223,12 @@ ran out, `waited_seconds` the total, the holders last seen). Every gate that req
   runs out and when it exits. With no bound (`0`), and for runs that take no host slot, no ticket
   is taken. A run of a version without tickets takes none and can still pass the queue until
   every lane runs the newer version.
+- **The checkout is checked again after the wait.** Once a run holds its locks and before its
+  prepare step or command starts, it confirms its checkout still exists and, when started with
+  `--expect-head`, is still at that head. If not, it ends `not_started` (exit `73`) with a problem
+  naming the checkout and the head found, and spawns nothing. A spawn that fails because the
+  working directory is missing says so and names the directory; one that fails because the
+  executable is missing names the executable.
 
 Each lock file has a `.holder` record beside it, written after the lock is taken and removed when
 it is released. It names the run that holds the lock (run id, pid, start identity, repo name,

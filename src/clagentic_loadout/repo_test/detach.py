@@ -64,6 +64,7 @@ def _job_of(prepared: PreparedRun) -> str:
             "lock_wait_seconds": prepared.lock_wait_seconds,
             "lock_wait_source": prepared.lock_wait_source,
             "repo_name": prepared.repo_name,
+            "expect_head": prepared.expect_head,
         }
     )
 
@@ -91,6 +92,7 @@ def _prepared_of(job: str) -> PreparedRun:
         lock_wait_seconds=data.get("lock_wait_seconds"),
         lock_wait_source=data.get("lock_wait_source") or "default",
         repo_name=data.get("repo_name") or "",
+        expect_head=data.get("expect_head"),
         # The supervisor prints no summary, so it has no use for the provenance.
         recorded={},
     )

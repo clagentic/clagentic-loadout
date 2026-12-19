@@ -199,6 +199,8 @@ class PreparedRun:
     lock_wait_source: str = "default"
     # The repository's name as a waiter sees it in this run's holder record.
     repo_name: str = ""
+    # The head the caller expects the checkout to still be at once the run has its locks.
+    expect_head: str | None = None
 
 
 def prepare_run(
@@ -315,7 +317,26 @@ def prepare_run(
         lock_wait_seconds=lock_wait,
         lock_wait_source=lock_wait_source,
         repo_name=str(repo_name),
+        expect_head=expect_head,
     )
+
+
+def _checkout_problem(prepared: PreparedRun) -> str | None:
+    """Why the checkout of a run that has just taken its locks is no longer the one it
+    was prepared against, or None when it is unchanged. The wait for a lock can be long,
+    and a checkout can be removed or moved on meanwhile."""
+    root = prepared.root
+    if not root.is_dir():
+        return f"the checkout {str(root)!r} no longer exists; the tests were not run"
+    if prepared.expect_head is None:
+        return None
+    found = provenance.current_head(root)
+    if found is None or not found.startswith(prepared.expect_head.lower()):
+        return (
+            f"expected head {prepared.expect_head!r} but the checkout {str(root)!r} is now at "
+            f"{found or 'an unreadable head'}; the tests were not run"
+        )
+    return None
 
 
 def _lock_wait_problem(exc: locks.LockWaitTimeout, prepared: PreparedRun, total_waited: float) -> str:
@@ -484,6 +505,8 @@ def finish_run(
     timed_out = False
     # Set when the wait for a lock passed the lock wait budget: the run never started.
     lock_wait_expired: dict[str, Any] | None = None
+    # Set when the checkout was gone or moved by the time the locks were taken.
+    checkout_changed = False
     waited_seconds = 0.0
     host_waited_seconds = 0.0
     held = locks.Held()
@@ -558,6 +581,12 @@ def finish_run(
         except locks.LockError as exc:
             prepare_failed = True
             problem = f"{exc}; the tests were not run"
+        if not prepare_failed:
+            checkout_problem = _checkout_problem(prepared)
+            if checkout_problem is not None:
+                prepare_failed = True
+                checkout_changed = True
+                problem = checkout_problem
         if not prepare_failed:
             # Before any spawn, so a reader never sees "not started" while a command may exist.
             starting_problem = store.write_wait(run_dir, store.PHASE_STARTING)
@@ -665,7 +694,7 @@ def finish_run(
     if cleanup_problem is not None:
         problem = f"{problem}; {cleanup_problem}" if problem else cleanup_problem
 
-    if lock_wait_expired is not None:
+    if lock_wait_expired is not None or checkout_changed:
         # Nothing ran: `timed_out` would say a command passed its limit.
         state, code = store.STATE_NOT_STARTED, exits.EXIT_UNRUNNABLE
     elif timed_out:

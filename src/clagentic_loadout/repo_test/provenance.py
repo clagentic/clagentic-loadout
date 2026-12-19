@@ -82,6 +82,12 @@ def resolve_commit(root: Path, revision: str) -> str | None:
     return sha if sha and FULL_SHA_RE.match(sha) else None
 
 
+def current_head(root: Path) -> str | None:
+    """The full SHA of HEAD in the work tree at *root*, or None when it cannot be read."""
+    head = _git(root, "rev-parse", "HEAD")
+    return head if head and FULL_SHA_RE.match(head) else None
+
+
 def toplevel(root: Path) -> str | None:
     """The resolved top-level path of the git work tree holding *root*, or None
     when *root* is not inside one."""
@@ -110,4 +116,4 @@ def collect(root: Path, base_sha: str | None = None) -> dict[str, Any]:
     }
 
 
-__all__ = ["PROVENANCE_SCHEMA", "collect", "remote_parts", "resolve_commit", "toplevel"]
+__all__ = ["PROVENANCE_SCHEMA", "collect", "current_head", "remote_parts", "resolve_commit", "toplevel"]
