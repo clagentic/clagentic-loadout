@@ -349,6 +349,43 @@ def test_a_foreground_run_whose_process_was_killed_reads_interrupted_like_a_deta
     assert code != exits.EXIT_BAD_RUN_ID
 
 
+def test_a_foreground_run_reads_phase_command_with_its_live_command_pid_mid_run(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The same entry point `loadout-push` runs for a verify check: `test run` with no --detach.
+    verb, run_dir, command_pids = _start_foreground(tmp_path, reports)
+    try:
+        code, summary, _ = _call(capsys, "report", run_dir.name, "--summary")
+    finally:
+        verb.kill()
+        verb.communicate(timeout=_WAIT)
+        for pid in command_pids:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    assert (code, summary["state"], summary["phase"]) == (exits.EXIT_OK, store.STATE_RUNNING, store.PHASE_COMMAND)
+    command = summary["processes"]["command"]
+    assert (command["pid"], command["alive"], command["state"]) == (command_pids[0], True, "running")
+
+
+def test_a_killed_foreground_run_names_its_command_and_does_not_say_it_was_unrecorded(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    verb, run_dir, command_pids = _start_foreground(tmp_path, reports)
+    os.kill(verb.pid, signal.SIGKILL)
+    verb.communicate(timeout=_WAIT)
+    try:
+        code, summary, _ = _call(capsys, "report", run_dir.name, "--summary")
+    finally:
+        for pid in command_pids:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    assert (code, summary["state"]) == (exits.EXIT_OK, store.STATE_INTERRUPTED)
+    assert summary["processes"]["command"]["pid"] == command_pids[0]
+    assert "was not recorded" not in json.dumps(summary)
+
+
 @pytest.mark.parametrize("state", [store.STATE_COMPLETE, store.STATE_UNRUNNABLE, store.STATE_TIMED_OUT, store.STATE_STOPPED])
 def test_stop_on_a_run_that_has_ended_prints_its_state_and_changes_nothing(
     reports: Path, capsys: pytest.CaptureFixture[str], state: str

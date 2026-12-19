@@ -24,15 +24,19 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from clagentic_loadout.process_tree import end_process_tree, raise_on_termination
-from clagentic_loadout.repo_test import exits, liveness, store
-from clagentic_loadout.repo_test.run_cmd import PreparedRun, RunRefused, finish_run, record_process
+from clagentic_loadout.repo_test import exits, store
+from clagentic_loadout.repo_test.run_cmd import (
+    PreparedRun,
+    RunRefused,
+    command_recorder,
+    finish_run,
+    record_process,
+)
 from clagentic_loadout.repo_test.spec import REPORT_JUNIT, TIMEOUT_FROM_DEFAULT
-from clagentic_loadout.review.atomic_io import write_json_atomic
 
 _SUPERVISOR_MODULE = "clagentic_loadout.repo_test.detach"
 
@@ -135,18 +139,6 @@ def start_detached(prepared: PreparedRun) -> dict[str, Any]:
     }
 
 
-def _command_recorder(run_dir: Path) -> Callable[[int], None]:
-    """A callback that records each command the supervisor starts, so `test stop`
-    can reach the command's own session. A failed write raises OSError, which
-    ``finish_run`` keeps going past and names in the run's result (``record_problems``):
-    without the record stop exits 78 rather than guessing at the command."""
-
-    def record(pid: int) -> None:
-        write_json_atomic(run_dir / store.COMMAND_FILE, liveness.capture_identity(pid))
-
-    return record
-
-
 def main(argv: list[str] | None = None) -> int:
     """The supervisor: run one prepared run to its recorded result."""
     args = sys.argv[1:] if argv is None else argv
@@ -156,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         prepared = _prepared_of(args[0])
         with raise_on_termination():
-            finish_run(prepared, on_command=_command_recorder(prepared.run_dir))
+            finish_run(prepared, on_command=command_recorder(prepared.run_dir))
     except RunRefused as exc:
         print(f"clagentic-loadout test: {exc}", file=sys.stderr)
         return exc.code
