@@ -308,6 +308,45 @@ def test_a_multi_line_message_prints_as_one_physical_line_and_round_trips(world,
         ]
 
 
+#: One row per --max-changed-files input: (flags, expected cap on the merge lines or None).
+CAP_ROWS = {
+    "cap-given": (["--max-changed-files=120"], 120),
+    "cap-absent": ([], None),
+}
+
+
+@pytest.mark.parametrize("row", CAP_ROWS)
+def test_the_cap_is_printed_on_the_merge_lines_only_and_the_consumer_parses_it(world, capsys, row):
+    flags, cap = CAP_ROWS[row]
+    _, plain, _ = world.procedure(capsys)
+    code, payload, err = world.procedure(capsys, *flags)
+    assert code == 0, err
+    tokens = tokens_of(payload)
+    parser = merge_verb._build_arg_parser()
+    for step, line in tokens.items():
+        if step in ("merge_check", "merge"):
+            parsed = parser.parse_args(line[1:])
+            default = parser.parse_args(tokens_of(plain)[step][1:]).max_changed_files
+            assert parsed.max_changed_files == (default if cap is None else cap)
+            assert ("--max-changed-files" in line) == (cap is not None)
+        else:
+            assert "--max-changed-files" not in line
+    if cap is None:
+        assert payload["lines"] == plain["lines"]
+    else:
+        assert tokens["merge_check"] == [*tokens["merge"], "--report-only"]
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "abc"])
+def test_a_cap_that_is_not_a_positive_integer_is_a_usage_error_naming_flag_and_value(
+    world, capsys, bad
+):
+    code, payload, err = world.procedure(capsys, f"--max-changed-files={bad}")
+    assert code == procedure_verb.EXIT_USAGE and payload == {}
+    assert "--max-changed-files" in err and repr(bad) in err
+    assert world.requests == []
+
+
 def test_the_authority_set_comes_from_the_trusted_mapping_or_the_default(world, capsys):
     # Built-in default: no user-level file at all.
     (world.cfg / "config.yaml").unlink()

@@ -132,6 +132,20 @@ class ProcedureVerbError(Exception):
         self.code = code
 
 
+def _positive_int(text: str) -> int:
+    """The ``--max-changed-files`` value: a positive integer, refused here so no
+    unusable cap is printed into a line that is run verbatim later."""
+    try:
+        number = int(text)
+    except ValueError:
+        number = 0
+    if number <= 0:
+        raise argparse.ArgumentTypeError(
+            f"--max-changed-files must be a positive integer, got: {text!r}"
+        )
+    return number
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="loadout-merge-procedure",
@@ -208,6 +222,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--merge-message=<line> argument, which loadout-merge joins back with newlines.",
     )
     parser.add_argument(
+        "--max-changed-files",
+        type=_positive_int,
+        default=None,
+        help="Print --max-changed-files N on the merge and merge-check lines, so a merge "
+        "run as printed carries a diff-size cap other than loadout-merge's default. "
+        "A positive integer; absent, no cap flag is printed.",
+    )
+    parser.add_argument(
         "--delete-branch",
         action="store_true",
         default=False,
@@ -246,6 +268,7 @@ class Plan:
     merge_method: str
     merge_message: str = ""
     delete_branch: bool = False
+    max_changed_files: int | None = None
     base_url: str | None = None
     rulings: tuple[dict[str, Any], ...] = ()
 
@@ -284,9 +307,14 @@ def build_lines(plan: Plan) -> list[dict[str, str]]:
         if plan.merge_message
         else []
     )
+    cap = (
+        ["--max-changed-files", str(plan.max_changed_files)]
+        if plan.max_changed_files is not None
+        else []
+    )
     merge = [
         "loadout-merge", *common, "--expected-head-sha", plan.head_sha, *required, *authorized,
-        "--merge-method", plan.merge_method, *message, "--repo-path", plan.repo_path, *base,
+        "--merge-method", plan.merge_method, *message, *cap, "--repo-path", plan.repo_path, *base,
     ]
     close = ["loadout-close-pr", *common, *authorized]
     if plan.delete_branch:
@@ -541,7 +569,7 @@ def _run(
         head_sha=head_sha, repo_path=args.repo_path, required_roles=required,
         authorized_roles=authorized, merge_method=args.merge_method,
         merge_message=args.merge_message, delete_branch=args.delete_branch,
-        base_url=base_url, rulings=tuple(rulings),
+        max_changed_files=args.max_changed_files, base_url=base_url, rulings=tuple(rulings),
     )
     payload = {
         "result": "procedure",
