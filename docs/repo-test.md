@@ -216,6 +216,13 @@ ran out, `waited_seconds` the total, the holders last seen). Every gate that req
   more at once, so two lets one suite run while the next starts. `0` means no bound. A value
   that is not a whole number from 0 to 1024 is refused (exit `1`) with the value and its source
   named; nothing is run or recorded.
+- **Host slots are first-come.** A full run takes a numbered ticket in the host queue and tries
+  the slots only when no live ticket is older than its own, so across every repository and
+  checkout a later run never starts while an earlier one waits. A ticket whose process has died
+  is skipped and removed; a run removes its own when it takes a slot, when its lock wait budget
+  runs out and when it exits. With no bound (`0`), and for runs that take no host slot, no ticket
+  is taken. A run of a version without tickets takes none and can still pass the queue until
+  every lane runs the newer version.
 
 Each lock file has a `.holder` record beside it, written after the lock is taken and removed when
 it is released. It names the run that holds the lock (run id, pid, start identity, repo name,
@@ -555,7 +562,10 @@ A `running` summary carries `phase`, `waiting_on` and `processes`; an `interrupt
   its locks are taken and before a command exists, `command` once the command record names a
   live process (the prepare step counts as a command), `finishing` once the command has ended
   and the supervisor is reading its report and recording the result.
-- `waiting_on`: null unless queued; then `{scope, runs, holders, since, waited_seconds}`: `scope`
+- `waiting_on`: null unless queued; then `{scope, runs, holders, position, runs_ahead, since,
+  waited_seconds}`: `position` is the run's place in the host queue (1 is next) and `runs_ahead`
+  the run ids queued before it, both null outside the host slot wait and for a run that holds no
+  place in the queue; they are gone once the run takes the slot. `scope`
   is `host` or `checkout`, `runs` the run ids that hold the lock (null when no live holder is
   recorded), `holders` each holder's `{run_id, repo, root, started_at}` (null when none is
   recorded; a holder of an older version has the run id alone), `since` when the run began to
@@ -573,7 +583,7 @@ says `queued` and that has no command record never reached a spawn: its `process
 is `not started` and its scratch is removed like any other confirmed-gone run's.
 
 The supervisor writes `wait.json` in the run directory (`phase`, `scope`, `waiting_on`,
-`since`). A record it cannot write is named in the finished run's `record_problems`; a `queued`
+`queue_ahead`, `since`). A record it cannot write is named in the finished run's `record_problems`; a `queued`
 record that cannot be replaced is removed, so a stale one never claims that no command exists.
 The command record is written as before; a failed write there is named in `record_problems` too.
 

@@ -319,9 +319,11 @@ def write_wait(
     waiting_on: list[str] | None = None,
     since: str | None = None,
     holders: list[dict[str, str]] | None = None,
+    queue_ahead: list[str] | None = None,
 ) -> str | None:
     """Record the phase of an unfinished run. *holders* are the runs it waits on with
-    their repo and start time. Returns a problem text when the record could not be
+    their repo and start time; *queue_ahead* the run ids queued for the host slot
+    before it (None when it holds no place in that queue). Returns a problem text when the record could not be
     written, else None. A marker that cannot be replaced is removed: a stale
     ``queued`` marker would claim that no command exists while one is about to."""
     record = {
@@ -329,6 +331,7 @@ def write_wait(
         "scope": scope,
         "waiting_on": waiting_on,
         "holders": holders,
+        "queue_ahead": queue_ahead,
         "since": since or datetime.now(timezone.utc).isoformat(),
     }
     try:
@@ -418,10 +421,14 @@ def _phase_of(run_dir: Path, command: Mapping[str, Any]) -> tuple[str, dict[str,
     if wait is not None and wait["phase"] == PHASE_QUEUED and command["state"] == COMMAND_NOT_STARTED:
         runs = wait.get("waiting_on")
         holders = wait.get("holders")
+        ahead = wait.get("queue_ahead")
+        ahead = ahead if isinstance(ahead, list) else None
         return PHASE_QUEUED, {
             "scope": wait.get("scope"),
             "runs": runs if isinstance(runs, list) else None,
             "holders": holders if isinstance(holders, list) else None,
+            "position": None if ahead is None else len(ahead) + 1,
+            "runs_ahead": ahead,
             "since": wait.get("since"),
             "waited_seconds": _seconds_since(wait.get("since")),
         }

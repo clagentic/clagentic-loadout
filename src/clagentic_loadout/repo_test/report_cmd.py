@@ -359,6 +359,12 @@ def describe_progress(run: RunRecord) -> str | None:
             runs = waiting.get("runs")
             who = f"run {', '.join(runs)}" if runs else "a holder that is not recorded"
             parts.append(f"waiting on {who} for the {waiting.get('scope')} lock")
+            if waiting.get("position") is not None:
+                ahead = waiting.get("runs_ahead") or []
+                parts.append(
+                    f"queue position {waiting['position']}"
+                    + (f", behind run {', '.join(ahead)}" if ahead else "")
+                )
             for holder in waiting.get("holders") or []:
                 parts.append(
                     f"holder {holder.get('run_id')} repo {holder.get('repo') or 'unknown'} "

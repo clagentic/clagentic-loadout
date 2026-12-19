@@ -490,7 +490,7 @@ def finish_run(
         if problem is not None and problem not in record_problems:
             record_problems.append(problem)
 
-    def on_wait(scope: str, holders: list[dict[str, str]]) -> None:
+    def on_wait(scope: str, holders: list[dict[str, str]], ahead: list[str] | None) -> None:
         note_problem(
             store.write_wait(
                 run_dir,
@@ -499,6 +499,7 @@ def finish_run(
                 waiting_on=[item["run_id"] for item in holders] or None,
                 since=queued_since,
                 holders=holders or None,
+                queue_ahead=ahead,
             )
         )
 

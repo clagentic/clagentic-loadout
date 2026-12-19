@@ -482,6 +482,114 @@ def test_a_host_bound_of_zero_waits_for_nothing(tmp_path: Path, reports: Path, m
     for code, summary in results:
         assert (code, summary["state"]) == (exits.EXIT_OK, "complete")
         assert "host_waited_seconds" not in summary
+    # An unbounded host takes no ticket, so the queue was never made.
+    assert not _queue_dir(reports).exists()
+
+
+def _queue_dir(reports: Path) -> Path:
+    return reports.parent / f"{reports.name}{locks.LOCKS_DIR_SUFFIX}" / locks.QUEUE_DIR
+
+
+def _tickets(reports: Path) -> list[Path]:
+    queue = _queue_dir(reports)
+    return sorted(queue.glob(f"{locks.TICKET_PREFIX}*")) if queue.is_dir() else []
+
+
+def _until(condition, what: str, seconds: float = 30.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, f"never saw {what}"
+        time.sleep(0.02)
+
+
+# Takes the one host slot, records its label in the order log, keeps the slot until a
+# `release-<label>` file appears, then lets go.
+_QUEUE_WORKER = (
+    "import os, sys, time\n"
+    "from pathlib import Path\n"
+    "from clagentic_loadout.repo_test import locks\n"
+    "reports, label, log = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])\n"
+    "held = locks.Held()\n"
+    "locks.acquire_host_slot(held, reports, 1, None, holder={'run_id': label})\n"
+    "fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT)\n"
+    "os.write(fd, (label + '\\n').encode())\n"
+    "os.close(fd)\n"
+    "while not (log.parent / ('release-' + label)).exists():\n"
+    "    time.sleep(0.02)\n"
+    "held.release()\n"
+)
+
+# Labels in the order they ask for the slot, the one killed while it waits (or None), and the
+# order the slot is then granted in.
+_QUEUE_ROWS = [
+    pytest.param(["A", "B", "C"], None, ["A", "B", "C"], id="arrival-order-kept"),
+    pytest.param(["A", "B", "C"], "A", ["B", "C"], id="dead-waiter-skipped-and-cleaned-up"),
+    pytest.param(["A", "B", "C"], "B", ["A", "C"], id="dead-middle-waiter-skipped"),
+]
+
+
+@pytest.mark.parametrize("arrivals,killed,expected", _QUEUE_ROWS)
+def test_the_host_slot_goes_to_waiters_in_arrival_order(
+    tmp_path: Path, reports: Path, arrivals: list[str], killed: str | None, expected: list[str]
+) -> None:
+    log = tmp_path / "order.log"
+    holder = locks.Held()
+    locks.acquire_host_slot(holder, reports, 1, None)
+    procs: dict[str, subprocess.Popen[str]] = {}
+    try:
+        for count, label in enumerate(arrivals, start=1):
+            procs[label] = subprocess.Popen(
+                [sys.executable, "-c", _QUEUE_WORKER, str(reports), label, str(log)],
+                env=dict(os.environ),
+                text=True,
+            )
+            # The next one asks only once this one has queued: the arrival order is a fact.
+            _until(lambda count=count: len(_tickets(reports)) == count, f"{count} tickets")
+        if killed is not None:
+            procs[killed].kill()
+            procs[killed].wait(timeout=30)
+        holder.release()
+        for index, label in enumerate(expected, start=1):
+            _until(lambda index=index: log.exists() and len(log.read_text().split()) == index, f"{label} taking the slot")
+            assert log.read_text().split() == expected[:index]
+            (tmp_path / f"release-{label}").write_text("1")
+        for label, proc in procs.items():
+            proc.wait(timeout=30)
+    finally:
+        holder.release()
+        for proc in procs.values():
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=30)
+
+    assert log.read_text().split() == expected
+    assert _tickets(reports) == []
+
+
+def test_a_wait_that_runs_out_its_budget_leaves_no_ticket_and_moves_the_queue_up(
+    tmp_path: Path, reports: Path
+) -> None:
+    holder = locks.Held()
+    locks.acquire_host_slot(holder, reports, 1, None)
+    seen: list[list[str] | None] = []
+    try:
+        queued = subprocess.Popen(
+            [sys.executable, "-c", _QUEUE_WORKER, str(reports), "later", str(tmp_path / "order.log")],
+            env=dict(os.environ),
+        )
+        _until(lambda: len(_tickets(reports)) == 1, "the later run's ticket")
+        with pytest.raises(locks.LockWaitTimeout):
+            locks.acquire_host_slot(
+                locks.Held(), reports, 1, time.monotonic() + 0.3,
+                on_wait=lambda scope, holders, ahead: seen.append(ahead),
+            )
+        # The expired run's ticket is gone; the later run's is the only one left.
+        assert len(_tickets(reports)) == 1
+        assert seen[0] == ["later"]
+    finally:
+        holder.release()
+        (tmp_path / "release-later").write_text("1")
+        queued.wait(timeout=30)
 
 
 @pytest.mark.parametrize("value", ["two", "-1", "1.5", "99999"])
