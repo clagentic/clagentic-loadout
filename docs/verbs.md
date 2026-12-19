@@ -4137,7 +4137,8 @@ another flag to `loadout-merge`'s own 700+-line gate chain.
 ```
 loadout-merge-procedure [--caller <role>] --role <role> --platform <p> --repo <owner/name> --pr <n>
     --repo-path <dir> [--git-host-base-url <url>] [--merge-method merge|squash|rebase]
-    [--merge-message <text>] [--delete-branch] [--rulings <file>] [--out <file>]
+    [--merge-message <text>] [--max-changed-files <n>] [--delete-branch] [--rulings <file>]
+    [--out <file>]
 ```
 
 Prints the release step of one pull request as finished command lines, and runs none of them. It
@@ -4154,7 +4155,7 @@ and `lines`, an ordered list of `{step, line}`:
 | --- | --- |
 | `head` | `loadout-git-host-api --caller <role> GET <the pull request's API path>`: the re-read of the head just before the lines below run (on GitHub the absolute API URL, on Forgejo the path, with `--git-host-base-url` when given) |
 | `merge_check` | `loadout-merge ... --report-only`: the merge line, run through the whole gate without merging |
-| `merge` | `loadout-merge --role --platform --repo --pr --expected-head-sha <head_sha>`, one `--required-reviewer` per role, one `--authorized-role` per role, `--merge-method`, one `--merge-message=<line>` per line of the message when given, `--repo-path` |
+| `merge` | `loadout-merge --role --platform --repo --pr --expected-head-sha <head_sha>`, one `--required-reviewer` per role, one `--authorized-role` per role, `--merge-method`, one `--merge-message=<line>` per line of the message when given, `--max-changed-files <n>` only when this verb was given it, `--repo-path` |
 | `post_merge` | `loadout-post-merge --role --platform --repo --pr`, each `--authorized-role`, `--repo-path` |
 | `close` | `loadout-close-pr --role --platform --repo --pr`, each `--authorized-role`, `--delete-branch` only when this verb was given it |
 | `ruling` | one per `--rulings` entry, in file order: `loadout-ruling record --role --platform --repo --pr`, the entry's values, one `--required-reviewer` per role, `--repo-path`, `--head <head_sha>` |
@@ -4189,6 +4190,11 @@ the merge line stays one physical line. `loadout-merge --merge-message` is repea
 joined with a newline in the order given, and a single use is sent as given. The text is the merge
 commit body (on Forgejo, `MergeMessageField`; on GitHub, `commit_message`); the subject comes from the
 pull request title.
+
+**Diff-size cap.** `--max-changed-files N` (a positive integer; zero, a negative number or a
+non-integer exits **1** naming the flag and the value) is printed as `--max-changed-files N` on the
+merge and merge-check lines only, so a merge run as printed carries a cap other than `loadout-merge`'s
+default. Absent, no cap flag is printed and every line is unchanged.
 
 **`--rulings FILE`** is a JSON array of objects with `fence_comment` (an integer), `fingerprint`,
 `kind` (one of `loadout-ruling`'s kinds), `rationale`, `requested_by` and `source_ref`, and optionally
