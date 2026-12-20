@@ -957,7 +957,9 @@ _release_id() {
     echo "$_rid"
 }
 
-# 0 when every console script in the venv dir $1 exits 0 on --help. When
+# 0 when every console script in the venv dir $1 exits 0 on --help and the
+# release is a complete install (pip check, every declared dependency and every
+# module import in its interpreter; see clagentic_loadout/_install_check.py). When
 # SCRIPT_NAMES_DECLARED=1 (names read from pyproject) every name must exist --
 # a missing declared script is a failure; with the hard-coded fallback list
 # absent names are skipped but at least one must be present. --help is the one
@@ -982,6 +984,28 @@ _verify_release() {
     done
     if [ "$_seen" -eq 0 ]; then
         echo "$PROG: verification failed: no console script from [$SCRIPT_NAMES] found in $_vdir/bin." >&2
+        return 1
+    fi
+    # --help imports none of the lazily imported dependencies (the schema
+    # validator loads on first use), so a release missing one passes the loop
+    # above. Check the declared dependencies and every module in the release's
+    # own interpreter; -I keeps the caller's environment out of the check.
+    _vpy="$_vdir/bin/python3"
+    if [ ! -x "$_vpy" ]; then
+        _vpy="$_vdir/bin/python"
+    fi
+    if [ ! -x "$_vpy" ]; then
+        echo "$PROG: verification failed: no interpreter in $_vdir/bin." >&2
+        return 1
+    fi
+    if ! _vout="$("$_vpy" -I -m pip check 2>&1)"; then
+        echo "$PROG: verification failed: pip check reports broken requirements in $_vdir:" >&2
+        echo "$_vout" >&2
+        return 1
+    fi
+    if ! _vout="$("$_vpy" -I -m clagentic_loadout._install_check 2>&1)"; then
+        echo "$PROG: verification failed: $_vdir is not a complete install:" >&2
+        echo "$_vout" >&2
         return 1
     fi
     return 0

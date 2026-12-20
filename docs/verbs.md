@@ -4636,6 +4636,31 @@ dirty=false
 - Programmatic readers should parse the `--source-commit` output (two `key=value`
   lines); there is no other supported read path.
 
+#### Checking an install is complete: `clagentic-loadout --check-install [--json]`
+
+A console script's `--help` does not import the dependencies loaded on first use
+(the schema validator's `jsonschema` and `referencing`), so a release missing one
+can pass `--help` and fail later. `clagentic-loadout --check-install` is a
+read-only check, in the interpreter running it, that:
+
+- every dependency the package declares is installed and its top-level modules
+  import (the list is read from the installed distribution's metadata, so a
+  dependency added to `pyproject.toml` is checked with no change to the check; a
+  requirement whose environment marker does not apply is skipped);
+- every `clagentic_loadout` module imports; and
+- the schema validator in `clagentic_loadout.envelope` resolves.
+
+It prints each declared dependency with its installed version, import names and
+status (one JSON object with `--json`: `ok`, `package`, `dependencies`,
+`modules_checked`, `failures`). Exit `0` when complete, `65` when not, with each
+failure naming the dependency or module and the import error; an unknown option
+exits `64`.
+
+The venv-tier installer runs the same check, plus `pip check`, in each release's
+own interpreter (`python -I`) before the live link moves. A release that fails
+it, including an already-built release reused for a clean commit, is refused or
+rebuilt and never switched live as-is; `clagentic-loadout update` inherits this.
+
 ### `loadout-doctor` — deployment-conformance check suite
 
 `clagentic_loadout.doctor.cli`. **Read-only**: never mutates config, never

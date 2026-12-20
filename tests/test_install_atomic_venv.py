@@ -13,6 +13,7 @@ timestamp-pid release id and therefore a genuinely new release.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import threading
@@ -310,3 +311,105 @@ def test_missing_declared_script_fails_verification_and_release_is_rebuilt(
     assert release_2 != release_1
     assert (layout.data / "venvs" / release_2 / "bin" / "loadout-merge").is_file()
     layout.assert_bin_links_work()
+
+
+def _check_install(layout: _Layout, *flags: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(layout.live / "bin" / "clagentic-loadout"), "--check-install", *flags],
+        capture_output=True,
+        text=True,
+    )
+
+
+def _uninstall_from_release(layout: _Layout, release: str, *dists: str) -> None:
+    subprocess.run(
+        [str(layout.data / "venvs" / release / "bin" / "pip"), "uninstall", "-y", *dists],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_release_missing_declared_dependency_is_refused_and_live_untouched(
+    tmp_path: Path,
+) -> None:
+    layout = _Layout(tmp_path)
+    good = layout.install(_source_copy(tmp_path, "src-good"))
+    assert good.returncode == 0, good.stderr
+    live_before = layout.live_release()
+    releases_before = layout.releases()
+
+    # A declared dependency that installs as metadata only: every console
+    # script still exits 0 on --help, so only the dependency check can refuse it.
+    lonely = tmp_path / "lonely-dep"
+    lonely.mkdir()
+    (lonely / "pyproject.toml").write_text(
+        '[build-system]\nrequires = ["setuptools>=68"]\n'
+        'build-backend = "setuptools.build_meta"\n'
+        '[project]\nname = "lonely-dep"\nversion = "1.0"\n'
+        "[tool.setuptools]\npy-modules = []\n"
+    )
+    incomplete = _source_copy(tmp_path, "src-incomplete")
+    pyproject = incomplete / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text().replace(
+            '"cryptography>=42",', f'"cryptography>=42",\n    "lonely-dep @ {lonely.as_uri()}",'
+        )
+    )
+
+    result = layout.install(incomplete)
+
+    assert result.returncode == 3, result.stderr
+    assert "verification failed" in result.stderr
+    assert "lonely-dep" in result.stderr and "lonely_dep" in result.stderr
+    assert layout.live_release() == live_before
+    assert layout.releases() == releases_before
+
+
+def test_reused_release_missing_a_dependency_is_never_switched_live_as_is(
+    tmp_path: Path,
+) -> None:
+    layout = _Layout(tmp_path)
+    src = _git_source(tmp_path, "src-reuse")
+    first = layout.install(src)
+    assert first.returncode == 0, first.stderr
+    release_1 = layout.live_release()
+    _uninstall_from_release(layout, release_1, "jsonschema")
+
+    second = layout.install(src)
+
+    assert second.returncode == 0, second.stderr
+    assert "failed verification" in second.stderr
+    assert "jsonschema" in second.stderr
+    assert layout.live_release() != release_1
+    assert _live_python(layout, "import jsonschema, referencing") == ""
+
+
+def test_check_install_verb_lists_dependencies_on_a_complete_release(tmp_path: Path) -> None:
+    layout = _Layout(tmp_path)
+    assert layout.install(_source_copy(tmp_path, "src-complete")).returncode == 0
+
+    plain = _check_install(layout)
+    as_json = _check_install(layout, "--json")
+
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+    payload = json.loads(as_json.stdout)
+    assert as_json.returncode == 0 and payload["ok"] is True
+    declared = {dep["distribution"].lower() for dep in payload["dependencies"]}
+    assert {"jsonschema", "referencing", "pyyaml", "pyjwt", "cryptography"} <= declared
+    for name in declared:
+        assert name in plain.stdout.lower()
+
+
+def test_check_install_verb_names_a_dependency_that_does_not_import(tmp_path: Path) -> None:
+    layout = _Layout(tmp_path)
+    assert layout.install(_source_copy(tmp_path, "src-broken-dep")).returncode == 0
+    _uninstall_from_release(layout, layout.live_release(), "jsonschema")
+
+    plain = _check_install(layout)
+    as_json = _check_install(layout, "--json")
+
+    assert plain.returncode == 65
+    assert "jsonschema" in plain.stdout
+    payload = json.loads(as_json.stdout)
+    assert as_json.returncode == 65 and payload["ok"] is False
+    assert any("jsonschema" in failure for failure in payload["failures"])
