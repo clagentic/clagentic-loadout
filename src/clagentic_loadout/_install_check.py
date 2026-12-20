@@ -144,11 +144,18 @@ def _own_modules(package: str) -> tuple[list[str], list[str]]:
     walk_errors: list[str] = []
 
     def _on_error(name: str) -> None:
-        walk_errors.append(f"walk {name}: {sys.exc_info()[1]!r}")
+        # walk_packages imports each subpackage to descend into it and reports a
+        # failure of any exception type here. The subpackage is still yielded,
+        # so check_install's per-module import records the failure; only its
+        # children are skipped.
+        del name
 
     names = [package]
-    for info in pkgutil.walk_packages(root.__path__, prefix=f"{package}.", onerror=_on_error):
-        names.append(info.name)
+    try:
+        for info in pkgutil.walk_packages(root.__path__, prefix=f"{package}.", onerror=_on_error):
+            names.append(info.name)
+    except Exception as exc:  # an unreadable package directory ends the walk, not the check
+        walk_errors.append(f"walk {package}: {type(exc).__name__}: {exc}")
     return names, walk_errors
 
 
@@ -170,7 +177,7 @@ def check_install(package: str = PACKAGE, validator_probe: bool = True) -> Insta
 
     try:
         module_names, walk_errors = _own_modules(package)
-    except ImportError as exc:
+    except Exception as exc:  # the package's own import failed, of any exception type
         module_names, walk_errors = [], [f"import {package}: {type(exc).__name__}: {exc}"]
     failures.extend(walk_errors)
     for name in module_names:

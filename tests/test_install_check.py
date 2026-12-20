@@ -48,6 +48,14 @@ _ROWS = [
         False,
         ["synthpkg.broken", "not_a_real_module_xyz"],
     ),
+    (
+        "subpackage-import-raises-non-import-error",
+        ["synthdep>=1"],
+        "VALUE = 1\n",
+        "raise ValueError('bad subpackage value')\n",
+        False,
+        ["synthpkg.broken", "ValueError", "bad subpackage value"],
+    ),
 ]
 
 
@@ -64,7 +72,8 @@ def _build(root: Path, requires: list[str], dep_source: str | None, own_source: 
     pkg = root / "synthpkg"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("")
-    (pkg / "broken.py").write_text(own_source)
+    (pkg / "broken").mkdir()
+    (pkg / "broken" / "__init__.py").write_text(own_source)
     _dist_info(root, "synthpkg", "1.0", requires, "synthpkg")
     if dep_source is not None:
         (root / "synthdep.py").write_text(dep_source)
