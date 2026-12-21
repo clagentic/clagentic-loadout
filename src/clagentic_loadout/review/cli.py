@@ -38,6 +38,11 @@ one to post its judgement, and nothing else:
         offline, binds the caller like `post`: the review's files are staged in a
         computed directory, and `post` keeps them under the comment it verifies
         (review.stage_evidence_verb).
+  stage-inputs
+        offline, binds the caller like `post`: the files `post` is built from are
+        staged under fixed names in a computed directory, with a sha256 manifest.
+        `post` reads them only from there and takes no path for any of them
+        (review.staged_inputs).
 
 Both bind --caller to the attested invoking identity before any I/O, exactly
 like every other verb. Profiles come from deployment config
@@ -120,6 +125,7 @@ from clagentic_loadout.review import (
     procedure,
     stage_evidence_verb,
     stage_verbs,
+    staged_inputs,
 )
 from clagentic_loadout.review import verb as review_post_verb
 from clagentic_loadout.review.churn_ledger import ChurnLedgerError
@@ -269,6 +275,9 @@ EXIT_FINDINGS_INVALID = 32
 #: `post`: the spec named by --spec-hash is not in the specs store, does not
 #: verify against its hash, or the store cannot be used.
 EXIT_SPEC_UNAVAILABLE = 33
+#: `post`: an input staged by `stage-inputs` is missing or fails its manifest check;
+#: nothing was posted.
+EXIT_INPUT_NOT_STAGED = 34
 #: `stage`, `teardown`, `check-drops`, `apply-drops` and `keep-evidence`: an input
 #: is unusable (unreadable, malformed or naming nothing), and nothing was written.
 EXIT_REFUSED = 64
@@ -317,8 +326,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         epilog=(
             "Example:\n"
             "  loadout-review run --caller reviewer --repo some-owner/some-repo --pr 42\n"
+            "  loadout-review stage-inputs --caller reviewer --repo some-owner/some-repo \\\n"
+            "    --pr 42 --findings /path/to/findings.json\n"
             "  loadout-review post --caller reviewer --repo some-owner/some-repo \\\n"
-            "    --pr 42 --findings /path/to/findings.json --status clean\n"
+            "    --pr 42 --status clean\n"
             "\n"
             "`run` exit codes: 0 complete, 10 resume (run the identical command "
             "again), 20 blocked.\n"
@@ -427,16 +438,19 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "post",
         help="Post findings with the tool-constructed verdict fence and verify.",
         description="Stage and post findings; the comment body is built from "
-        "structured findings only.",
+        "structured findings only. The review's input files (findings, dropped, "
+        "scanner_input, spec_coverage, reject_justification, state, resolved_findings) are "
+        "read only from the set `loadout-review stage-inputs` staged for this caller, "
+        "repository and pull request, and a path for any of them is refused (exit 1). "
+        "A staged input that is missing or does not match its manifest is refused before "
+        f"anything is posted (exit {EXIT_INPUT_NOT_STAGED}).",
     )
     add_common(post)
     add_identity_dir_argument(post)
-    post.add_argument(
-        "--findings",
-        required=True,
-        help="Findings file: the merged output of `run`, or a JSON array of "
-        "findings (then --head-sha is required).",
-    )
+    # The seven input-file flags are declared only so a path given for one is
+    # refused with the staging step named (see review.staged_inputs).
+    for staged_input in staged_inputs.INPUTS:
+        post.add_argument(staged_input.flag, default=None, help=argparse.SUPPRESS)
     post.add_argument(
         "--status",
         default=None,
@@ -459,46 +473,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         type=str.strip,
         default=None,
         help="Head SHA the findings were produced for. Required only when "
-        "--findings is a bare array.",
+        "the staged findings are a bare array.",
     )
-    post.add_argument(
-        "--state-file",
-        default=None,
-        help="JSON object with the structured findings state to carry in the "
-        "verdict fence: 'findings_open' (id, rule_id, head), 'supersedes' "
-        "(comment id), 'cleared_claims' (id, head, evidence) and "
-        "'scanners_run' (scanner, status, reason). Rendered by the tool inside "
-        "the fence, never as body text; every field is optional. A cleared "
-        "claim's head must be this review's head.",
-    )
-    post.add_argument(
-        "--dropped",
-        default=None,
-        help="JSON file listing the candidate findings the reviewer examined "
-        "and dropped: an array (or an object with a 'dropped' array) of "
-        "objects with 'file', 'line', 'rule_id', 'message' and 'reason', and "
-        "optionally 'read_at': the revision the file was read at when the "
-        "candidate was dropped. 'read_at' and 'proven' (true only when 'read_at' "
-        "is the reviewed head; computed here, never taken from the file) are "
-        "recorded on every entry in the fence, and an unproven entry is marked in "
-        "the comment and named on stderr. Shown in a 'Dropped candidates' "
-        "section, counted in the verdict header, and copied into the fence. "
-        "Dropped candidates are never findings and do not change the verdict, "
-        "proven or not.",
-    )
-    post.add_argument(
-        "--scanner-input",
-        default=None,
-        help="JSON file of scanner results for the reviewed head (see the scanner input "
-        "schema): per scanner its status and its hits. This tool decides, from the pull "
-        "request's diff at the reviewed head, whether each hit is on a line the change adds. "
-        "An in-range hit becomes a finding with id file:line:scanner.rule that blocks "
-        "unless it is listed in --dropped with a reason; an outside-range hit is listed as "
-        "context and never blocks. Each scanner's status is recorded in the fence. A file "
-        "stamped for another head is refused. Cannot be combined with a scanners_run entry "
-        "in --state-file.",
-    )
-    post.add_argument("--resolved-findings", default=None, help=_RESOLVED_HELP)
     post.add_argument(
         "--clear",
         action="append",
@@ -519,17 +495,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Review against this sealed spec (its sha256, as printed by `loadout-spec seal`). "
         "Every finding in the findings file must then carry a 'spec_tag' of exactly one of "
-        f"{', '.join(SPEC_TAGS)}, and --spec-coverage is required. The tags and the coverage "
+        f"{', '.join(SPEC_TAGS)}, and a staged spec_coverage is required. The tags and the coverage "
         "ride in the verdict fence, and the coverage pass is recorded as a verdict record "
         "for the gate spec-coverage. Without this flag, 'spec_tag' keys are ignored and the "
         "post is exactly as it was.",
-    )
-    post.add_argument(
-        "--spec-coverage",
-        default=None,
-        help="JSON array marking each acceptance criterion of the --spec-hash spec as met or "
-        'unmet: [{"criterion": "<id>", "status": "met"|"unmet"}, ...]. It must name every '
-        "criterion of the spec exactly once. Requires --spec-hash.",
     )
     post.add_argument(
         "--reject-justification",
@@ -544,16 +513,6 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "that is or may be a secret, and the scanners the deployment requires are still "
         "required. Requires a --spec-hash spec that carries a justification.",
     )
-    post.add_argument(
-        "--reject-justification-file",
-        default=None,
-        metavar="PATH",
-        help="Like --reject-justification, with the reason read from this UTF-8 file (one "
-        "trailing newline removed), so the text never travels on a command line. The file is "
-        "the one `apply-drops --reject-reason-out` writes. Cannot be combined with "
-        "--reject-justification.",
-    )
-
     post.add_argument(
         "--profile",
         default=None,
@@ -597,6 +556,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     apply_drops.add_apply_drops_parser(subparsers)
     keep_evidence_verb.add_keep_evidence_parser(subparsers, caller_help=caller_help)
     stage_evidence_verb.add_stage_evidence_parser(subparsers, caller_help=caller_help)
+    staged_inputs.add_stage_inputs_parser(
+        subparsers, caller_help=caller_help, resolved_help=_RESOLVED_HELP
+    )
     add_evaluate_parser(subparsers)
     return parser
 
@@ -1736,6 +1698,45 @@ def _post_command(
     config_root,
     identity: Identity | None = None,
 ) -> int:
+    """`post`: its input files come only from the set `stage-inputs` staged for this
+    caller, repository and pull request, checked against the manifest and copied to a
+    private directory of this process; the readers below see those copies, never a path
+    the caller named."""
+    refusal = staged_inputs.named_path_refusal(args)
+    if refusal is not None:
+        _fail(refusal, EXIT_USAGE)
+    stage_env = staging_kwargs(identity).get("env") if identity is not None else None
+    try:
+        inputs = staged_inputs.load_staged_inputs(caller, f"{owner}/{repo}", args.pr, env=stage_env)
+    except staged_inputs.StagedInputError as exc:
+        _fail(str(exc), EXIT_INPUT_NOT_STAGED)
+    with staged_inputs.materialized(inputs) as paths:
+        staged_inputs.apply_paths(args, paths)
+        code = _post_staged(
+            args, caller, owner=owner, repo=repo, platform=platform, repo_path=repo_path,
+            token_provider=token_provider, opener=opener, identity_provider=identity_provider,
+            config_root=config_root, identity=identity,
+        )
+    if code == EXIT_OK:
+        # Consumed like the staged review body: a post that did not land keeps its set.
+        staged_inputs.remove_staged_inputs(caller, f"{owner}/{repo}", args.pr, env=stage_env)
+    return code
+
+
+def _post_staged(
+    args: argparse.Namespace,
+    caller: str,
+    *,
+    owner: str,
+    repo: str,
+    platform: str,
+    repo_path: Path,
+    token_provider,
+    opener,
+    identity_provider,
+    config_root,
+    identity: Identity | None = None,
+) -> int:
     spec_fields, spec_facts = _spec_inputs(args, config_root)
     reject_reason = _reject_reason(args, spec_facts)
     loaded_meta: dict[str, Any] = {}
@@ -2277,7 +2278,7 @@ def main(
         return stage_verbs.run_check_drops(args)
     if args.command == "apply-drops":
         return apply_drops.run_apply_drops(args)
-    if args.command in ("keep-evidence", "stage-evidence"):
+    if args.command in ("keep-evidence", "stage-evidence", "stage-inputs"):
         # Bound before any file read or store access, like `post`.
         try:
             caller, identity, _ = _fold_and_bind(args, identity_provider)
@@ -2295,6 +2296,8 @@ def main(
             return EXIT_CALLER_INVOKER_MISMATCH
         if args.command == "stage-evidence":
             return stage_evidence_verb.run_stage_evidence(args, caller=caller, env=stage_env)
+        if args.command == "stage-inputs":
+            return staged_inputs.run_stage_inputs(args, caller=caller, env=stage_env)
         return keep_evidence_verb.run_keep_evidence(args, caller=caller, config_root=config_root)
 
     try:
