@@ -274,13 +274,52 @@ def _failure_message(kind: str, failed_build: str, package: str, test: str) -> s
     return ""
 
 
+class _HeldText:
+    """The text kept for one case or build: the first half of the per-case cap, then
+    a rolling buffer of the last characters, and a count of what lay between. The end
+    of a failure's output (a panic, the final assertion) names the cause as often as
+    the start does, so neither is dropped for the other."""
+
+    def __init__(self) -> None:
+        self.head = ""
+        self.tail = ""
+        self.dropped = 0
+
+    def add(self, text: str, budget: int) -> int:
+        """Keep what the caps allow of ``text``; return the budget left. The budget
+        counts characters held, so a tail that rolls over costs nothing."""
+        head_cap = CASE_TEXT_CAP_CHARS // 2
+        tail_cap = CASE_TEXT_CAP_CHARS - head_cap
+        if not self.tail and not self.dropped:
+            take = max(min(head_cap - len(self.head), len(text), budget), 0)
+            self.head += text[:take]
+            budget -= take
+            text = text[take:]
+        if not text:
+            return budget
+        merged = self.tail + text
+        grown = min(len(merged), tail_cap) - len(self.tail)
+        final = len(self.tail) + max(min(grown, budget), 0)
+        budget -= final - len(self.tail)
+        self.dropped += len(merged) - final
+        self.tail = merged[len(merged) - final :] if final else ""
+        return budget
+
+    def assembled(self) -> str:
+        if not self.dropped:
+            return self.head + self.tail
+        return f"{self.head}...[truncated: {self.dropped} characters dropped]...{self.tail}"
+
+
 def parse_failed_cases(path: Path) -> list[FailedCase]:
     """One entry per failed case, in the order each failed, so cases sharing an id
     each keep their own entry. The text of a test is its ``Output`` events; the
     text of a package is its package-level output, and for a build failure also
     the ``build-output`` of the package that failed to build. The text is neither
     redacted nor bounded to the caps of ``repo_test.failures``; it is cut at
-    CASE_TEXT_CAP_CHARS per case and TOTAL_TEXT_CAP_CHARS in all."""
+    CASE_TEXT_CAP_CHARS per case, keeping the head and the tail around a
+    ``...[truncated: N characters dropped]...`` marker, and at TOTAL_TEXT_CAP_CHARS
+    characters held in all."""
     tracker, _ = _run(path)
     # Output is kept per run of a test, so under -count=N a failed case carries
     # only its own run's output. A second tracker replays the stream to say which
@@ -289,26 +328,14 @@ def parse_failed_cases(path: Path) -> list[FailedCase]:
     wanted_packages = {package for _, _, package, test, _, _ in tracker.failed if not test}
     wanted_builds = {build for _, _, _, _, build, _ in tracker.failed if build}
     replay = _Tracker()
-    chunks: dict[tuple[str, str, int], list[str]] = {}
-    used: dict[tuple[str, str, int], int] = {}
-    builds: dict[str, list[str]] = {}
-    build_used: dict[str, int] = {}
-    cut: set[Any] = set()
+    chunks: dict[tuple[str, str, int], _HeldText] = {}
+    builds: dict[str, _HeldText] = {}
     budget = TOTAL_TEXT_CAP_CHARS
 
-    def keep(store: dict[Any, list[str]], sizes: dict[Any, int], key: Any, text: str) -> None:
+    def keep(store: dict[Any, _HeldText], key: Any, text: str) -> None:
         nonlocal budget
-        if not text:
-            return
-        room = max(min(CASE_TEXT_CAP_CHARS - sizes.get(key, 0), budget), 0)
-        if room < len(text):
-            cut.add(key)
-        if room == 0:
-            return
-        piece = text[:room]
-        store.setdefault(key, []).append(piece)
-        sizes[key] = sizes.get(key, 0) + len(piece)
-        budget -= len(piece)
+        if text:
+            budget = store.setdefault(key, _HeldText()).add(text, budget)
 
     for event in EventReader(path):
         replay.feed(event)
@@ -316,7 +343,7 @@ def parse_failed_cases(path: Path) -> list[FailedCase]:
         if action == "build-output":
             build = _text(event, "ImportPath")
             if build in wanted_builds:
-                keep(builds, build_used, build, _text(event, "Output"))
+                keep(builds, build, _text(event, "Output"))
             continue
         if action != "output":
             continue
@@ -324,18 +351,17 @@ def parse_failed_cases(path: Path) -> list[FailedCase]:
         if test:
             run = replay.instance.get((package, test), 0)
             if (package, test, run) in wanted_tests:
-                keep(chunks, used, (package, test, run), _text(event, "Output"))
+                keep(chunks, (package, test, run), _text(event, "Output"))
         elif package in wanted_packages:
-            keep(chunks, used, (package, "", 0), _text(event, "Output"))
+            keep(chunks, (package, "", 0), _text(event, "Output"))
 
     cases: list[FailedCase] = []
     for kind, failed_id, package, test, failed_build, run in tracker.failed:
-        parts = list(chunks.get((package, test, run), ()))
-        if failed_build:
-            parts = list(builds.get(failed_build, ())) + parts
+        held = chunks.get((package, test, run))
+        parts = [held.assembled()] if held else []
+        if failed_build and failed_build in builds:
+            parts.insert(0, builds[failed_build].assembled())
         text = "".join(parts)
-        if (package, test, run) in cut or (failed_build and failed_build in cut):
-            text += "\n[output cut while the stream was read]"
         cases.append(
             FailedCase(
                 test_id=failed_id,

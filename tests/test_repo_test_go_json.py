@@ -231,25 +231,71 @@ def test_a_line_exactly_at_the_cap_is_read(tmp_path: Path, monkeypatch: pytest.M
     assert parse_go_stream(_stream(tmp_path, line)).passed == 1
 
 
-def test_failure_text_is_cut_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 30)
-    text = _events(_ev("output", "X", Output="a" * 25 + "\n"), _ev("output", "X", Output="b" * 25), _ev("fail", "X"))
+def _outputs(test: str, *pieces: str) -> list[dict[str, str]]:
+    return [_ev("output", test, Output=piece) for piece in pieces]
 
-    (case,) = parse_failed_cases(_stream(tmp_path, text))
 
-    assert case.text.startswith("a" * 25) and "[output cut while the stream was read]" in case.text
-    assert len(case.text.split("\n[output cut")[0]) == 30
+# (case cap, total cap, output pieces of case X, expected text of X)
+CUT_ROWS = [
+    (30, 1000, ["a" * 25 + "\n", "b" * 25 + "\n", "c" * 5, "panic: boom"], "a" * 15 + "...[truncated: 38 characters dropped]..." + "c" * 4 + "panic: boom"),
+    (30, 1000, ["a" * 10, "b" * 10], "a" * 10 + "b" * 10),
+    (30, 1000, ["a" * 30], "a" * 30),
+    (30, 1000, ["a" * 31], "a" * 15 + "...[truncated: 1 characters dropped]..." + "a" * 15),
+    (30, 20, ["a" * 40, "z" * 5], "a" * 15 + "...[truncated: 25 characters dropped]..." + "z" * 5),
+]
+
+
+@pytest.mark.parametrize(("case_cap", "total", "pieces", "expected"), CUT_ROWS)
+def test_failure_text_keeps_head_and_tail_and_says_what_was_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case_cap: int, total: int, pieces: list[str], expected: str
+) -> None:
+    monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", case_cap)
+    monkeypatch.setattr(go_test_json, "TOTAL_TEXT_CAP_CHARS", total)
+
+    (case,) = parse_failed_cases(_stream(tmp_path, _events(*_outputs("X", *pieces), _ev("fail", "X"))))
+
+    assert case.text == expected
+
+
+def test_a_panic_at_the_end_of_a_long_case_survives_at_the_real_cap(tmp_path: Path) -> None:
+    cap = go_test_json.CASE_TEXT_CAP_CHARS
+    lines = [f"line {n:05d} " + "x" * 80 + "\n" for n in range(cap // 50)]
+    stream = _events(*_outputs("X", *lines, "panic: the cause\n"), _ev("fail", "X"))
+
+    (case,) = parse_failed_cases(_stream(tmp_path, stream))
+
+    assert case.text.startswith("line 00000") and case.text.endswith("panic: the cause\n")
+    assert "...[truncated: " in case.text and len(case.text) < cap + 60
+
+
+def test_a_build_output_is_cut_in_the_same_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 20)
+    stream = _events(
+        {"Action": "build-output", "ImportPath": "p", "Output": "h" * 30 + "t" * 10},
+        _ev("fail", "", FailedBuild="p"),
+    )
+
+    (case,) = parse_failed_cases(_stream(tmp_path, stream))
+
+    assert case.text == "h" * 10 + "...[truncated: 20 characters dropped]..." + "t" * 10
 
 
 def test_the_total_failure_text_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(go_test_json, "TOTAL_TEXT_CAP_CHARS", 10)
-    text = _events(
-        _ev("output", "X", Output="x" * 8), _ev("fail", "X"), _ev("output", "Y", Output="y" * 8), _ev("fail", "Y")
+    monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 8)
+    stream = _events(
+        *_outputs("X", "x" * 6, "q" * 6),
+        _ev("fail", "X"),
+        *_outputs("Y", "y" * 8),
+        _ev("fail", "Y"),
+        *_outputs("Z", "z" * 8),
+        _ev("fail", "Z"),
     )
 
-    cases = parse_failed_cases(_stream(tmp_path, text))
+    cases = parse_failed_cases(_stream(tmp_path, stream))
 
-    assert sum(len(case.text.split("\n[output cut")[0]) for case in cases) == 10
+    held = sum(len(case.text.split("...[truncated")[0]) + len(case.text.rsplit("]...", 1)[-1]) if "...[truncated" in case.text else len(case.text) for case in cases)
+    assert held <= 10
 
 
 # (block, key named in the refusal or None)

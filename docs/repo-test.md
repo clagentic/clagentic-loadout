@@ -263,7 +263,9 @@ rules are:
   characters, is skipped; the stream is read line by line up to 256 MiB; at most 200000 distinct
   tests are tracked and 10000 failed cases kept, and a stream past either of those limits is
   `unrunnable`. `--failures` text is each failing test's `Output` events, cut at 6000
-  characters per case and 4 MiB in all (a cut case ends with a marker), then passed through the
+  characters per case and 4 MiB held in all. A case over its cap keeps its first 3000 characters
+  and its last 3000, with `...[truncated: N characters dropped]...` between them, so the end of
+  the output (a panic, the final assertion) survives. The text is then passed through the
   same redaction and bounds as for JUnit.
 - `test report --diff` between a `junit` run and a `go-test-json` run still prints the
   comparison and adds `report_format_note` ("ids are not comparable across report formats").
