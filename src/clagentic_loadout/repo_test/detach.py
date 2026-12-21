@@ -19,9 +19,9 @@ leaves the caller's process group but not its cgroup. With the opt-in setting
 (``CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE`` or the ``test.detach_scope`` config key) the
 supervisor is started, once, through ``systemd-run --scope`` when that command exists,
 which moves it into a transient scope of its own. Placement is decided before the spawn:
-without the command the supervisor starts plain and the process object records why the
-scope was not applied; a command that fails to start the supervisor ends the run
-unrunnable, with nothing retried. The setting is off by default and the command is
+without the command the supervisor starts plain and the process object records why; a
+command that fails to start the supervisor ends the run unrunnable, with nothing retried.
+The record claims no placement: the supervisor's own recorded cgroup says where it ran. The setting is off by default and the command is
 never required.
 
 The test command runs in a session of its own, so ending the supervisor's session
@@ -247,7 +247,7 @@ def _start_supervisor(
             "the supervisor runs in the caller's cgroup",
             file=sys.stderr,
         )
-        return _spawn(argv, prepared), {**record, "applied": False, "reason": reason}
+        return _spawn(argv, prepared), {**record, "reason": reason}
     started = datetime.now(timezone.utc)
     try:
         proc = _spawn(wrapped, prepared)
@@ -258,7 +258,7 @@ def _start_supervisor(
     failure = _scope_start_failure(proc, prepared)
     if failure is not None:
         raise unrunnable_run(prepared, started, failure)
-    return proc, {**record, "applied": True, "reason": None}
+    return proc, record
 
 
 def start_detached(prepared: PreparedRun, scope: ScopeSetting | None = None) -> dict[str, Any]:

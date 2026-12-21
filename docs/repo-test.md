@@ -554,17 +554,21 @@ to `true`, or the user-level config key `test.detach_scope` (`~/.config/clagenti
 the environment variable wins. A value that is not true or false (or `1`, `0`, `yes`, `no`, `on`,
 `off`) is refused (exit `1`) with the value and its source named; nothing is run or recorded.
 
-With the setting on, the supervisor is started once, and where is decided before it is:
+With the setting on, the supervisor is started once, and where is decided before it is. The record
+claims no placement: `supervisor_placement.cgroup`, read from the supervisor itself, is the only
+statement of where it ran.
 
 - `systemd-run` not installed: the supervisor starts plain, in the caller's cgroup. A line on stderr
-  says the scope was not applied, and the run's `process` record carries `detach_scope: {requested,
-  source, via, applied: false, reason: "systemd-run not installed"}`.
+  says so, and the run's `process` record carries `detach_scope: {requested, source, via,
+  reason: "systemd-run not installed"}`.
 - `systemd-run` installed: the supervisor starts through `systemd-run --scope` (`--user --scope`
-  unless the caller is root) and the record carries `applied: true, reason: null`;
-  `supervisor_placement.cgroup` names the scope. If that one start fails (the command cannot be
-  run, or exits nonzero before the supervisor has written any record in the run directory), the
-  run ends `unrunnable` with systemd-run's exit code and the end of its output in `problem`, exit
-  `73`. Nothing is retried and no plain supervisor is started in its place.
+  unless the caller is root) and the record carries `detach_scope: {requested, source, via}`;
+  `supervisor_placement.cgroup` names the scope when it took. If that one start fails (the command
+  cannot be run, or exits nonzero before the supervisor has written any record in the run
+  directory), the run ends `unrunnable` with systemd-run's exit code and the end of its output in
+  `problem`, exit `73`. Nothing is retried and no plain supervisor is started in its place. A
+  command that is still running with no record after ten seconds is not judged: the run goes on and
+  its cgroup field shows where it is.
 
 With the setting off the record carries no `detach_scope`, and the supervisor starts as it does
 without the feature.

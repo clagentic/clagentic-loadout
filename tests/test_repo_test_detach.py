@@ -517,18 +517,20 @@ def _failing_scope_command(tmp_path: Path) -> str:
     return str(script)
 
 
-# (setting, scope command, detach_scope.applied recorded: None for no record, "unrunnable"
-# when the scope command fails to start the supervisor): the supervisor's recorded placement
-# for a detached run, read while it runs and after it ends. Every row spawns exactly once.
+# (setting, scope command, outcome): the supervisor's recorded placement for a detached run,
+# read while it runs and after it ends. The outcome is judged from the recorded cgroup, never
+# from a claim: "off" (no detach_scope record, the caller's cgroup), "scope" (a .scope other
+# than the caller's), "not-installed" (the reason recorded, the caller's cgroup) and
+# "unrunnable" (the scope command failed to start the supervisor). Every row spawns exactly once.
 _PLACEMENT_ROWS = [
-    pytest.param(None, "real", None, id="no-setting-is-as-before"),
-    pytest.param("true", "real", True, id="on-and-available"),
-    pytest.param("true", "missing", False, id="on-and-missing"),
+    pytest.param(None, "real", "off", id="no-setting-is-as-before"),
+    pytest.param("true", "real", "scope", id="on-and-available"),
+    pytest.param("true", "missing", "not-installed", id="on-and-missing"),
     pytest.param("true", "failing", "unrunnable", id="on-and-failing"),
 ]
 
 
-@pytest.mark.parametrize("setting, command, applied", _PLACEMENT_ROWS)
+@pytest.mark.parametrize("setting, command, outcome", _PLACEMENT_ROWS)
 def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_moves_it(
     tmp_path: Path,
     reports: Path,
@@ -536,7 +538,7 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
     monkeypatch: pytest.MonkeyPatch,
     setting: str | None,
     command: str,
-    applied: bool | str | None,
+    outcome: str,
 ) -> None:
     if setting is None:
         monkeypatch.delenv(detach.DETACH_SCOPE_ENV_VAR, raising=False)
@@ -546,7 +548,7 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
         monkeypatch.setattr(detach, "_SCOPE_COMMAND", "no-such-scope-command")
     elif command == "failing":
         monkeypatch.setattr(detach, "_SCOPE_COMMAND", _failing_scope_command(tmp_path))
-    elif applied is True and not _scope_command_works():
+    elif outcome == "scope" and not _scope_command_works():
         pytest.skip("this host cannot start a transient scope with systemd-run")
     spawns: list[list[str]] = []
     real_spawn = detach._spawn
@@ -560,7 +562,7 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
     repo, go = _gated_repo(tmp_path)
     code, started, err = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
     assert len(spawns) == 1
-    if applied == "unrunnable":
+    if outcome == "unrunnable":
         # A scope command that fails to start the supervisor ends the run: nothing is retried.
         (run_dir,) = list(reports.iterdir())
         _, read, _ = _call(capsys, "report", run_dir.name, "--summary")
@@ -579,18 +581,17 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
     assert (code, done["state"]) == (exits.EXIT_OK, "complete")
     assert done["supervisor_placement"] == placement
     assert placement["parent_pid"] == os.getpid() and placement["cgroup_unavailable"] is None
-    if applied is None:
+    if outcome == "off":
         assert "detach_scope" not in placement and "scope" not in err
         assert placement["cgroup"] == own_cgroup
-    elif applied:
-        assert placement["detach_scope"]["applied"] is True
+    elif outcome == "scope":
+        assert placement["detach_scope"] == {"requested": True, "source": "environment", "via": "systemd-run"}
         assert placement["cgroup"] != own_cgroup and placement["cgroup"].endswith(".scope")
     else:
         assert placement["detach_scope"] == {
             "requested": True,
             "source": "environment",
             "via": "no-such-scope-command",
-            "applied": False,
             "reason": "no-such-scope-command not installed",
         }
         assert "not applied" in err and placement["cgroup"] == own_cgroup
