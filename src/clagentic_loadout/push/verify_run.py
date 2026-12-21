@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,7 +42,7 @@ from clagentic_loadout.process_tree import end_process_tree, raise_on_terminatio
 from clagentic_loadout.push.push_redaction import redact_then_bound
 from clagentic_loadout.push.verify_config import VerifyEntry
 from clagentic_loadout.repo_test.exits import EXIT_UNRUNNABLE
-from clagentic_loadout.verdict_record.record import utc_timestamp
+from clagentic_loadout.verdict_record.record import VerdictRecord, utc_timestamp
 
 #: Characters of each captured stream kept in a result. The TAIL is kept:
 #: the failing assertion or compiler error is at the end, not the start.
@@ -364,6 +365,22 @@ def render_skipped_section(entries: tuple[VerifyEntry, ...]) -> str:
     return _wrap_section(f"- **SKIPPED** via --skip-verify; declared checks NOT run: {names}")
 
 
+def render_reused_section(records: Sequence[VerdictRecord], head_sha: str) -> str:
+    """Section recording that no check ran because a passed verdict record
+    already exists for every declared check at *head_sha*: each line names the
+    reused record, so a reader can see exactly which earlier run vouches."""
+    lines = [f"Tested commit: {_inert(head_sha, single_line=True)}", ""]
+    lines.append("No checks were run for this change: each was already recorded as passed at this commit.")
+    lines.append("")
+    for record in records:
+        name = _inert(record.gate.partition(":")[2] or record.gate, single_line=True)
+        lines.append(
+            f"- **{name}**: PASS (reused record {_inert(record.id, single_line=True)}, "
+            f"finished {_inert(record.finished, single_line=True)})"
+        )
+    return _wrap_section("\n".join(lines))
+
+
 def _wrap_section(content: str) -> str:
     return (
         f"{VERIFICATION_SECTION_HEADING}\n{SECTION_BEGIN_MARKER}\n\n"
@@ -404,6 +421,7 @@ __all__ = [
     "build_child_env",
     "describe_command",
     "format_output_tails",
+    "render_reused_section",
     "render_skipped_section",
     "render_verification_section",
     "run_verifications",

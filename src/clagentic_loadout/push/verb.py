@@ -224,7 +224,7 @@ import sys
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from clagentic_loadout._version import get_version
@@ -321,15 +321,24 @@ from clagentic_loadout.review.profile_posture import CompletenessItem
 from clagentic_loadout.push.ratio_notice import notice_line, ratio_for_push
 from clagentic_loadout.push.verify_config import (
     InvalidVerifyConfigError,
+    VerifyEntry,
     load_verify_entries,
 )
 from clagentic_loadout.verdict_record.emit import try_emit_record
-from clagentic_loadout.verdict_record.record import KIND_PUSH_VERIFY, gate_name, utc_timestamp
+from clagentic_loadout.verdict_record.reader import passed_records_at_head
+from clagentic_loadout.verdict_record.record import (
+    KIND_PUSH_VERIFY,
+    VerdictRecord,
+    gate_name,
+    utc_timestamp,
+)
+from clagentic_loadout.verdict_record.store import records_root
 from clagentic_loadout.push.verify_run import (
     VerificationFailedError,
     VerifyResult,
     append_section,
     append_to_existing,
+    render_reused_section,
     render_skipped_section,
     render_verification_section,
     run_verifications,
@@ -1447,6 +1456,8 @@ VERIFICATION_SKIPPED_DIRTY_TREE = "skipped_dirty_tree"
 VERIFICATION_SKIPPED_NOT_PR_HEAD = "skipped_not_pr_head"
 VERIFICATION_SKIPPED_NO_NEW_COMMITS = "skipped_no_new_commits"
 VERIFICATION_SKIPPED_FLAG = "skipped_flag"
+#: No check ran: a passed record exists for every declared check at this head.
+VERIFICATION_REUSED = "reused"
 VERIFICATION_NONE = "none"
 
 
@@ -1550,6 +1561,39 @@ def _report_base_remote(
     )
 
 
+@dataclass(frozen=True)
+class _ReuseRequest:
+    """The head a caller has proven to be the one being pushed or updated, and
+    the repository it is in: the two facts a passed record must match for its
+    run to stand in for a new one."""
+
+    head_sha: str
+    owner: str
+    repo: str
+    #: A last check a caller makes only once a passed record has been found
+    #: (so the common no-record case costs nothing): true when the head is
+    #: still what it proved. None means nothing further to confirm.
+    confirm: Callable[[], bool] | None = None
+
+
+def _reusable_verify_records(
+    entries: Sequence[VerifyEntry], request: _ReuseRequest, project_root: Path
+) -> tuple[VerdictRecord, ...] | None:
+    """The passed record of every declared check at the request's head, or None
+    when any check lacks one (the checks then run as usual)."""
+    tree_sha = _tree_sha_of(project_root, request.head_sha)
+    if tree_sha is None:
+        return None
+    return passed_records_at_head(
+        records_root(),
+        [gate_name(KIND_PUSH_VERIFY, entry.name) for entry in entries],
+        request.head_sha,
+        repo=f"{request.owner}/{request.repo}",
+        tree_sha=tree_sha,
+        untrusted_roots=(project_root,),
+    )
+
+
 def _run_verification(
     project_root: Path,
     *,
@@ -1577,6 +1621,8 @@ def _run_verification_outcome(
     results_out: list[VerifyResult] | None = None,
     profile_items_out: list[CompletenessItem] | None = None,
     base_refs: Sequence[str] = (),
+    reuse: _ReuseRequest | None = None,
+    reused_out: list[VerdictRecord] | None = None,
 ) -> tuple[str | None, str, str | None]:
     """Run the repo's declared `push.verify` commands (push.verify_run) in
     *project_root* and return (body, outcome, tested sha): *body* with a
@@ -1608,6 +1654,12 @@ def _run_verification_outcome(
     (push.removed_report), before anything is skipped or run, and none
     changes the outcome.
 
+    *reuse*, when given by a caller that has proven the head is the one under
+    verification with a clean tree, lets a passed verdict record for every
+    declared check at that head stand in for a new run: nothing runs, the
+    section names each reused record, the outcome is VERIFICATION_REUSED and
+    the records go to *reused_out*. With any check lacking one, the checks run.
+
     Raises push.verify_config.InvalidVerifyConfigError for malformed config
     and push.verify_run.VerificationFailedError on the first failing check;
     both are mapped to exit codes in main().
@@ -1634,6 +1686,22 @@ def _run_verification_outcome(
             _with_section(body, render_skipped_section(entries)),
             VERIFICATION_SKIPPED_FLAG,
             None,
+        )
+    reusable = _reusable_verify_records(entries, reuse, project_root) if reuse else None
+    if reuse is not None and reusable is not None and (
+        reuse.confirm is None or reuse.confirm()
+    ):
+        print(
+            f"push: push.verify checks REUSED at {reuse.head_sha} -- passed record(s) "
+            f"{', '.join(record.id for record in reusable)}; no check was run",
+            file=sys.stderr,
+        )
+        if reused_out is not None:
+            reused_out.extend(reusable)
+        return (
+            _with_section(body, render_reused_section(reusable, reuse.head_sha)),
+            VERIFICATION_REUSED,
+            reuse.head_sha,
         )
     print(
         f"push: running {len(entries)} verification check(s) in {project_root}",
@@ -1671,6 +1739,43 @@ def _tree_sha_of(project_root: Path, head_sha: str) -> str | None:
     )
     tree = probe.stdout.strip()
     return tree if probe.returncode == 0 and _FULL_SHA_RE.match(tree) else None
+
+
+def _create_path_reuse_request(
+    args: argparse.Namespace,
+    owner: str,
+    repo: str,
+    head_sha: str | None,
+    remote_name: str,
+    branch: str,
+    project_root: Path,
+    *,
+    token: str,
+    temp_parent: str | None,
+) -> _ReuseRequest | None:
+    """The request that lets the create path reuse a passed record. Reuse is
+    confirmed only from a clean checkout whose head the remote already holds,
+    read with `git ls-remote`, never from a local tracking ref: a stale ref must
+    not stand in for the remote."""
+    if args.skip_verify or head_sha is None:
+        return None
+
+    def _remote_holds_head_from_a_clean_tree() -> bool:
+        dirty_tree = _dirty_tree(project_root)
+        if dirty_tree is None or dirty_tree.count > 0:
+            return False
+        try:
+            readback = read_remote_head(
+                remote_name, branch, project_root, token=token,
+                **temp_parent_kwargs(temp_parent),
+            )
+        except RemoteReadbackError:
+            return False
+        return readback.remote_head_sha == head_sha
+
+    return _ReuseRequest(
+        head_sha, owner, repo, confirm=_remote_holds_head_from_a_clean_tree
+    )
 
 
 def _emit_verify_records(
@@ -2603,6 +2708,7 @@ def _run_update_pr(
     verification = VERIFICATION_NONE
     verification_sha: str | None = None
     verification_record_ids: list[str] = []
+    reused_records: list[VerdictRecord] = []
     if body is not None or has_new_commits:
         body_supplied = body is not None
         run_checks = True
@@ -2624,6 +2730,13 @@ def _run_update_pr(
             verify_results: list[VerifyResult] = []
             verify_profile_items: list[CompletenessItem] = []
             tested_head = _checkout_head_sha(project_root)
+            # Reuse needs the checkout proven to be the PR head with a clean
+            # tree (the gate above) and no commit past the upstream, so the
+            # head it names is exactly what an earlier run measured.
+            reuse = (
+                _ReuseRequest(tested_head, owner, repo)
+                if tested_head and not has_new_commits else None
+            )
             try:
                 body, verification, verification_sha = _run_verification_outcome(
                     project_root, body=body, skip=args.skip_verify,
@@ -2633,6 +2746,7 @@ def _run_update_pr(
                         _report_base_remote(args, api_base, owner, repo, project_root),
                         args.base,
                     ),
+                    reuse=reuse, reused_out=reused_records,
                 )
             except VerificationFailedError:
                 # The checkout is the PR head, so a failing run is a measurement
@@ -2713,6 +2827,8 @@ def _run_update_pr(
         result["verification_sha"] = verification_sha
     if verification_record_ids:
         result["verdict_records"] = verification_record_ids
+    if reused_records:
+        result["reused_records"] = [record.id for record in reused_records]
     result.update(identity_fields or {})
     print(json.dumps(result))
     return EXIT_OK
@@ -3049,15 +3165,21 @@ def _run_create_pr(
     verify_results: list[VerifyResult] = []
     verify_profile_items: list[CompletenessItem] = []
     verified_head: str | None = None
+    reused_records: list[VerdictRecord] = []
     if not args.dry_run:
         verified_head = _checkout_head_sha(project_root)
-        body = _run_verification(
+        body, _outcome, _tested_sha = _run_verification_outcome(
             project_root, body=body, skip=args.skip_verify, results_out=verify_results,
             profile_items_out=verify_profile_items,
             base_refs=_report_base_refs(
                 _report_base_remote(args, api_base, owner, repo, project_root),
                 args.base,
             ),
+            reuse=_create_path_reuse_request(
+                args, owner, repo, verified_head, remote_name, branch, project_root,
+                token=token, temp_parent=temp_parent,
+            ),
+            reused_out=reused_records,
         )
 
     # The push never forces (no --force, no --force-with-lease): a branch that
@@ -3234,6 +3356,9 @@ def _run_create_pr(
         envelope["pre_existing"] = True
     if verification_record_ids:
         envelope["verdict_records"] = verification_record_ids
+    if reused_records:
+        envelope["verification"] = VERIFICATION_REUSED
+        envelope["reused_records"] = [record.id for record in reused_records]
     envelope.update(identity_fields or {})
     ratio = ratio_for_push(project_root, args.base)
     envelope["ratio"] = ratio

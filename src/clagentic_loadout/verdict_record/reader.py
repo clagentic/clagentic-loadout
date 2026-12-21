@@ -46,6 +46,7 @@ from clagentic_loadout.verdict_record.record import (
     utc_timestamp,
 )
 from clagentic_loadout.verdict_record.store import (
+    StoreError,
     newest_record_for_gate,
     records_at_head,
 )
@@ -176,6 +177,49 @@ def read_gates(
     return readings, at_head.skipped
 
 
+def passed_records_at_head(
+    root: Path,
+    gates: Sequence[str],
+    head_sha: str,
+    *,
+    repo: str,
+    tree_sha: str,
+    untrusted_roots: Sequence[Path] = (),
+) -> tuple[VerdictRecord, ...] | None:
+    """The records that let a caller treat every gate in *gates* as already
+    measured and passed at *head_sha*, one per gate in the order asked for, or
+    None when any gate lacks that.
+
+    This is stricter than ``read_gates`` because the caller skips work on it: a
+    gate must read as measured; every record that decided it must name exactly
+    *repo* (an unattributed record does not count) and the tree *tree_sha* the
+    head holds. An unreadable store, an empty *gates* or a store that refuses the
+    location is None, never a pass."""
+    if not gates:
+        return None
+    try:
+        readings, _skipped = read_gates(
+            root,
+            [RequiredGate(gate) for gate in gates],
+            head_sha,
+            repo=repo,
+            untrusted_roots=untrusted_roots,
+        )
+    except StoreError:
+        return None
+    chosen: list[VerdictRecord] = []
+    for reading in readings:
+        if reading.status != STATUS_MEASURED or reading.record is None:
+            return None
+        if any(
+            record.repo != repo or record.tree_sha != tree_sha
+            for record in reading.deciding
+        ):
+            return None
+        chosen.append(reading.record)
+    return tuple(chosen)
+
+
 def _fence_time(created_at: object) -> str:
     """The comment time as a record timestamp. A value that does not parse is
     the moment of reading: the fence was already accepted with a valid time."""
@@ -228,6 +272,7 @@ __all__ = [
     "STATUS_NOT_MEASURED",
     "GateReading",
     "RequiredGate",
+    "passed_records_at_head",
     "read_gates",
     "record_from_fence",
 ]
