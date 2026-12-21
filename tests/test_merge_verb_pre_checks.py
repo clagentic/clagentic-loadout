@@ -129,7 +129,7 @@ def _make_opener(*, pr_info=None, merge_calls=None, branch_tip_http=200):
         if method == "GET" and url.endswith("/actions/tasks"):
             return _json_resp(200, {"total_count": 0})
         if method == "GET" and "/compare/" in url:
-            return _json_resp(200, {"commits": [], "ahead_by": 0})
+            return _json_resp(200, {"commits": [], "total_commits": 0})
         if method == "GET" and "/branches/" in url:
             return branch_tip_response(pr_info, None, branch_tip_http, url)
         if method == "GET" and "/pulls/" in url:

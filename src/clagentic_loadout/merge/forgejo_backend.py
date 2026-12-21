@@ -350,7 +350,7 @@ def _fetch_compare(
     fetch point for the compare endpoint — reused by both
     _is_head_ancestor_of_base (the 405-disambiguation path) and
     fetch_branch_commit_subjects (lr-835c57), so a caller that already needs
-    both ahead_by and the commit list never issues the request twice."""
+    both total_commits and the commit list never issues the request twice."""
     try:
         status, raw = git_host_api.request(
             api_base,
@@ -376,15 +376,21 @@ def _is_head_ancestor_of_base(
     token: str,
     opener=None,
 ) -> bool:
-    """True when ahead_by == 0 (head introduces no new commits beyond base —
-    i.e. already merged). False when the compare fetch itself failed (cannot
-    confirm) or ahead_by is absent/nonzero."""
+    """True when the compare reports total_commits == 0 and an empty commits
+    list (head introduces no new commits beyond base — i.e. already merged).
+    Forgejo's compare response carries total_commits and commits and no
+    ahead_by (that is GitHub's field). False when the compare fetch itself
+    failed (cannot confirm), total_commits is absent, boolean or not an
+    integer, or commits is present and not an empty list."""
     body = _fetch_compare(
         api_base, owner, repo, base_branch, head_sha, token=token, opener=opener
     )
-    if body is None:
+    if not isinstance(body, dict):
         return False
-    return body.get("ahead_by", -1) == 0
+    total = body.get("total_commits")
+    if isinstance(total, bool) or not isinstance(total, int) or total != 0:
+        return False
+    return body.get("commits", []) == []
 
 
 def _first_line(message: str) -> str:

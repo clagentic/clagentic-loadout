@@ -13,11 +13,9 @@ trusted to the HTTP status code alone, with no state readback whatsoever.
 THE PREDICATE PER VERB (seq 2 item (b), already researched -- not re-derived
 here):
   MERGE: merged == true in a FRESH post-merge GET of the PR, AND the reported
-    merge_commit_sha is resolvable on the PR's base branch (confirmed via the
-    same compare-API ancestor check merge.forgejo_backend._is_head_ancestor_of_base
-    already uses for its 405-disambiguation path -- REUSED here, not
-    reimplemented a second time. GitHub side uses the equivalent compare
-    endpoint via merge.github_backend's own request shaping).
+    merge_commit_sha is a non-empty string (read from that same PR GET; this
+    module issues no compare-API call and reads no compare field, so it
+    shares no read with merge.forgejo_backend._is_head_ancestor_of_base).
   CLOSE: state == "closed" confirmed by a GET issued AFTER the PATCH -- both
     platforms expose PR state on the same GET .../pulls/{n} endpoint
     get_pr_info() already reads for the merge gate chain.

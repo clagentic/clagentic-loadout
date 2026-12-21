@@ -181,7 +181,7 @@ def _forgejo_opener(
             # attestation transport, not the commit-subject gate, so a no-op
             # response keeps every pre-existing fixture reaching its own
             # asserted outcome.
-            return _json_resp(200, {"commits": [], "ahead_by": 0})
+            return _json_resp(200, {"commits": [], "total_commits": 0})
         if method == "GET" and "/branches/" in url:
             return branch_tip_response(pr_info, None, 200, url)
         if method == "GET" and "/pulls/" in url:

@@ -165,7 +165,7 @@ def _merge_opener():
         if method == "GET" and "/compare/" in url:
             # lr-835c57: empty branch-commit list -- this file exercises
             # role/invoker matching, not the commit-subject gate.
-            return _json_resp(200, {"commits": [], "ahead_by": 0})
+            return _json_resp(200, {"commits": [], "total_commits": 0})
         if method == "GET" and "/branches/" in url:
             return branch_tip_response(None, None, 200, url)
         if method == "GET" and "/pulls/" in url:
