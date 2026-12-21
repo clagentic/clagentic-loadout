@@ -254,24 +254,38 @@ def _live_python(layout: _Layout, code: str) -> str:
     return done.stdout.strip()
 
 
-def test_dirty_tree_never_reuses_a_release(tmp_path: Path) -> None:
+def test_release_is_built_from_the_commit_not_from_untracked_or_ignored_files(
+    tmp_path: Path,
+) -> None:
     layout = _Layout(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    layout.env["TMPDIR"] = str(scratch)
     src = _git_source(tmp_path, "src-dirty")
-    module = src / "src" / "clagentic_loadout" / "untracked_probe.py"
-    module.write_text("VALUE = 'one'\n")
+    package = src / "src" / "clagentic_loadout"
+    sha12 = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=src, check=True, capture_output=True, text=True
+    ).stdout.strip()[:12]
+    (package / "untracked_probe.py").write_text("VALUE = 'one'\n")
+    # An ignored stale build dir with a module the commit does not have, plus its
+    # bytecode: what setuptools would copy into a release built in place.
+    stale = src / "build" / "lib" / "clagentic_loadout"
+    (stale / "__pycache__").mkdir(parents=True)
+    (stale / "ghost.py").write_text("VALUE = 'ghost'\n")
+    (stale / "__pycache__" / "ghost.cpython-311.pyc").write_bytes(b"\0")
+    (src / ".git" / "info" / "exclude").write_text("build/\n")
 
-    first = layout.install(src)
-    assert first.returncode == 0, first.stderr
-    release_1 = layout.live_release()
-    assert _live_python(layout, "import clagentic_loadout.untracked_probe as m; print(m.VALUE)") == "one"
+    result = layout.install(src)
 
-    module.write_text("VALUE = 'two'\n")
-    second = layout.install(src)
-
-    assert second.returncode == 0, second.stderr
-    assert "reusing existing venv" not in second.stderr
-    assert layout.live_release() != release_1
-    assert _live_python(layout, "import clagentic_loadout.untracked_probe as m; print(m.VALUE)") == "two"
+    assert result.returncode == 0, result.stderr
+    assert layout.live_release() == sha12
+    for module in ("untracked_probe", "ghost"):
+        probe = subprocess.run(
+            [str(layout.live / "bin" / "python3"), "-c", f"import clagentic_loadout.{module}"],
+            capture_output=True, text=True,
+        )
+        assert probe.returncode != 0, module
+    assert list(scratch.iterdir()) == [], "the export directory outlived the install"
 
 
 def test_clean_commit_reuses_its_verified_release(tmp_path: Path) -> None:
@@ -286,7 +300,9 @@ def test_clean_commit_reuses_its_verified_release(tmp_path: Path) -> None:
 
     assert second.returncode == 0, second.stderr
     assert "already built and verified" in second.stderr
+    assert "already points at release" in second.stderr
     assert layout.live_release() == release_1
+    assert layout.releases() == [release_1]
 
 
 def test_missing_declared_script_fails_verification_and_release_is_rebuilt(

@@ -4582,8 +4582,12 @@ clagentic-loadout update --promote <channel> --build <text> [--source <checkout>
   verification, switching and pruning cannot diverge. It adds
   `--no-seed-config`, so it never writes the user config file; the installer's
   skill copy still runs (`CLAGENTIC_LOADOUT_SKILLS_DIR` redirects it).
-- **`--dry-run`** prints the resolved plan and changes nothing. A dirty
-  checkout gets a fresh release id per run, so its dry-run id is indicative.
+- **`--dry-run`** prints the resolved plan and changes nothing. A git checkout
+  is built from a clean export of its HEAD commit, so its release id is the
+  12-character sha whether or not the checkout has uncommitted changes (those
+  are not in the release, and the installer says so). A source that is not the
+  top level of a git work tree is built in place and gets a fresh timestamp-pid
+  id per run, so its dry-run id is indicative.
 - **Same release.** When the live release already equals the source's release
   id, it reports nothing to switch, exits 0 and does not rebuild.
 - **Result** (JSON on stdout): `previous_release`, `live_release`, `verified`
@@ -4623,10 +4627,14 @@ commit=<40-hex sha>
 dirty=false
 ```
 
-- `dirty=true` means the checkout had uncommitted or untracked changes: the sha is
-  the base commit, not exactly what was built.
+- `dirty=false` means the release is exactly that commit. A non-editable install of a
+  git checkout is built from a clean export of HEAD (`git archive`, in a scratch
+  directory removed afterwards), so uncommitted or untracked changes in the checkout
+  never reach the release and the record stays `false`; the installer notes on
+  stderr that they were left out. `dirty=true` is not written by the installer.
 - `commit=unknown` / `dirty=unknown` means no commit is recorded: a source that
-  is not the top level of a git work tree (plain directory, git absent), an
+  is not the top level of a git work tree (plain directory, git absent; built in
+  place, and the installer says it is not from a commit export), an
   editable install (it runs the live checkout, so a build-time commit would go
   stale), an uninstalled checkout, or a release built before this record
   existed. Nothing fails or blocks on it.
