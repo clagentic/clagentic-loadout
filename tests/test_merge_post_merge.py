@@ -451,6 +451,58 @@ class TestTimeoutExecution:
         assert marker.read_text() == "ok"
 
 
+_STAND_IN = """#!{py}
+import os, time
+time.sleep(float(os.environ["STUB_QUEUE"]))
+time.sleep(float(os.environ["STUB_RUN"]))
+"""
+
+# (binary, queue s, run s, timeout_seconds, lock-wait budget env, expected message part or None)
+_TEST_RUN_BOUND_ROWS = {
+    "queue past the step timeout, run under it: completes": (
+        "clagentic-loadout", 1.2, 0.2, 1, "3", None),
+    "run past timeout plus budget: names both and the source": (
+        "clagentic-loadout", 0.0, 30, 0.5, "0.5", "lock wait budget=0.5s from environment"),
+    "not a test run: bound is timeout_seconds alone": (
+        "other-tool", 1.2, 0.0, 1, "30", "timeout_seconds=1"),
+    "unbounded budget: no outer bound": (
+        "clagentic-loadout", 0.0, 1.2, 0.5, "0", None),
+    "malformed budget: config error": (
+        "clagentic-loadout", 0.0, 0.0, 1, "soon", "lock wait budget is invalid"),
+}
+
+
+class TestTestRunStepWallBound:
+    """A test run's step bound is timeout_seconds plus the lock wait budget,
+    through the real step runner and a stand-in executable on PATH."""
+
+    @pytest.mark.parametrize(
+        "binary,queue,run,timeout,budget,expect",
+        list(_TEST_RUN_BOUND_ROWS.values()),
+        ids=list(_TEST_RUN_BOUND_ROWS),
+    )
+    def test_wall_bound(self, tmp_path, binary, queue, run, timeout, budget, expect):
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        stub = bindir / binary
+        stub.write_text(_STAND_IN.format(py=_PY))
+        stub.chmod(0o755)
+        env = {
+            **os.environ,
+            "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+            "CLAGENTIC_LOADOUT_TEST_LOCK_WAIT_SECONDS": budget,
+            "STUB_QUEUE": str(queue),
+            "STUB_RUN": str(run),
+        }
+        steps = [{"cmd": [binary, "test", "run", "full"], "timeout_seconds": timeout}]
+        if expect is None:
+            run_post_merge_steps(steps, tmp_path, base_env=env)
+            return
+        error = PostMergeConfigError if "invalid" in expect else PostMergeStepTimeoutError
+        with pytest.raises(error, match=expect):
+            run_post_merge_steps(steps, tmp_path, base_env=env)
+
+
 class TestLivenessProbeValidation:
     """lr-d6e52b: validator accept/reject rules for `liveness_probe`."""
 

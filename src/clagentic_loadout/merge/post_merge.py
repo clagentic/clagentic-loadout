@@ -1012,6 +1012,51 @@ def run_post_merge_steps(
         )
 
 
+def _is_test_run(argv: Sequence[str]) -> bool:
+    """True when *argv* is a `clagentic-loadout test run ...` invocation."""
+    return (
+        len(argv) >= 3
+        and os.path.basename(argv[0]) == "clagentic-loadout"
+        and list(argv[1:3]) == ["test", "run"]
+    )
+
+
+def _wall_bound(
+    argv: Sequence[str],
+    timeout_seconds: int | float | None,
+    *,
+    env: Mapping[str, str],
+    label: str,
+) -> tuple[int | float | None, str]:
+    """(wall seconds, description) bounding one awaited step.
+
+    A test run does not count its time queued on the host lock against its own
+    `--timeout`; the wait has a separate budget. The step's wall clock includes
+    the wait, so for a test run the bound is `timeout_seconds` plus that budget,
+    and with an unbounded budget there is no outer bound: the run's own timeout
+    and lock-wait handling govern. Every other step keeps `timeout_seconds`."""
+    if timeout_seconds is None or not _is_test_run(argv):
+        return timeout_seconds, f"timeout_seconds={timeout_seconds}"
+    from clagentic_loadout.repo_test.locks import LockWaitBudgetError, lock_wait_budget
+
+    try:
+        budget, source = lock_wait_budget(env)
+    except LockWaitBudgetError as exc:
+        raise PostMergeConfigError(
+            f"post-merge {label} runs a test run but its lock wait budget is invalid: {exc}"
+        ) from exc
+    if budget is None:
+        print(
+            f"merge: post-merge {label}: lock wait budget is unbounded "
+            f"(source: {source}); no outer wall bound applied",
+            file=sys.stderr,
+        )
+        return None, f"unbounded lock wait budget from {source}, no outer bound"
+    return timeout_seconds + budget, (
+        f"timeout_seconds={timeout_seconds} plus lock wait budget={budget}s from {source}"
+    )
+
+
 def _execute_steps(
     steps: list[dict],
     project_root: str | Path,
@@ -1078,6 +1123,7 @@ def _execute_steps(
         # prefixes or the deployment overrides.
         probe_env = step_env if base_env is not None or pinned_env else None
 
+        step_argv = argv
         wrap = _argv_wrapper(
             argv_prefix,
             clone=root,
@@ -1140,6 +1186,12 @@ def _execute_steps(
             continue
 
         resolved_timeout = step.get(STEP_KEY_TIMEOUT_SECONDS, default_timeout_seconds)
+        wall_bound, bound_note = _wall_bound(
+            step_argv,
+            resolved_timeout,
+            env={**inherited_env, **combined_overrides},
+            label=label,
+        )
         try:
             result = subprocess.run(
                 argv,
@@ -1147,7 +1199,7 @@ def _execute_steps(
                 capture_output=True,
                 text=True,
                 cwd=root,
-                timeout=resolved_timeout,
+                timeout=wall_bound,
                 **({"env": step_env} if step_env is not None else {}),
             )
         except subprocess.TimeoutExpired as exc:
@@ -1155,8 +1207,8 @@ def _execute_steps(
             # on_failure -- see PostMergeStepTimeoutError's own docstring for
             # why a hang is never eligible for warn-and-continue.
             raise PostMergeStepTimeoutError(
-                f"post-merge {label} TIMED OUT after {resolved_timeout}s "
-                f"(never returned): {cmd!r}. This step was not flagged "
+                f"post-merge {label} TIMED OUT after {wall_bound}s "
+                f"({bound_note}) (never returned): {cmd!r}. This step was not flagged "
                 f"detaches: true -- if it intentionally spawns a long-lived "
                 f"daemon, either flag it detaches: true (with an optional "
                 f"liveness_probe to verify the daemon actually came up) or "

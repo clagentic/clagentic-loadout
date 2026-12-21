@@ -3730,6 +3730,17 @@ is rejected at config-validation time when combined with `detaches: true` —
 a detached step is never awaited, so there is nothing for a timeout to
 bound; use `liveness_probe` (below) instead.
 
+**A step that runs `clagentic-loadout test run`:** a test run does not count
+its time queued on the host lock against its own `--timeout`; that wait has its
+own budget (`CLAGENTIC_LOADOUT_TEST_LOCK_WAIT_SECONDS` or the `test` user config
+key `lock_wait_seconds`). The step's wall clock does include the wait, so for a
+step whose command is `clagentic-loadout test run ...` the step is bounded by
+`timeout_seconds` plus the resolved lock wait budget. With an unbounded budget
+(the default) no outer bound is applied and the run's own `--timeout` and lock
+wait handling govern. Every other step keeps `timeout_seconds` alone. The
+timeout message names the bound that fired: `timeout_seconds`, the budget and
+where the budget came from.
+
 **`liveness_probe` — verified liveness for `detaches: true` steps:**
 `detaches: true` alone proves only that this executor's own
 `Popen` call returned — never that the daemon the step intended to
