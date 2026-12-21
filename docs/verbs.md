@@ -3221,10 +3221,18 @@ comment, as is a fence naming another reviewer or another PR. The newest
 fence stays strict. An explicit `null` for a state
 field is malformed input, never "not supplied"; so is any non-object state value. Only an absent state, or an empty
 object, means "no state". A version 1 fence, with no state, asserts nothing and is never an
-error. Caller text in the tool-built body and fence (file, message, rule id,
-reviewer, evidence, scanner fields) is refused when it is fence syntax: a run
-of three or more backticks anywhere, or a line starting with a run of three or
-more tildes. The plain word `review-result` is ordinary text, so a path such as
+error. Free text in the tool-built body and fence (a finding's message,
+notes, failure sequence, the string values in facts, a dropped candidate's
+message and reason) is escaped, never refused: the body's prose carries a
+backslash before each character of a run of three or more backticks or tildes
+anywhere in the text (a container prefix such as `- `, `> ` or `1. ` moves a
+tilde fence off the first column, so there is no line-start condition), and the
+fence payload writes every backtick
+and tilde as a JSON unicode escape, so the text parses back exactly and cannot
+open or close a block. Structural and hand-typed fields (file, rule id,
+reviewer, evidence, scanner fields, resolution and rejection-reason text) are
+refused when they are fence syntax: a run of three or more backticks or three
+or more tildes anywhere. One or two of either are ordinary. The plain word `review-result` is ordinary text, so a path such as
 `schemas/review-result.schema.json` posts normally. A verdict at a stale head never authorizes a merge; when the same
 reviewer commented afterwards without posting a verdict, the refusal says so.
 

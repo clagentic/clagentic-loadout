@@ -8,7 +8,7 @@ import json
 import pytest
 import yaml
 
-from clagentic_loadout.merge.verdict import parse_verdict_block
+from clagentic_loadout.merge.verdict import assert_single_own_verdict_block, parse_verdict_block
 from clagentic_loadout.review.evaluation import finding_state_id
 from clagentic_loadout.review.policy_source import DISPOSITIONS_PATH
 from clagentic_loadout.transport import provider_config
@@ -119,11 +119,13 @@ def test_the_fence_carries_the_findings_with_their_facts_and_nothing_else(env, t
     ]
 
 
-def test_a_fence_shaped_fact_is_refused_before_anything_is_posted(env, tmp_path, capsys):
-    hostile = {**SERIOUS, "evidence": "x ```review-result y"}
+def test_a_fence_shaped_fact_posts_and_round_trips_exactly(env, tmp_path, capsys):
+    hostile = {**SERIOUS, "evidence": "x ```review-result y\n~~~\nz"}
     findings = _findings_file(tmp_path, [_finding(4, "R2", hostile)])
 
     code, _ = env.post("--findings", str(findings), capsys=capsys)
 
-    assert code != 0
-    assert env.opener_state["posted_body"] is None
+    assert code == 0
+    body = env.opener_state["posted_body"]
+    assert_single_own_verdict_block(body, "reviewer")
+    assert parse_verdict_block(body)["evaluated_findings"][0]["facts"] == hostile

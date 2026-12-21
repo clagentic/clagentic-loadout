@@ -379,12 +379,15 @@ class FindingsState:
         )
 
 
-def _text(value: Any, where: str, *, single_line: bool = True) -> str:
+def _text(value: Any, where: str, *, single_line: bool = True, free_text: bool = False) -> str:
+    """*value* as a non-empty string. Structural fields (paths, ids, names) refuse
+    fence syntax. *free_text* is prose an engine or reviewer wrote (a finding's
+    message, a failure sequence): the fence payload escapes it, so it is kept."""
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{where} must be a non-empty string, got {value!r}")
     if single_line and ("\n" in value or "\r" in value):
         raise ValueError(f"{where} must be a single line")
-    offending = find_fence_syntax(value)
+    offending = None if free_text else find_fence_syntax(value)
     if offending is not None:
         raise ValueError(
             f"{where} contains the fence-delimiter sequence {offending!r}; a "
@@ -459,7 +462,10 @@ def _normalize_failure_sequences(value: Any) -> list[dict[str, Any]]:
                 "line": _line_number(entry.get("line"), f"{where}.line"),
                 "rule_id": _text(entry.get("rule_id"), f"{where}.rule_id"),
                 "failure_sequence": _text(
-                    entry.get("failure_sequence"), f"{where}.failure_sequence", single_line=False
+                    entry.get("failure_sequence"),
+                    f"{where}.failure_sequence",
+                    single_line=False,
+                    free_text=True,
                 ),
             }
         )
@@ -475,8 +481,10 @@ def _normalize_dropped(value: Any) -> list[dict[str, Any]]:
             "file": _text(entry.get("file"), f"{where}.file"),
             "line": _line_number(entry.get("line"), f"{where}.line"),
             "rule_id": _text(entry.get("rule_id"), f"{where}.rule_id"),
-            "message": _text(entry.get("message"), f"{where}.message", single_line=False),
-            "reason": _text(entry.get("reason"), f"{where}.reason", single_line=False),
+            "message": _text(entry.get("message"), f"{where}.message", single_line=False, free_text=True),
+            "reason": _text(
+                entry.get("reason"), f"{where}.reason", single_line=False, free_text=True
+            ),
         }
         if KEY_READ_AT in entry:
             read_at = entry[KEY_READ_AT]
@@ -500,7 +508,7 @@ def _normalize_outside_range(value: Any) -> list[dict[str, Any]]:
                 "file": _text(entry.get("file"), f"{where}.file"),
                 "line": _line_number(entry.get("line"), f"{where}.line"),
                 "rule_id": _text(entry.get("rule_id"), f"{where}.rule_id"),
-                "message": _text(entry.get("message"), f"{where}.message"),
+                "message": _text(entry.get("message"), f"{where}.message", free_text=True),
             }
         )
     return rendered
@@ -520,7 +528,7 @@ def _normalize_resolved(value: Any) -> list[dict[str, Any]]:
             "file": _text(entry.get("file"), f"{where}.file"),
             "line": _line_number(entry.get("line"), f"{where}.line"),
             "rule_id": _text(entry.get("rule_id"), f"{where}.rule_id"),
-            "message": _text(entry.get("message"), f"{where}.message", single_line=False),
+            "message": _text(entry.get("message"), f"{where}.message", single_line=False, free_text=True),
             "by": by,
         }
         if "reason" in entry:
@@ -613,7 +621,7 @@ def _normalize_stability(value: Any) -> dict[str, Any]:
                 "file": _text(entry.get("file"), f"{where}.file"),
                 "line": _line_number(entry.get("line"), f"{where}.line"),
                 "rule_id": _text(entry.get("rule_id"), f"{where}.rule_id"),
-                "message": _text(entry.get("message"), f"{where}.message", single_line=False),
+                "message": _text(entry.get("message"), f"{where}.message", single_line=False, free_text=True),
                 KEY_PASSES_SEEN: seen,
             }
         )
@@ -920,7 +928,7 @@ def _normalize_spec(raw: Mapping[str, Any]) -> dict[str, Any]:
                 "file": _text(entry.get("file"), f"{where}.file"),
                 "line": _line_number(entry.get("line"), f"{where}.line"),
                 "rule_id": _text(entry.get("rule_id"), f"{where}.rule_id"),
-                "message": _text(entry.get("message"), f"{where}.message", single_line=False),
+                "message": _text(entry.get("message"), f"{where}.message", single_line=False, free_text=True),
                 KEY_SPEC_TAG: tag,
             }
         )
@@ -985,18 +993,12 @@ _FINGERPRINT_RE = re.compile(r"\Afp2:[0-9a-f]{16}\Z")
 
 
 def _plain_json(value: Any, where: str) -> Any:
-    """*value* if it is plain JSON data none of whose strings is fence-shaped.
-    Facts are reviewer-typed and nested, so each string in them is checked the
-    way every other caller text is."""
+    """*value* if it is plain JSON data. String values are free text the fence
+    payload escapes, so they may hold fence syntax; keys are structural and
+    refuse it."""
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        offending = find_fence_syntax(value)
-        if offending is not None:
-            raise ValueError(
-                f"{where} contains the fence-delimiter sequence {offending!r}; a "
-                f"tool-constructed fence never carries fence-shaped caller text"
-            )
         return value
     if isinstance(value, list):
         return [_plain_json(item, f"{where}[{i}]") for i, item in enumerate(value)]
@@ -1024,7 +1026,7 @@ def _normalize_evaluated_findings(value: Any) -> list[dict[str, Any]]:
             "file": _text(entry.get("file"), f"{where}.file"),
             "line": _line_number(entry.get("line"), f"{where}.line"),
             "rule_id": _text(entry.get("rule_id"), f"{where}.rule_id"),
-            "message": _text(entry.get("message"), f"{where}.message", single_line=False),
+            "message": _text(entry.get("message"), f"{where}.message", single_line=False, free_text=True),
         }
         if entry.get("fingerprint") is not None:
             fingerprint = entry["fingerprint"]
