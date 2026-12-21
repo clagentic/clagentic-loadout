@@ -12,8 +12,11 @@ exit codes below are the contract; a change to any of them is a breaking change.
 
 ```
 clagentic-loadout test run full|impacted [--repo-root DIR] [--base REV] [--timeout SECONDS] [--detach]
+                                         [--isolated-home] [--env NAME=VALUE]...
 clagentic-loadout test run files PATH... [--repo-root DIR] [--timeout SECONDS] [--detach]
+                                         [--isolated-home] [--env NAME=VALUE]...
 clagentic-loadout test run tier NAME [--repo-root DIR] [--timeout SECONDS] [--detach]
+                                     [--isolated-home] [--env NAME=VALUE]...
 clagentic-loadout test report [RUN_ID|latest] [--repo R] [--sha S] [--wait SECONDS]
                               [--summary | --failing-ids | --failures | --collected-ids
                                | --diff BASE_RUN_ID [--collected]]
@@ -322,6 +325,30 @@ it refuses a report that is not a regular file with one link, is writable by any
 by a user the command was not seen running as, parses it itself and writes the record; the
 directory is removed afterwards. Requirements, the failure reasons and what the sandbox does not bound:
 [session-profile.md](session-profile.md#gate-store-verbs-and-the-child-sandbox).
+
+### Per-run HOME and environment
+
+Both options are off by default; without them a run is exactly what it was, and its summary
+reads `isolated_home: false` and `env_overrides: []`. They apply to every mode (`full`,
+`impacted`, `files`, `tier`) and with `--detach`, and to the test command only, not the prepare
+step.
+
+- `--isolated-home` sets the command's `HOME` to a fresh, empty directory inside the run's own
+  writable directory (it goes with the run). A test that reads state under the real `HOME`
+  (`~/.config`, `~/.cache` and the like) and passes on a host that has it then fails here, as it
+  would on a clean runner.
+- `--env NAME=VALUE`, repeatable, sets `NAME` to `VALUE` in the command's environment, on top of
+  the environment it would otherwise get (with `test.network` that is the allow list plus
+  `env_passthrough`). `NAME` is upper-case letters, digits and `_`. `PATH`, `TMPDIR`, `HOME`
+  (use `--isolated-home`) and any `LD_*` name are refused, as are a lowercase or malformed name,
+  a value with a NUL character and a name given twice: exit `1`, before the command runs and
+  before any run is recorded. A declared `test.cache_env` variable keeps its per-run directory
+  over an override of the same name.
+
+The summary and the stored result record `isolated_home` (true or false) and `env_overrides`
+(the names, in the order given). The values are never printed or stored by loadout; a refusal
+names the name it read, never the value. A detached run hands the values to its supervisor in
+that process's environment, not its command line.
 
 ### Run timeout
 

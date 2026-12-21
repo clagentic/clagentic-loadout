@@ -151,6 +151,20 @@ elif mode == "foreign":
         handle.write("<testsuites><testsuite><testcase classname='probe' name='x'/></testsuite></testsuites>")
     os.chown(junit, 65534, 65534)
     sys.exit(0)
+# Per-run options; a comma-joined mode runs each part, so one command can check both.
+for part in mode.split(","):
+    if part == "home":
+        home = os.environ["HOME"]
+        isolated = args[0] == "isolated"
+        # Host state a test reads under ~/.clagentic passes on the host and must fail when isolated.
+        case("host_state_visible_" + args[0], os.path.exists(os.path.join(home, ".clagentic", "state")) != isolated)
+        if isolated:
+            case("home_is_empty", os.listdir(home) == [])
+            case("home_is_under_the_run_directory", home.startswith(os.environ["TMPDIR"] + "/"))
+    elif part == "envov":
+        case("override_set", os.environ.get("EXAMPLE_ONE") == "value-one")
+        case("empty_override_set", os.environ.get("EXAMPLE_EMPTY") == "")
+        case("path_and_tmpdir_untouched", os.environ["TMPDIR"] != "value-one" and "PATH" in os.environ)
 write_report()
 '''
 
@@ -202,8 +216,8 @@ def _probe_repo(tmp_path: Path, mode: str, *args: str, **test_keys: object) -> P
     return repo
 
 
-def _run(capsys: pytest.CaptureFixture[str], repo: Path) -> tuple[int, dict, str]:
-    code = main(["run", "full", "--repo-root", str(repo)])
+def _run(capsys: pytest.CaptureFixture[str], repo: Path, *extra: str) -> tuple[int, dict, str]:
+    code = main(["run", "full", "--repo-root", str(repo), *extra])
     out = capsys.readouterr()
     return code, (json.loads(out.out) if out.out.strip() else {}), out.err
 
@@ -463,6 +477,72 @@ def test_a_declared_cache_variable_is_a_cold_per_run_directory_and_an_undeclared
     assert match is not None, report
     assert not Path(match.group(1)).exists(), "the cache directory outlived the run"
     assert _listing(output_root()) == []
+
+
+@pytest.mark.parametrize("detach", [False, True])
+@pytest.mark.parametrize("network", [False, True])
+@pytest.mark.parametrize(
+    ("options", "home_mode", "expected_isolated", "expected_names"),
+    [
+        (["--isolated-home"], "isolated", True, []),
+        ([], "host", False, []),
+        (["--isolated-home", "--env", "EXAMPLE_ONE=value-one", "--env", "EXAMPLE_EMPTY="], "isolated", True,
+         ["EXAMPLE_ONE", "EXAMPLE_EMPTY"]),
+    ],
+)
+def test_isolated_home_and_env_overrides_reach_the_child_and_the_record_holds_names_only(
+    tmp_path: Path,
+    reports: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    options: list[str],
+    home_mode: str,
+    expected_isolated: bool,
+    expected_names: list[str],
+    network: bool,
+    detach: bool,
+) -> None:
+    (home / ".clagentic").mkdir()
+    (home / ".clagentic" / "state").write_text("host state")
+    modes = "home,envov" if expected_names else "home"
+    keys = {"network": True} if network else {}
+    repo = _probe_repo(tmp_path, modes, home_mode, **keys)
+
+    if detach:
+        # The supervisor is a fresh interpreter; it needs the import path pytest has.
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH", "")])))
+        code, started, err = _run(capsys, repo, "--detach", *options)
+        assert code == exits.EXIT_OK, err
+        assert started["isolated_home"] is expected_isolated and started["env_overrides"] == expected_names
+        assert main(["report", started["run_id"], "--wait", "120"]) == exits.EXIT_OK
+        summary = json.loads(capsys.readouterr().out)
+        code = exits.EXIT_OK if summary["state"] == "complete" else exits.EXIT_UNRUNNABLE
+    else:
+        code, summary, err = _run(capsys, repo, *options)
+
+    assert code == exits.EXIT_OK, (summary.get("problem"), summary.get("failing_id_count"))
+    assert summary["counts"]["failed"] == 0 and summary["counts"]["passed"] >= 1
+    assert summary["isolated_home"] is expected_isolated and summary["env_overrides"] == expected_names
+    stored = "".join(p.read_bytes().decode(errors="replace") for p in reports.rglob("*") if p.is_file())
+    assert "value-one" not in stored
+    assert _listing(output_root()) == [], "the output directory outlived the run"
+
+
+def test_a_test_that_reads_host_state_under_home_fails_when_the_home_is_isolated(
+    tmp_path: Path, reports: Path, home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (home / ".clagentic").mkdir()
+    (home / ".clagentic" / "state").write_text("host state")
+    repo = _probe_repo(tmp_path, "home", "host")
+
+    code, summary, _ = _run(capsys, repo)
+    assert code == exits.EXIT_OK and summary["counts"]["failed"] == 0
+
+    code, summary, _ = _run(capsys, repo, "--isolated-home")
+    assert code == exits.EXIT_TESTS_FAILED
+    assert summary["failing_id_count"] == 1, "the host-state case alone fails, as it would on a clean runner"
 
 
 def test_a_declared_cache_variable_overrides_a_passed_through_value_in_push_verification(
