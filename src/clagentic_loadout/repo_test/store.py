@@ -290,10 +290,25 @@ def write_heartbeat(run_dir: Path) -> None:
         )
 
 
-def read_heartbeat(run_dir: Path) -> str | None:
-    """The time of the supervisor's last heartbeat, or None when it wrote none."""
+def _regular_stat(path: Path) -> os.stat_result | None:
+    """The stat of *path* when it is a regular file, never following a link; None when
+    it is absent, unreadable or anything else. The one guard for the run-directory
+    files a reader opens on a run that may have died."""
     try:
-        data = json.loads((run_dir / HEARTBEAT_FILE).read_text(encoding="utf-8"))
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return info if stat.S_ISREG(info.st_mode) else None
+
+
+def read_heartbeat(run_dir: Path) -> str | None:
+    """The time of the supervisor's last heartbeat, or None when it wrote none or the
+    file is not a regular file."""
+    path = run_dir / HEARTBEAT_FILE
+    if _regular_stat(path) is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     at = data.get("at") if isinstance(data, dict) else None
@@ -323,11 +338,8 @@ def heartbeat(run_dir: Path) -> Iterator[None]:
 def _output_last_written_at(run_dir: Path) -> str | None:
     """The modification time of the run's ``output.log`` as an ISO UTC string, or None
     when it is absent or not a regular file (a link is not followed)."""
-    try:
-        info = os.lstat(run_dir / LOG_FILE)
-    except OSError:
-        return None
-    if not stat.S_ISREG(info.st_mode):
+    info = _regular_stat(run_dir / LOG_FILE)
+    if info is None:
         return None
     return datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()
 

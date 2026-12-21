@@ -514,6 +514,17 @@ def _failing_scope_command(tmp_path: Path) -> str:
     return str(script)
 
 
+def _exiting_scope_command(tmp_path: Path) -> tuple[str, Path]:
+    """A scope command standing in for one whose supervisor starts (it writes its heartbeat
+    in the run directory, its working directory) and then exits 3 with no result. It counts
+    each start in the returned file."""
+    starts = tmp_path / "starts"
+    script = tmp_path / "exiting-scope"
+    script.write_text(f"#!/bin/sh\necho started >> '{starts}'\necho '{{}}' > {store.HEARTBEAT_FILE}\nexit 3\n")
+    script.chmod(0o755)
+    return str(script), starts
+
+
 # (setting, scope command, detach_scope.applied recorded or None for no record): the
 # supervisor's recorded placement for a detached run, read while it runs and after it ends.
 _PLACEMENT_ROWS = [
@@ -521,6 +532,7 @@ _PLACEMENT_ROWS = [
     pytest.param("true", "real", True, id="on-and-available"),
     pytest.param("true", "missing", False, id="on-and-missing"),
     pytest.param("true", "failing", False, id="on-and-failing"),
+    pytest.param("true", "supervisor-exits", True, id="on-and-the-supervisor-exits-nonzero"),
 ]
 
 
@@ -542,12 +554,24 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
         monkeypatch.setattr(detach, "_SCOPE_COMMAND", "no-such-scope-command")
     elif command == "failing":
         monkeypatch.setattr(detach, "_SCOPE_COMMAND", _failing_scope_command(tmp_path))
+    elif command == "supervisor-exits":
+        script, starts = _exiting_scope_command(tmp_path)
+        monkeypatch.setattr(detach, "_SCOPE_COMMAND", script)
     elif applied and not _scope_command_works():
         pytest.skip("this host cannot start a transient scope with systemd-run")
     own_cgroup, _ = liveness.cgroup_of(os.getpid())
     repo, go = _gated_repo(tmp_path)
     _, started, err = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
     run_id = started["run_id"]
+    if command == "supervisor-exits":
+        # A supervisor that started and ended on its own is not a scope failure: no second
+        # supervisor is started for the run, and the record does not call the scope unapplied.
+        _, read, _ = _call(capsys, "report", run_id, "--summary")
+        assert starts.read_text().splitlines() == ["started"]
+        assert read["state"] == "interrupted" and "not applied" not in err
+        assert read["supervisor_placement"]["detach_scope"]["applied"] is True
+        assert read["supervisor_placement"]["detach_scope"]["reason"] is None
+        return
     try:
         _, running, _ = _call(capsys, "report", run_id, "--summary")
     finally:
@@ -591,6 +615,7 @@ _SCOPE_CONFIG = "test:\n  detach_scope: {value}\n"
         ("true", None, detach.ScopeSetting(True, "environment")),
         ("OFF", _SCOPE_CONFIG.format(value="true"), detach.ScopeSetting(False, "environment")),
         (None, _SCOPE_CONFIG.format(value="true"), detach.ScopeSetting(True, "config")),
+        (None, _SCOPE_CONFIG.format(value=1), detach.ScopeSetting(True, "config")),
         ("", _SCOPE_CONFIG.format(value="false"), detach.ScopeSetting(False, "config")),
         (None, _SCOPE_CONFIG.format(value="soon"), "'soon' from the test.detach_scope key of the user config"),
         ("2", None, "'2' from the CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE environment variable"),

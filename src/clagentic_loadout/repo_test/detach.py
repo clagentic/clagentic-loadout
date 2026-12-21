@@ -78,6 +78,9 @@ def _parse_flag(value: Any, where: str) -> bool:
     word = value.strip().lower() if isinstance(value, str) else value
     if isinstance(word, bool):
         return word
+    # A YAML 1 or 0 is a switch; any other number is not.
+    if isinstance(word, int) and word in (0, 1):
+        return bool(word)
     if isinstance(word, str) and word in _TRUE_WORDS:
         return True
     if isinstance(word, str) and word in _FALSE_WORDS:
@@ -186,17 +189,27 @@ def _spawn(argv: list[str], prepared: PreparedRun) -> subprocess.Popen[bytes]:
         )
 
 
+def _supervisor_started(run_dir: Path) -> bool:
+    """Whether the supervisor of the run has begun: it writes its heartbeat before it
+    does anything else, so any record of its own in the run directory shows it ran."""
+    return any(
+        os.path.lexists(run_dir / name)
+        for name in (store.HEARTBEAT_FILE, store.RESULT_FILE, store.WAIT_FILE, store.COMMAND_FILE)
+    )
+
+
 def _await_scope(proc: subprocess.Popen[bytes], prepared: PreparedRun) -> str | None:
     """Wait until the scope command has moved the supervisor out of this process's
-    cgroup. Returns None once it has, else why it has not: the command failed (it
-    exited before any result was recorded), the cgroups cannot be read, or the move did
-    not happen in time."""
+    cgroup. Returns None once it has, or when the supervisor ran and ended on its own
+    (its own exit, of any code, says nothing against the scope). Otherwise why not: the
+    scope command exited before the supervisor started, the cgroups cannot be read, or
+    the move did not happen in time."""
     own, _ = liveness.cgroup_of(os.getpid())
     deadline = time.monotonic() + _SCOPE_SETTLE_SECONDS
     while True:
         code = proc.poll()
         if code is not None:
-            if code != 0 and not (prepared.run_dir / store.RESULT_FILE).exists():
+            if code != 0 and not _supervisor_started(prepared.run_dir):
                 return f"{_SCOPE_COMMAND} exited {code} before the supervisor started"
             return None
         there, _ = liveness.cgroup_of(proc.pid)
@@ -233,9 +246,9 @@ def _start_supervisor(
         "the supervisor runs in the caller's cgroup",
         file=sys.stderr,
     )
-    # A scope command that exited has not started the supervisor; one still running has,
-    # only not where it was asked to, and a second supervisor must not be started.
-    if proc is None or proc.poll() is not None:
+    # Only a scope command that exited before the supervisor started leaves the run
+    # without one; a supervisor that started, running or ended, is never started twice.
+    if proc is None or (proc.poll() is not None and not _supervisor_started(prepared.run_dir)):
         proc = _spawn(argv, prepared)
     return proc, {**record, "applied": False, "reason": why}
 
