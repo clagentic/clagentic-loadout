@@ -55,6 +55,11 @@ def _bounded_excerpt(text: str, message: str = "m") -> str:
     return record["excerpt"]
 
 
+def _cut(char: str, cap: int, dropped: int) -> str:
+    tail = (cap + 1) // 2
+    return char * (cap - tail) + f"...[truncated: {dropped} characters dropped]..." + char * tail
+
+
 def test_a_failure_prints_its_id_kind_message_and_excerpt(
     reports: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -129,9 +134,47 @@ def test_huge_failure_text_is_cut_with_a_marker_stating_what_was_dropped(
     (record,) = json.loads(out)
     cap = failures.EXCERPT_CAP_CHARS
     assert code == exits.EXIT_OK
-    assert record["excerpt"] == "x" * cap + f"...[truncated: {size - cap} characters dropped]"
-    assert record["message"] == "m" * failures.MESSAGE_CAP_CHARS + "...[truncated: 2000 characters dropped]"
+    assert record["excerpt"] == _cut("x", cap, size - cap)
+    assert record["message"] == _cut("m", failures.MESSAGE_CAP_CHARS, 2000)
     assert len(out) < failures.TOTAL_CAP_CHARS
+
+
+def test_an_over_cap_traceback_keeps_its_head_and_its_final_exception_line(
+    reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    middle = "".join(f"  File frame_{i}.py, line {i}\n" for i in range(400))
+    text = "Traceback (most recent call last):\n" + middle + "ValueError: boom"
+    body = f"<testcase classname='m.T' name='t'><error message='internal error'>{text}</error></testcase>"
+    write_run(reports, RUN, failing=["m.T::t"], junit_body=body)
+
+    _, out, _ = _report(capsys, RUN, "--failures")
+
+    (record,) = json.loads(out)
+    excerpt = record["excerpt"]
+    head, _, tail = excerpt.partition("...[truncated: ")
+    dropped, _, kept_tail = tail.partition(" characters dropped]...")
+    assert head.startswith("Traceback (most recent call last):")
+    assert kept_tail.endswith("ValueError: boom")
+    assert len(kept_tail) >= failures.EXCERPT_CAP_CHARS // 2
+    assert int(dropped) == len(text) - len(head) - len(kept_tail)
+
+
+def test_a_value_at_or_under_its_cap_is_unchanged() -> None:
+    cap = failures.EXCERPT_CAP_CHARS
+    for text in ("short", "z" * cap):
+        assert _bounded_excerpt(text) == text
+    assert "truncated" in _bounded_excerpt("z" * (cap + 1))
+
+
+def test_a_secret_straddling_the_head_or_tail_cut_leaves_no_fragment() -> None:
+    cap = failures.EXCERPT_CAP_CHARS
+    secret = " Bearer " + "S" * 60
+    # Redaction runs on the whole value first, so the secret is gone wherever
+    # the cut falls: across the head boundary, or across the tail boundary.
+    across_head = "f" * (cap // 2 - 20) + secret + "g" * (cap * 3)
+    across_tail = "f" * (cap * 3) + secret + "g" * (cap // 2 - 20)
+    for text in (across_head, across_tail):
+        assert "SSS" not in _bounded_excerpt(text)
 
 
 def test_the_total_cap_holds_over_many_failed_cases(
@@ -211,6 +254,7 @@ def test_a_secret_straddling_the_excerpt_cap_leaves_no_part_behind(
     assert "ppp" not in out and "AAAA" not in out
     assert record["excerpt"].startswith("Authorization: [REDACTED]")
     assert len(record["excerpt"].split("...[truncated")[0]) <= failures.EXCERPT_CAP_CHARS
+    assert record["excerpt"].endswith("tail " * 100)
 
 
 def test_a_url_split_by_an_escape_sequence_is_redacted_once_the_escape_is_stripped() -> None:
@@ -265,7 +309,7 @@ def test_a_value_exactly_at_the_ceiling_is_still_redacted_and_cut() -> None:
     excerpt = _bounded_excerpt(text)
 
     cap = failures.EXCERPT_CAP_CHARS
-    assert excerpt == "x" * cap + f"...[truncated: {len(text) - cap} characters dropped]"
+    assert excerpt == _cut("x", cap, len(text) - cap)
 
 
 def test_an_unrunnable_run_is_refused_naming_the_run(reports: Path, capsys: pytest.CaptureFixture[str]) -> None:

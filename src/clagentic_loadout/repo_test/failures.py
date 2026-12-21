@@ -5,7 +5,9 @@ One record per failed case, in report order. Each text value is redacted WHOLE
 with the push-diagnostics redaction (URL userinfo, ``Authorization`` values,
 bearer/token literals, terminal escapes and control characters), and only the
 redacted output is cut to size, so a secret straddling a cap cannot leave a
-recognisable prefix behind. A value whose raw length is over the redaction
+recognisable prefix behind. An over-cap value keeps its start and its end, with
+the truncation marker in the middle: the end is where a traceback names its
+exception, and it is at least half the cap. A value whose raw length is over the redaction
 ceiling is not read at all: it is replaced by a marker that counts its
 characters. The caps count characters of message and excerpt text, before JSON
 escaping, and exclude the truncation markers; the total also counts each
@@ -28,21 +30,25 @@ TOTAL_CAP_CHARS = 40_000
 REDACTION_CEILING_CHARS = 8 * 1024 * 1024
 
 
-def _bounded(text: str, cap: int) -> tuple[str, int]:
-    """*text* redacted whole and then cut to at most *cap* characters, with the
-    number of characters dropped (counted after redaction). Over the ceiling,
-    the marker alone and no text, cut to *cap* like any other value so the total
-    cap holds."""
+def _bounded(text: str, cap: int) -> tuple[str, str, int]:
+    """*text* redacted whole and then cut to at most *cap* characters: the
+    ``(head, tail, dropped)`` parts, where *dropped* counts the characters cut
+    from the middle (counted after redaction). The tail is the larger half, since
+    Python prints the exception last. Over the ceiling, the marker alone and no
+    text, cut to *cap* like any other value so the total cap holds."""
     cap = max(0, cap)
     if len(text) > REDACTION_CEILING_CHARS:
         marker = f"[omitted: value of {len(text)} characters exceeds the 8 MiB redaction ceiling]"
-        return marker[:cap], 0
+        return marker[:cap], "", 0
     redacted = redact_push_secrets(text)
-    return redacted[:cap], max(0, len(redacted) - cap)
+    if len(redacted) <= cap:
+        return redacted, "", 0
+    tail_len = (cap + 1) // 2
+    return redacted[: cap - tail_len], redacted[len(redacted) - tail_len :], len(redacted) - cap
 
 
-def _with_marker(kept: str, dropped: int) -> str:
-    return f"{kept}...[truncated: {dropped} characters dropped]" if dropped else kept
+def _with_marker(head: str, tail: str, dropped: int) -> str:
+    return f"{head}...[truncated: {dropped} characters dropped]...{tail}" if dropped else head
 
 
 def bound_failures(cases: Sequence[FailedCase]) -> list[dict[str, Any]]:
@@ -61,18 +67,18 @@ def bound_failures(cases: Sequence[FailedCase]) -> list[dict[str, Any]]:
                 }
             )
             break
-        test_id, id_dropped = _bounded(case.test_id, min(MESSAGE_CAP_CHARS, remaining))
-        remaining -= len(test_id)
-        message, message_dropped = _bounded(case.message, min(MESSAGE_CAP_CHARS, remaining))
-        remaining -= len(message)
-        excerpt, excerpt_dropped = _bounded(case.text, min(EXCERPT_CAP_CHARS, remaining))
-        remaining -= len(excerpt)
+        test_id = _bounded(case.test_id, min(MESSAGE_CAP_CHARS, remaining))
+        remaining -= len(test_id[0]) + len(test_id[1])
+        message = _bounded(case.message, min(MESSAGE_CAP_CHARS, remaining))
+        remaining -= len(message[0]) + len(message[1])
+        excerpt = _bounded(case.text, min(EXCERPT_CAP_CHARS, remaining))
+        remaining -= len(excerpt[0]) + len(excerpt[1])
         records.append(
             {
-                "id": _with_marker(test_id, id_dropped),
+                "id": _with_marker(*test_id),
                 "kind": case.kind,
-                "message": _with_marker(message, message_dropped),
-                "excerpt": _with_marker(excerpt, excerpt_dropped),
+                "message": _with_marker(*message),
+                "excerpt": _with_marker(*excerpt),
             }
         )
     return records
