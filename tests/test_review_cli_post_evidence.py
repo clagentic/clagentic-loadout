@@ -273,7 +273,8 @@ def test_an_unreadable_dropped_file_is_refused(env, tmp_path, capsys):
         env, tmp_path, capsys, [], "--dropped", str(tmp_path / "missing.json"), status="clean"
     )
 
-    assert code == review_cli.EXIT_FINDINGS_INVALID
+    # Refused when the inputs are staged, so the post is never reached.
+    assert code == review_cli.EXIT_REFUSED
     assert env.opener_state["posted_body"] is None
 
 
