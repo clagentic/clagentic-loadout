@@ -15,11 +15,13 @@ being refused, and every reader going through the one resolver."""
 from __future__ import annotations
 
 import ast
+import dataclasses
 from pathlib import Path
 
 import pytest
 
 from clagentic_loadout import repo_config
+from clagentic_loadout.doctor.checks import check_repo_loadout_schema
 from clagentic_loadout.git_origin import ConfigTreeBinding
 from clagentic_loadout.merge import config_root, gate_config, post_merge_config, pre_checks_config
 from clagentic_loadout.merge import pre_checks_sandbox, repo_gate_runtime, verb
@@ -374,6 +376,93 @@ def test_merge_refuses_a_declared_layout_whose_tree_is_on_another_host(tmp_path,
 
     assert code == verb.EXIT_USAGE and "other.example.test" in err
     assert not [call for call in calls if call.endswith("/merge")]
+
+
+# --- a linked worktree is bound through its main tree -------------------------------
+
+#: Where a REAL `git worktree add` puts the worktree, relative to the wrapper X
+#: and the main tree X/tree: next to X, or inside the main tree where builders keep theirs.
+WORKTREE_PLACES = {
+    "outside": lambda wrapper, repo: wrapper.parent / "linked",
+    "inside": lambda wrapper, repo: repo.path / ".claude" / "worktrees" / "linked",
+}
+
+
+def _linked_worktree(wrapper, repo, place):
+    path = WORKTREE_PLACES[place](wrapper, repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git(repo.path, "worktree", "add", "-q", "-b", "linked", str(path))
+    return path
+
+
+@pytest.mark.parametrize("place", sorted(WORKTREE_PLACES))
+def test_a_linked_worktree_of_the_declared_tree_resolves_the_wrapper_config(tmp_path, capsys, place):
+    wrapper, repo = _wrapper_layout(
+        tmp_path, {**STEPS, **GATE, "git_working_tree": "tree", "sync_tree_after_merge": False}
+    )
+    linked = _linked_worktree(wrapper, repo, place)
+
+    assert config_root.resolve_merge_config_root(linked) == wrapper.resolve()
+    assert post_merge_config.load_post_merge_steps(linked) == STEPS["post_merge_steps"]
+    assert gate_config.load_required_reviewer_roles(linked) == tuple(GATE["required_reviewer_roles"])
+    assert post_merge_config.resolve_git_working_tree(linked) == linked.resolve()
+    assert repo_gate_runtime.resolve_gate_git_tree(linked) == linked.resolve()
+    require_confirmed_tree_for_steps(_binding(), str(linked))
+
+
+@pytest.mark.parametrize("place", sorted(WORKTREE_PLACES))
+@pytest.mark.parametrize("declared", [None, "elsewhere"], ids=["undeclared", "other-directory"])
+def test_a_linked_worktree_of_an_undeclared_tree_is_refused_naming_it_and_its_main_tree(
+    tmp_path, place, declared
+):
+    wrapper_merge = STEPS if declared is None else {**STEPS, "git_working_tree": declared}
+    wrapper, repo = _wrapper_layout(tmp_path, wrapper_merge)
+    (wrapper / "elsewhere").mkdir()
+    linked = _linked_worktree(wrapper, repo, place)
+
+    with pytest.raises(MergeConfigRootRefusedError) as info:
+        post_merge_config.load_post_merge_steps(linked)
+
+    message = str(info.value)
+    assert str(linked.resolve()) in message and f"main tree {str(repo.path.resolve())!r}" in message
+    assert str(wrapper.resolve()) in message
+
+
+def test_a_linked_worktree_whose_main_tree_git_dir_cannot_be_read_is_refused_as_before(
+    tmp_path, monkeypatch
+):
+    wrapper, repo = _wrapper_layout(tmp_path, {**STEPS, "git_working_tree": "tree"})
+    linked = _linked_worktree(wrapper, repo, "inside")
+    monkeypatch.setattr(repo_config, "find_main_git_tree", lambda tree: None)
+
+    with pytest.raises(MergeConfigRootRefusedError) as info:
+        post_merge_config.load_post_merge_steps(linked)
+
+    assert "not in the directory holding" in str(info.value) and "main tree" not in str(info.value)
+
+
+def test_merge_accepts_a_declared_wrapper_layout_from_a_linked_worktree(tmp_path, capsys):
+    wrapper, repo = _wrapper_layout(
+        tmp_path,
+        {**STEPS, "git_working_tree": "tree", "sync_tree_after_merge": False},
+        tracked_gate={},
+    )
+    linked = _linked_worktree(wrapper, repo, "inside")
+
+    code, err, calls = _merge(dataclasses.replace(repo, path=linked), capsys)
+
+    assert code == verb.EXIT_OK, err
+    assert [call for call in calls if call.endswith("/merge")]
+
+
+def test_doctor_reads_the_wrapper_config_from_a_linked_worktree(tmp_path):
+    wrapper, repo = _wrapper_layout(tmp_path, {**GATE, "git_working_tree": "tree"})
+    linked = _linked_worktree(wrapper, repo, "inside")
+
+    result = check_repo_loadout_schema(linked)
+
+    assert result.ok, result.summary
+    assert "above the git tree" not in result.summary
 
 
 # --- every reader goes through the one resolver -------------------------------------

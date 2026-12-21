@@ -3941,6 +3941,15 @@ read from, that the post-merge sync advances and that steps run in (their workin
 `--repo-path`). `merge.git_working_tree` no longer selects a tree: it only has to name T, and a
 declaration that resolves to any other directory is a config error.
 
+**Linked worktrees.** When T is a git linked worktree, its main tree M is the parent of
+`git rev-parse --git-common-dir`, and rules 2 and 3 apply against M: a config file in M's direct
+parent X that declares `git_working_tree: <W>` (a non-symlink single segment resolving to exactly
+M) is accepted for T, wherever the worktree lives (beside X or inside `M/.claude/worktrees`).
+T stays the tree whose head and origin are used, so the gate keys report from the worktree's
+head. A worktree of any other main tree, an undeclared wrapper, or a failed git query refuses as
+for a plain tree, and the refusal names both T and M. `merge.git_working_tree` is accepted when
+it resolves to T or to M.
+
 **Migration (breaking).** `--repo-path` used to accept a non-git wrapper directory whose config
 declared `merge.git_working_tree`; the verbs followed the declaration to the inner tree. That is no
 longer accepted. A deployment that passes a wrapper as `--repo-path` must pass the git tree

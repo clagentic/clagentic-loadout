@@ -146,6 +146,33 @@ def find_git_top_level(start: str | Path) -> Path | None:
     return Path(stdout).resolve()
 
 
+def find_main_git_tree(tree: str | Path) -> Path | None:
+    """The main working tree of the linked worktree *tree*, or *tree* itself.
+
+    The main tree is the parent of `git rev-parse --git-common-dir`. Returns
+    None when git fails or the common directory is not a `.git` directory (a
+    submodule, a separate git dir, a bare repo), so a caller falls back to
+    *tree* and treats the layout as it did before worktrees were considered.
+    """
+    tree = Path(tree)
+    probe = subprocess.run(
+        ["git", "rev-parse", "--git-common-dir"],
+        cwd=tree,
+        capture_output=True,
+        text=True,
+    )
+    stdout = probe.stdout.strip()
+    if probe.returncode != 0 or not stdout:
+        return None
+    common = Path(stdout)
+    if not common.is_absolute():
+        common = tree / common
+    common = common.resolve()
+    if common.name != ".git":
+        return None
+    return common.parent
+
+
 def find_git_top_level_down_hop(start: str | Path) -> Path | None:
     """Bounded DOWN-hop mirror of `find_git_top_level` (lr-c17040 SECONDARY,
     complementary to lr-18f46a's UP-hop): given a *start* directory that is
@@ -388,7 +415,9 @@ def _refusal(
     why: str,
     section: str,
     declaration_key: str,
+    main_tree: Path | None = None,
 ) -> ConfigRootRefusedError:
+    main_note = f", main tree {str(main_tree)!r}" if main_tree not in (None, tree) else ""
     try:
         target = read_origin_target(tree)
         origin_note = f"remote origin {target.slug!r} on host {target.host!r}"
@@ -396,7 +425,7 @@ def _refusal(
         origin_note = "remote origin is not a readable, parseable remote URL"
     return ConfigRootRefusedError(
         f"the config file {config_file} above the git tree is refused: {why}. "
-        f"Resolved git tree {str(tree)!r}, config root {str(directory)!r}, "
+        f"Resolved git tree {str(tree)!r}{main_note}, config root {str(directory)!r}, "
         f"{origin_note}. A config in the directory holding the git "
         f"tree must declare {section}.{declaration_key} naming that tree; any other "
         f"config above the tree that holds merge settings is not used."
@@ -453,7 +482,11 @@ def resolve_bound_config_root(
     """The directory whose config file a verb that executes or enforces what the
     file says may read for *repo_root*, tied to the git tree it names.
 
-    T is the git top-level of *repo_root*. In order:
+    T is the git top-level of *repo_root*. When T is a linked git worktree, rule 2
+    and rule 3 bind the config to its main tree M (the parent of
+    `git rev-parse --git-common-dir`) instead: X is M's direct parent and the
+    declaration must resolve to M. T is still the tree whose head and origin are
+    used. In order:
 
       1. A config file at *repo_root* or at T wins, and nothing above T is
          consulted for it, when its *section* holds one of *guarded_keys* or the
@@ -517,8 +550,16 @@ def resolve_bound_config_root(
                 return tree
             silent_local = True
 
+    # A linked worktree is bound through its main tree: the wrapper declares the
+    # main tree, while T (the worktree) stays the tree whose head and origin are used.
+    main_tree = find_main_git_tree(tree) or tree
+
+    # The main tree's own ancestors are searched too: a worktree kept outside the
+    # wrapper has no path to it through T.
+    searched = [*tree.parents, *(d for d in main_tree.parents if d not in tree.parents)]
+
     accepted: Path | None = None
-    for directory in tree.parents:
+    for directory in searched:
         config_file = _file_in(directory)
         if config_file is None:
             continue
@@ -528,11 +569,13 @@ def resolve_bound_config_root(
         except ValueError as exc:
             if silent_local:
                 continue
-            raise _refusal(config_file, directory, tree, str(exc), section, declaration_key) from exc
+            raise _refusal(
+                config_file, directory, tree, str(exc), section, declaration_key, main_tree
+            ) from exc
         held = [key for key in watched if key in held_section]
         if not held:
             continue
-        if directory != tree.parent:
+        if directory != main_tree.parent:
             if silent_local:
                 continue
             raise _refusal(
@@ -542,15 +585,22 @@ def resolve_bound_config_root(
                 f"it declares {held} but is not in the directory holding the git tree",
                 section,
                 declaration_key,
+                main_tree,
             )
         problem = _declared_tree_problem(
-            held_section.get(declaration_key), directory, tree, section, declaration_key
+            held_section.get(declaration_key), directory, main_tree, section, declaration_key
         )
         if problem:
             if silent_local:
                 continue
             raise _refusal(
-                config_file, directory, tree, f"it declares {held} and {problem}", section, declaration_key
+                config_file,
+                directory,
+                tree,
+                f"it declares {held} and {problem}",
+                section,
+                declaration_key,
+                main_tree,
             )
         accepted = directory
     return accepted if accepted is not None else root
@@ -593,6 +643,7 @@ __all__ = [
     "TRACKED_GATE_RELATIVE_PATH",
     "find_git_top_level",
     "find_git_top_level_down_hop",
+    "find_main_git_tree",
     "resolve_bound_config_path",
     "resolve_bound_config_root",
     "resolve_repo_config_path",
