@@ -5,6 +5,7 @@ create-PR and --update-pr paths."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from clagentic_loadout.push import verb
+from clagentic_loadout.push import detached_verify, verb
 from clagentic_loadout.push.remote_readback import RemoteReadback
 from clagentic_loadout.bounded_capture import TailBuffer
 from clagentic_loadout.push.push_redaction import TRUNCATION_MARKER
@@ -22,6 +23,7 @@ from clagentic_loadout.push.verify_config import (
     load_verify_entries,
 )
 from clagentic_loadout.repo_checks.spec import ChecksBlockError, parse_checks_block
+from clagentic_loadout.repo_test import store as test_store
 from clagentic_loadout.repo_test.verb import _describe_start
 from clagentic_loadout.push.verify_run import (
     FORWARDED_LINE_RE,
@@ -1496,6 +1498,319 @@ class TestReuseOfPassedRecords:
         assert self._update(repo, monkeypatch, sent) == verb.EXIT_OK
         assert sorted(self._result(capsys)["reused_records"]) == written
         assert _runs(marker) == len(_REUSE_NAMES)
+
+
+#: A `clagentic-loadout` that records the detached run a real one would: a run
+#: directory in the test store with a live process, the run id printed as JSON, and
+#: one line per start in a log beside the store. It refuses a start without the two
+#: flags the push must add.
+_STAND_IN_TEST_VERB = """#!{python}
+import json, os, pathlib, sys
+
+root = pathlib.Path(os.environ["CLAGENTIC_LOADOUT_TEST_REPORTS_DIR"])
+if "--detach" not in sys.argv or "--expect-head" not in sys.argv:
+    print("stand-in: a detached start needs --detach and --expect-head", file=sys.stderr)
+    sys.exit(1)
+log = root.parent / "stand-in-starts.log"
+starts = log.read_text().splitlines() if log.exists() else []
+with log.open("a") as handle:
+    handle.write(json.dumps(sys.argv[1:]) + "\\n")
+run_id = "20260101T0000%02dZ-1" % len(starts)
+run_dir = root / run_id
+run_dir.mkdir(parents=True)
+(run_dir / "provenance.json").write_text(json.dumps({
+    "repo": {"path": str(pathlib.Path.cwd().resolve()), "name": "repo"},
+    "head_sha": sys.argv[sys.argv.index("--expect-head") + 1],
+    "dirty": False,
+    "process": {"pid": os.getppid()},
+}))
+print(json.dumps({"run_id": run_id, "state": "running"}))
+"""
+
+_PASSED_RUN = {
+    "schema": 1,
+    "state": "complete",
+    "problem": "",
+    "counts": {"collected": 3, "passed": 3, "failed": 0, "skipped": 0},
+    "command_exit_code": 0,
+    # Far longer than the entry's timeout_seconds: queue time is not counted.
+    "waited_seconds": 9999,
+    "started_at": "2026-01-01T00:00:00+00:00",
+    "finished_at": "2026-01-01T03:00:00+00:00",
+}
+
+
+def _end_run(reports, run_id, **changes) -> None:
+    (reports / run_id / "result.json").write_text(
+        json.dumps({**_PASSED_RUN, "run_id": run_id, **changes})
+    )
+
+
+def _amend_provenance(reports, run_id, **changes) -> None:
+    path = reports / run_id / "provenance.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **changes}))
+
+
+def _end(**changes):
+    return lambda reports, run_id: _end_run(reports, run_id, **changes)
+
+
+def _died(reports, run_id) -> None:
+    _amend_provenance(reports, run_id, process={"pid": 2**31 - 2})
+
+
+#: How the recorded run stands when the second call reads it: (how the run is
+#: changed, exit of the call, text the result carries, whether the pointer is kept,
+#: whether the verdict record is written).
+_SECOND_CALL = {
+    "passed": (_end(), verb.EXIT_OK, "", True, True),
+    "queued-or-running": (lambda reports, run_id: None, verb.EXIT_VERIFY_PENDING, "queued or running", True, False),
+    "failed": (_end(counts={"failed": 2}), verb.EXIT_VERIFY_FAILED, "2 test(s) failed", False, False),
+    "command-failed": (_end(command_exit_code=70), verb.EXIT_VERIFY_FAILED, "command exited 70", False, False),
+    "stopped": (_end(state="stopped", problem="stopped by request"), verb.EXIT_VERIFY_FAILED, "is stopped", False, False),
+    "interrupted": (_died, verb.EXIT_VERIFY_FAILED, "is interrupted", False, False),
+    "timed-out": (_end(state="timed_out"), verb.EXIT_VERIFY_FAILED, "is timed_out", False, False),
+    "not-started": (_end(state="not_started"), verb.EXIT_VERIFY_FAILED, "is not_started", False, False),
+    "unrunnable": (_end(state="unrunnable"), verb.EXIT_VERIFY_FAILED, "is unrunnable", False, False),
+    "other-head": (
+        lambda reports, run_id: (_end_run(reports, run_id), _amend_provenance(reports, run_id, head_sha="d" * 40)),
+        verb.EXIT_VERIFY_FAILED, "recorded at head", False, False,
+    ),
+    "dirty-tree": (
+        lambda reports, run_id: (_end_run(reports, run_id), _amend_provenance(reports, run_id, dirty=True)),
+        verb.EXIT_VERIFY_FAILED, "not taken on a clean tree", False, False,
+    ),
+    "other-checkout": (
+        lambda reports, run_id: (
+            _end_run(reports, run_id), _amend_provenance(reports, run_id, repo={"path": "/elsewhere"}),
+        ),
+        verb.EXIT_VERIFY_FAILED, "not this checkout", False, False,
+    ),
+}
+
+#: `detached_recorded` is valid only on a `clagentic-loadout test run`, with neither
+#: flag the push adds named in it; each refused value names the entry.
+_DETACHED_CONFIG = {
+    "valid": ({"argv": ["clagentic-loadout", "test", "run", "full"], "detached_recorded": True}, None),
+    "valid-path-form": ({"argv": ["/opt/bin/clagentic-loadout", "test", "run", "full"], "detached_recorded": True}, None),
+    "false-is-default": ({"argv": ["make", "test"], "detached_recorded": False}, None),
+    "not-a-test-run": ({"argv": ["make", "test"], "detached_recorded": True}, "only valid for an entry"),
+    "other-test-verb": ({"argv": ["clagentic-loadout", "test", "report", "latest"], "detached_recorded": True}, "only valid for an entry"),
+    "not-a-bool": ({"argv": ["clagentic-loadout", "test", "run", "full"], "detached_recorded": "yes"}, "must be true or false"),
+    "names-detach": ({"argv": ["clagentic-loadout", "test", "run", "full", "--detach"], "detached_recorded": True}, "must not name --detach"),
+    "names-expect-head": ({"argv": ["clagentic-loadout", "test", "run", "full", "--expect-head=abc1234"], "detached_recorded": True}, "must not name --expect-head"),
+}
+
+
+@pytest.mark.parametrize("name", list(_DETACHED_CONFIG))
+def test_detached_recorded_config(tmp_path, name):
+    fields, refusal = _DETACHED_CONFIG[name]
+    _write_verify(tmp_path, [{"name": "full", **fields}])
+    if refusal is None:
+        (entry,) = load_verify_entries(tmp_path)
+        assert entry.detached_recorded is bool(fields["detached_recorded"])
+    else:
+        with pytest.raises(InvalidVerifyConfigError, match="full") as raised:
+            load_verify_entries(tmp_path)
+        assert refusal in str(raised.value)
+
+
+class TestDetachedRecorded:
+    """An entry declared `detached_recorded` starts a recorded test run on the first
+    call and ends pending, then reads the run on a later call, through the real
+    `loadout-push` entry on both the create and the `--update-pr` path."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, repo_with_remote, monkeypatch, tmp_path):
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        stand_in = bin_dir / "clagentic-loadout"
+        stand_in.write_text(_STAND_IN_TEST_VERB.replace("{python}", sys.executable))
+        stand_in.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        self.reports = tmp_path / "test-reports"
+        monkeypatch.setenv(test_store.REPORTS_DIR_ENV_VAR, str(self.reports))
+        self.repo, remote = repo_with_remote
+
+        def read(remote_name, branch, project_root, token=None, **_ignored):
+            listed = subprocess.run(
+                ["git", "ls-remote", str(remote), f"refs/heads/{branch}"],
+                capture_output=True, text=True, check=True,
+            ).stdout.split()
+            return RemoteReadback(
+                remote_head_sha=listed[0], remote=remote_name, ref=f"refs/heads/{branch}"
+            )
+
+        monkeypatch.setattr(verb, "read_remote_head", read)
+        self.remote = remote
+
+    def _declare(self, *extra_entries) -> None:
+        _write_verify(
+            self.repo,
+            [
+                {
+                    "name": "full",
+                    "argv": ["clagentic-loadout", "test", "run", "full"],
+                    "timeout_seconds": 1,
+                    "detached_recorded": True,
+                    "env_passthrough": [test_store.REPORTS_DIR_ENV_VAR],
+                },
+                *extra_entries,
+            ],
+        )
+
+    def _call(self, kind, monkeypatch, sent):
+        if kind == "create":
+            return _run_main(
+                _create_argv(self.repo),
+                token_provider=_RecordingTokenProvider(),
+                opener=_capturing_create_opener(sent),
+                stdin_text=json.dumps({"body": "some body"}),
+                monkeypatch=monkeypatch,
+            )
+        head = _head(self.repo)
+
+        def opener(req, timeout=15):
+            if req.get_method() == "GET":
+                return _json_resp(200, {"body": "existing body", "head": {"sha": head}})
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return _json_resp(200, {})
+
+        _track_upstream_at_head(self.repo)
+        return _run_main(
+            [
+                "--repo-path", str(self.repo), "--platform", "forgejo",
+                "--update-pr", "--pr", "42", "--body-stdin", "--replace-body",
+            ],
+            token_provider=_RecordingTokenProvider(),
+            opener=opener,
+            stdin_text=json.dumps({"body": "new body"}),
+            monkeypatch=monkeypatch,
+        )
+
+    def _starts(self) -> list[list[str]]:
+        log = self.reports.parent / "stand-in-starts.log"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def _pointers(self) -> list[Path]:
+        head_dir = detached_verify.pointer_root() / _head(self.repo)
+        return sorted(head_dir.glob("*.json")) if head_dir.is_dir() else []
+
+    @staticmethod
+    def _envelope(capsys) -> tuple[dict, str]:
+        err = capsys.readouterr().err
+        lines = [line for line in err.splitlines() if line.startswith("{")]
+        return json.loads(lines[-1]), err
+
+    @pytest.mark.parametrize("kind", ["create", "update"])
+    def test_first_call_starts_one_run_and_pushes_nothing(self, monkeypatch, capsys, kind):
+        self._declare()
+        sent: list = []
+
+        assert self._call(kind, monkeypatch, sent) == verb.EXIT_VERIFY_PENDING == 40
+
+        (argv,) = self._starts()
+        assert argv == ["test", "run", "full", "--detach", "--expect-head", _head(self.repo)]
+        envelope, err = self._envelope(capsys)
+        assert envelope["result"] == "pending" and envelope["head_sha"] == _head(self.repo)
+        (check,) = envelope["checks"]
+        assert check["entry"] == "full" and check["run_id"] in err
+        assert sent == [] and not _remote_has_branch(self.remote)
+        (pointer,) = self._pointers()
+        assert json.loads(pointer.read_text())["run_id"] == check["run_id"]
+        assert self.repo not in pointer.parents
+
+    @pytest.mark.parametrize("kind", ["create", "update"])
+    @pytest.mark.parametrize("scenario", list(_SECOND_CALL))
+    def test_second_call_reads_the_recorded_run(self, monkeypatch, capsys, kind, scenario):
+        change, code, text, keeps_pointer, writes_record = _SECOND_CALL[scenario]
+        self._declare()
+        assert self._call(kind, monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+        (run_dir,) = self.reports.iterdir()
+        change(self.reports, run_dir.name)
+        capsys.readouterr()
+        sent: list = []
+
+        assert self._call(kind, monkeypatch, sent) == code
+
+        assert len(self._starts()) == 1
+        err = capsys.readouterr().err
+        assert bool(self._pointers()) is keeps_pointer
+        records = records_at_head(records_root(), _head(self.repo)).records
+        assert [r.gate for r in records] == (["push.verify:full"] if writes_record else [])
+        if writes_record:
+            assert [r.exit for r in records] == [0]
+            assert f"recorded run {run_dir.name} (detached) passed" in sent[0]["body"]
+        else:
+            assert sent == [] and text in err and run_dir.name in err
+        if code == verb.EXIT_VERIFY_FAILED:
+            assert "Nothing was pushed" in err
+            if kind == "create":
+                assert not _remote_has_branch(self.remote)
+
+    def test_a_retired_pointer_starts_a_fresh_run(self, monkeypatch):
+        self._declare()
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+        _end_run(self.reports, "20260101T000000Z-1", state="stopped")
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_FAILED
+
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+        assert len(self._starts()) == 2
+
+    def test_a_changed_head_starts_a_fresh_run(self, monkeypatch):
+        self._declare()
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+        _end_run(self.reports, "20260101T000000Z-1")
+        _commit_after_push(self.repo, self.remote)
+
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+        assert len(self._starts()) == 2 and self._starts()[1][-1] == _head(self.repo)
+
+    def test_a_changed_entry_starts_a_fresh_run(self, monkeypatch):
+        self._declare()
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+        _end_run(self.reports, "20260101T000000Z-1")
+        _write_verify(self.repo, [{
+            "name": "full", "argv": ["clagentic-loadout", "test", "run", "tier", "other"],
+            "detached_recorded": True, "env_passthrough": [test_store.REPORTS_DIR_ENV_VAR],
+        }])
+
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+        assert len(self._starts()) == 2
+
+    def test_a_dirty_checkout_starts_no_run(self, monkeypatch, capsys):
+        self._declare()
+        (self.repo / "scratch.txt").write_text("new\n")
+
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_FAILED
+
+        assert self._starts() == [] and "uncommitted changes" in capsys.readouterr().err
+
+    def test_a_passed_record_at_the_head_is_consulted_first(self, monkeypatch, capsys):
+        self._declare()
+        _track_upstream_at_head(self.repo)
+        emit_record(
+            gate=gate_name(KIND_PUSH_VERIFY, "full"), head_sha=_head(self.repo), tool="loadout-push",
+            exit=0, started=utc_timestamp(), finished=utc_timestamp(),
+            tree_sha=_git_out(self.repo, "rev-parse", "HEAD^{tree}"), repo=_REUSE_REPO,
+        )
+
+        assert self._call("update", monkeypatch, []) == verb.EXIT_OK
+        assert self._starts() == []
+        assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["verification"] == "reused"
+
+    def test_a_mixed_list_starts_detached_first_and_runs_the_rest_once_it_passed(self, monkeypatch):
+        marker = self.repo.parent / "in-call-runs"
+        self._declare(_py("unit", f"open({str(marker)!r}, 'a').write('x')"))
+
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+        assert _runs(marker) == 0
+        _end_run(self.reports, "20260101T000000Z-1")
+        sent: list = []
+
+        assert self._call("create", monkeypatch, sent) == verb.EXIT_OK
+        assert _runs(marker) == 1 and len(self._starts()) == 1
+        assert "recorded run 20260101T000000Z-1" in sent[0]["body"]
 
 
 def test_help_documents_skip_verify(monkeypatch, capsys):

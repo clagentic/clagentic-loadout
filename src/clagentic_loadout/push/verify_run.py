@@ -21,7 +21,7 @@ import os
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -285,8 +285,16 @@ def _run_argv(entry: VerifyEntry, cwd: Path, argv: list[str], started: str, *, n
     )
 
 
-def run_verifications(entries: tuple[VerifyEntry, ...], cwd: Path) -> tuple[VerifyResult, ...]:
+def run_verifications(
+    entries: tuple[VerifyEntry, ...],
+    cwd: Path,
+    *,
+    precomputed: Mapping[str, VerifyResult] | None = None,
+) -> tuple[VerifyResult, ...]:
     """Run *entries* in order, stopping at the first failure.
+
+    An entry named in *precomputed* (a detached recorded run read back, see
+    push.detached_verify) is not run: its result stands in its place.
 
     Raises VerificationFailedError on that failure. Stopping early is
     deliberate: later checks commonly assume earlier ones (an install before
@@ -294,7 +302,8 @@ def run_verifications(entries: tuple[VerifyEntry, ...], cwd: Path) -> tuple[Veri
     """
     results: list[VerifyResult] = []
     for entry in entries:
-        result = run_verify_entry(entry, cwd)
+        known = precomputed.get(entry.name) if precomputed else None
+        result = known if known is not None else run_verify_entry(entry, cwd)
         results.append(result)
         if not result.passed:
             raise VerificationFailedError(result, tuple(results))

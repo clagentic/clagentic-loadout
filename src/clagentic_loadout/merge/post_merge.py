@@ -1012,7 +1012,7 @@ def run_post_merge_steps(
         )
 
 
-def _is_test_run(argv: Sequence[str]) -> bool:
+def is_test_run(argv: Sequence[str]) -> bool:
     """True when *argv* is a `clagentic-loadout test run ...` invocation."""
     return (
         len(argv) >= 3
@@ -1035,7 +1035,7 @@ def _wall_bound(
     the wait, so for a test run the bound is `timeout_seconds` plus that budget,
     and with an unbounded budget there is no outer bound: the run's own timeout
     and lock-wait handling govern. Every other step keeps `timeout_seconds`."""
-    if timeout_seconds is None or not _is_test_run(argv):
+    if timeout_seconds is None or not is_test_run(argv):
         return timeout_seconds, f"timeout_seconds={timeout_seconds}"
     from clagentic_loadout.repo_test.locks import LockWaitBudgetError, lock_wait_budget
 
@@ -1313,6 +1313,7 @@ __all__ = [
     "PostMergeLivenessError",
     "PostMergeStepFailedError",
     "PostMergeStepTimeoutError",
+    "is_test_run",
     "run_post_merge_steps",
     "validate_post_merge_steps",
 ]

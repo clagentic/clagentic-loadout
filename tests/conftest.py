@@ -402,6 +402,18 @@ def _isolate_detached_pre_checks_root(monkeypatch, tmp_path):
     )
 
 
+@pytest.fixture(autouse=True)
+def _isolate_detached_verify_root(monkeypatch, tmp_path):
+    """Autouse repo-wide: the pointers of recorded push.verify runs are kept in a
+    directory of the test's own, never the host's, and a sibling of tmp_path for
+    the reason the verdict records root above is. A test of the default location
+    deletes the variable, which wins."""
+    monkeypatch.setenv(
+        "CLAGENTIC_LOADOUT_DETACHED_VERIFY_DIR",
+        str(tmp_path.parent / f"{tmp_path.name}-detached-verify"),
+    )
+
+
 # Imported by every interpreter that has the shim directory on PYTHONPATH. It
 # applies the in-process substitutions below to a test verb run as a separate
 # process (a detached run's supervisor, a foreground run started with -m), and

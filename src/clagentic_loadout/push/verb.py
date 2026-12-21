@@ -319,6 +319,12 @@ from clagentic_loadout.push.remote_readback import (
 from clagentic_loadout.push import interface_report, profile_report, removed_report, uncalled_report
 from clagentic_loadout.review.profile_posture import CompletenessItem
 from clagentic_loadout.push.ratio_notice import notice_line, ratio_for_push
+from clagentic_loadout.push.detached_verify import (
+    DetachedContext,
+    DetachedVerifyPendingError,
+    DetachedVerifyRefusedError,
+    resolve_entries as resolve_detached_entries,
+)
 from clagentic_loadout.push.verify_config import (
     InvalidVerifyConfigError,
     VerifyEntry,
@@ -510,6 +516,11 @@ EXIT_HOST_CONFIG_INVALID = 37
 EXIT_VERIFY_FAILED = 38
 #: `push.verify` is present in the repo config but malformed.
 EXIT_VERIFY_CONFIG_INVALID = 39
+#: A `push.verify` entry declared `detached_recorded` has a recorded test run that is
+#: started or still queued or running. Nothing was pushed; call again with the same
+#: arguments once the run ends. A run that failed or ended without a result exits
+#: EXIT_VERIFY_FAILED instead. See docs/verbs.md's `loadout-push` section.
+EXIT_VERIFY_PENDING = 40
 
 
 class PushVerbError(Exception):
@@ -942,6 +953,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "(or, on --update-pr, before a body edit), their results are "
         "appended to the PR body, and a failing one refuses the push, exit "
         f"{EXIT_VERIFY_FAILED} ({EXIT_VERIFY_FAILED}=EXIT_VERIFY_FAILED). "
+        "An entry declared detached_recorded starts a recorded test run and "
+        f"exits {EXIT_VERIFY_PENDING} ({EXIT_VERIFY_PENDING}=EXIT_VERIFY_PENDING) "
+        "naming the run, pushing nothing; call again once it ends. "
         "This flag is never silent: it is logged to stderr and recorded in "
         "the PR body. A no-op when push.verify is not configured.",
     )
@@ -1623,6 +1637,7 @@ def _run_verification_outcome(
     base_refs: Sequence[str] = (),
     reuse: _ReuseRequest | None = None,
     reused_out: list[VerdictRecord] | None = None,
+    repo: str | None = None,
 ) -> tuple[str | None, str, str | None]:
     """Run the repo's declared `push.verify` commands (push.verify_run) in
     *project_root* and return (body, outcome, tested sha): *body* with a
@@ -1660,9 +1675,15 @@ def _run_verification_outcome(
     section names each reused record, the outcome is VERIFICATION_REUSED and
     the records go to *reused_out*. With any check lacking one, the checks run.
 
-    Raises push.verify_config.InvalidVerifyConfigError for malformed config
-    and push.verify_run.VerificationFailedError on the first failing check;
-    both are mapped to exit codes in main().
+    An entry declared `detached_recorded` is not waited for: it is started as a
+    recorded detached run, or its run is read back (push.detached_verify), before
+    any other check runs. *repo* is the `owner/repo` the run is keyed by.
+
+    Raises push.verify_config.InvalidVerifyConfigError for malformed config,
+    push.verify_run.VerificationFailedError on the first failing check, and
+    push.detached_verify.DetachedVerifyPendingError / DetachedVerifyRefusedError
+    for a detached entry that is not finished or cannot stand; all are mapped to
+    exit codes in main().
     """
     entries = load_verify_entries(project_root)
     profile_items = profile_report.read_items(project_root)
@@ -1703,12 +1724,13 @@ def _run_verification_outcome(
             VERIFICATION_REUSED,
             reuse.head_sha,
         )
+    precomputed = _resolve_detached_entries(entries, project_root, repo)
     print(
-        f"push: running {len(entries)} verification check(s) in {project_root}",
+        f"push: running {len(entries) - len(precomputed)} verification check(s) in {project_root}",
         file=sys.stderr,
     )
     try:
-        results = run_verifications(entries, project_root)
+        results = run_verifications(entries, project_root, precomputed=precomputed)
     except VerificationFailedError as exc:
         if results_out is not None:
             results_out.extend(exc.results)
@@ -1720,6 +1742,34 @@ def _run_verification_outcome(
         VERIFICATION_RAN,
         tested_sha,
     )
+
+
+def _resolve_detached_entries(
+    entries: Sequence[VerifyEntry], project_root: Path, repo: str | None
+) -> dict[str, VerifyResult]:
+    """The passed result of every `detached_recorded` entry, read from its recorded
+    run (started first when none exists); empty when no entry is detached. Raises
+    DetachedVerifyPendingError or DetachedVerifyRefusedError when one is not finished
+    or cannot stand."""
+    if not any(entry.detached_recorded for entry in entries):
+        return {}
+    head_sha = _checkout_head_sha(project_root)
+    tree_sha = _tree_sha_of(project_root, head_sha) if head_sha else None
+    if head_sha is None or tree_sha is None:
+        _fail(
+            f"push.verify: a detached_recorded check needs the checkout's head commit and tree, "
+            f"and git could not read them in {project_root}",
+            code=EXIT_VERIFY_FAILED,
+        )
+    dirty = _dirty_tree(project_root)
+    context = DetachedContext(
+        project_root=project_root,
+        repo=repo or str(project_root.resolve()),
+        head_sha=head_sha,
+        tree_sha=tree_sha,
+        clean=dirty is not None and dirty.count == 0,
+    )
+    return resolve_detached_entries(tuple(entries), context)
 
 
 def _with_section(body: str | None, section: str) -> str:
@@ -2253,6 +2303,14 @@ def main(
     except VerificationFailedError as exc:
         print(f"push: {exc}", file=sys.stderr)
         return EXIT_VERIFY_FAILED
+    except DetachedVerifyPendingError as exc:
+        print(f"push: {exc}", file=sys.stderr)
+        print(json.dumps(exc.envelope()), file=sys.stderr)
+        return EXIT_VERIFY_PENDING
+    except DetachedVerifyRefusedError as exc:
+        print(f"push: {exc}", file=sys.stderr)
+        print(json.dumps(exc.envelope()), file=sys.stderr)
+        return EXIT_VERIFY_FAILED
     except InvalidVerifyConfigError as exc:
         print(f"push: {exc}", file=sys.stderr)
         return EXIT_VERIFY_CONFIG_INVALID
@@ -2747,6 +2805,7 @@ def _run_update_pr(
                         args.base,
                     ),
                     reuse=reuse, reused_out=reused_records,
+                    repo=f"{owner}/{repo}",
                 )
             except VerificationFailedError:
                 # The checkout is the PR head, so a failing run is a measurement
@@ -3180,6 +3239,7 @@ def _run_create_pr(
                 token=token, temp_parent=temp_parent,
             ),
             reused_out=reused_records,
+            repo=f"{owner}/{repo}",
         )
 
     # The push never forces (no --force, no --force-with-lease): a branch that
