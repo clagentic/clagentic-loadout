@@ -2749,9 +2749,16 @@ def _run(
     # push.issue_link's single regex rather than a second implementation.
     pr_body = pr_info.get("body") or ""
     issue_number = parse_closes_issue_number(pr_body)
+    # The Merged SHA row is the commit the merge produced: the readback's
+    # verified merge_commit_sha first, then merge_pr's own return, else
+    # "unknown" -- never the gated head, which differs whenever the forge
+    # makes a merge or squash commit.
+    attested_merged_sha = (
+        merge_readback.detail.get("merged_commit_sha") or merged_sha or "unknown"
+    )
     attestation_body = build_attestation_body(
         gated_head_sha=current_head_sha,
-        merged_sha=current_head_sha,
+        merged_sha=attested_merged_sha,
         required_reviewer_logins=list(required_reviewers.values()),
         repo_gate_ignored=args.ignore_repo_gate,
         ci_disposition=ci_disposition,

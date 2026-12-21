@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 
 from clagentic_loadout.merge import verb
 from clagentic_loadout.merge.verdict import build_verdict_block
+from clagentic_loadout.transport.readback_envelope import READBACK_SOURCE_API_GET, Readback
 from tests._support.ci_gate import check_run
 from tests._support.fakes import branch_tip_response, paged, with_default_base_ref
 
@@ -110,6 +111,7 @@ def _forgejo_opener(
     ci_state="",
     attestation_post_error: int | None = None,
     attestation_network_error: bool = False,
+    merge_commit_sha: str = "e" * 40,
 ):
     """Forgejo-shaped opener that ALSO answers the attestation transport
     (POST issues/<pr>/comments, GET /api/v1/user, GET issues/<pr>/comments
@@ -187,7 +189,7 @@ def _forgejo_opener(
         if method == "GET" and "/pulls/" in url:
             if _merge_landed[0]:
                 return _json_resp(
-                    200, {**pr_info, "merged": True, "merge_commit_sha": "e" * 40}
+                    200, {**pr_info, "merged": True, "merge_commit_sha": merge_commit_sha}
                 )
             return _json_resp(200, pr_info)
         raise AssertionError(f"unexpected call: {method} {url}")
@@ -206,6 +208,7 @@ def _github_opener(
     ci_run_total_count=0,
     attestation_post_error: int | None = None,
     attestation_network_error: bool = False,
+    merge_commit_sha: str = "e" * 40,
 ):
     """GitHub-shaped opener that ALSO answers the attestation transport
     (resolve_own_login's GET /user, the pre-post dedupe readback, the POST
@@ -283,7 +286,7 @@ def _github_opener(
         if method == "GET" and "/pulls/" in url:
             if _merge_landed[0]:
                 return _json_resp(
-                    200, {**pr_info, "merged": True, "merge_commit_sha": "e" * 40}
+                    200, {**pr_info, "merged": True, "merge_commit_sha": merge_commit_sha}
                 )
             return _json_resp(200, pr_info)
         raise AssertionError(f"unexpected call: {method} {url}")
@@ -370,6 +373,59 @@ class TestAttestationContentReflectsGateFacts:
         assert code == verb.EXIT_OK
         assert "Reviews" not in posted_comments[0]["body"]
         assert "(none required)" not in posted_comments[0]["body"]
+
+
+class TestAttestationMergedShaRow:
+    """The Merged SHA row is the commit the merge produced (readback's
+    verified merge_commit_sha, else merge_pr's return, else 'unknown'); the
+    Gated HEAD SHA row stays the PR head."""
+
+    _MERGE_COMMIT = "c" * 40
+
+    @staticmethod
+    def _rows(body: str) -> dict[str, str]:
+        rows = {}
+        for line in body.splitlines():
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            if len(cells) == 2:
+                rows[cells[0].strip("*")] = cells[1].strip("`")
+        return rows
+
+    def _run(self, platform, monkeypatch, *, merge_commit_sha, no_sha=False):
+        factory = _forgejo_opener if platform == "forgejo" else _github_opener
+        opener, posted = factory(
+            pr_info={"head": {"sha": _FULL_SHA}, "title": "feat: ship it"},
+            merge_commit_sha=merge_commit_sha,
+        )
+        if no_sha:
+            monkeypatch.setattr(
+                verb,
+                "verify_merge_landed",
+                lambda _read: Readback(verified=True, source=READBACK_SOURCE_API_GET, detail={}),
+            )
+        code = verb.main(
+            _base_args(platform),
+            token_provider=_RecordingTokenProvider(),
+            authority_provider=_AllowingAuthorityProvider(),
+            opener=opener,
+        )
+        assert code == verb.EXIT_OK
+        return self._rows(posted[0]["body"])
+
+    def test_merged_sha_row_table(self, monkeypatch):
+        cases = [
+            # (platform, readback sha, no sha anywhere, expected merged, expected gated)
+            ("forgejo", self._MERGE_COMMIT, False, self._MERGE_COMMIT, _FULL_SHA),
+            ("github", self._MERGE_COMMIT, False, self._MERGE_COMMIT, _FULL_SHA),
+            ("forgejo", _FULL_SHA, False, _FULL_SHA, _FULL_SHA),
+            ("github", _FULL_SHA, False, _FULL_SHA, _FULL_SHA),
+            ("forgejo", "", True, "unknown", _FULL_SHA),
+            ("github", "", True, "unknown", _FULL_SHA),
+        ]
+        for platform, sha, no_sha, want_merged, want_gated in cases:
+            rows = self._run(platform, monkeypatch, merge_commit_sha=sha, no_sha=no_sha)
+            assert rows["Merged SHA"] == want_merged, (platform, sha, no_sha)
+            assert rows["Gated HEAD SHA"] == want_gated, (platform, sha, no_sha)
 
 
 class TestAttestationWorkItemLines:
