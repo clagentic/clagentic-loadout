@@ -7,14 +7,17 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from _repo_test_support import make_repo, profile_text
 
-from clagentic_loadout.repo_test import exits, liveness, store
+from clagentic_loadout.repo_test import detach, exits, liveness, store
+from clagentic_loadout.repo_test.run_cmd import RunRefused
 from clagentic_loadout.repo_test.verb import main
 
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
@@ -497,3 +500,159 @@ def test_an_interrupted_read_refuses_to_remove_a_path_that_is_not_the_runs_scrat
 
     assert read["scratch"]["removed"] is False and read["scratch"]["problem"]
     assert target.is_dir()
+
+
+def _scope_command_works() -> bool:
+    argv = detach._scope_argv(["true"])
+    return argv is not None and subprocess.run(argv, capture_output=True, check=False).returncode == 0
+
+
+def _failing_scope_command(tmp_path: Path) -> str:
+    script = tmp_path / "failing-scope"
+    script.write_text("#!/bin/sh\nexit 1\n")
+    script.chmod(0o755)
+    return str(script)
+
+
+# (setting, scope command, detach_scope.applied recorded or None for no record): the
+# supervisor's recorded placement for a detached run, read while it runs and after it ends.
+_PLACEMENT_ROWS = [
+    pytest.param(None, "real", None, id="no-setting-is-as-before"),
+    pytest.param("true", "real", True, id="on-and-available"),
+    pytest.param("true", "missing", False, id="on-and-missing"),
+    pytest.param("true", "failing", False, id="on-and-failing"),
+]
+
+
+@pytest.mark.parametrize("setting, command, applied", _PLACEMENT_ROWS)
+def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_moves_it(
+    tmp_path: Path,
+    reports: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str | None,
+    command: str,
+    applied: bool | None,
+) -> None:
+    if setting is None:
+        monkeypatch.delenv(detach.DETACH_SCOPE_ENV_VAR, raising=False)
+    else:
+        monkeypatch.setenv(detach.DETACH_SCOPE_ENV_VAR, setting)
+    if command == "missing":
+        monkeypatch.setattr(detach, "_SCOPE_COMMAND", "no-such-scope-command")
+    elif command == "failing":
+        monkeypatch.setattr(detach, "_SCOPE_COMMAND", _failing_scope_command(tmp_path))
+    elif applied and not _scope_command_works():
+        pytest.skip("this host cannot start a transient scope with systemd-run")
+    own_cgroup, _ = liveness.cgroup_of(os.getpid())
+    repo, go = _gated_repo(tmp_path)
+    _, started, err = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
+    run_id = started["run_id"]
+    try:
+        _, running, _ = _call(capsys, "report", run_id, "--summary")
+    finally:
+        go.write_text("")
+    code, done, _ = _call(capsys, "report", run_id, "--wait", str(_GOOD_ENOUGH_TO_WAIT), "--summary")
+
+    placement = running["supervisor_placement"]
+    assert (code, done["state"]) == (exits.EXIT_OK, "complete")
+    assert done["supervisor_placement"] == placement
+    assert placement["parent_pid"] == os.getpid() and placement["cgroup_unavailable"] is None
+    if applied is None:
+        assert "detach_scope" not in placement and "scope" not in err
+        assert placement["cgroup"] == own_cgroup
+    elif applied:
+        assert placement["detach_scope"]["applied"] is True
+        assert placement["cgroup"] != own_cgroup and placement["cgroup"].endswith(".scope")
+    else:
+        assert placement["detach_scope"]["applied"] is False and placement["detach_scope"]["reason"]
+        assert "not applied" in err and placement["cgroup"] == own_cgroup
+
+
+def test_a_detach_scope_setting_that_is_not_a_switch_refuses_before_anything_is_recorded(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(detach.DETACH_SCOPE_ENV_VAR, "maybe")
+
+    code, out, err = _call(capsys, "run", "full", "--detach", "--repo-root", str(make_repo(tmp_path / "repo")))
+
+    assert (code, out) == (exits.EXIT_USAGE, None)
+    assert "'maybe' from the CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE environment variable" in err
+    assert not reports.exists() or list(reports.iterdir()) == []
+
+
+_SCOPE_CONFIG = "test:\n  detach_scope: {value}\n"
+
+
+@pytest.mark.parametrize(
+    "env_value, config_text, expected",
+    [
+        (None, None, detach.ScopeSetting(False, "default")),
+        ("true", None, detach.ScopeSetting(True, "environment")),
+        ("OFF", _SCOPE_CONFIG.format(value="true"), detach.ScopeSetting(False, "environment")),
+        (None, _SCOPE_CONFIG.format(value="true"), detach.ScopeSetting(True, "config")),
+        ("", _SCOPE_CONFIG.format(value="false"), detach.ScopeSetting(False, "config")),
+        (None, _SCOPE_CONFIG.format(value="soon"), "'soon' from the test.detach_scope key of the user config"),
+        ("2", None, "'2' from the CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE environment variable"),
+    ],
+)
+def test_the_detach_scope_setting_comes_from_the_environment_then_the_user_config_then_off(
+    tmp_path: Path, env_value: str | None, config_text: str | None, expected: detach.ScopeSetting | str
+) -> None:
+    if config_text is not None:
+        (tmp_path / "config.yaml").write_text(config_text)
+    env = {} if env_value is None else {detach.DETACH_SCOPE_ENV_VAR: env_value}
+    if isinstance(expected, str):
+        with pytest.raises(RunRefused, match=expected):
+            detach.resolve_scope_setting(env, config_root=tmp_path)
+    else:
+        assert detach.resolve_scope_setting(env, config_root=tmp_path) == expected
+
+
+def test_a_run_whose_cgroup_cannot_be_read_still_runs_and_says_why_the_field_is_null(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unreadable = tmp_path / "no-proc"
+    unreadable.mkdir()
+    monkeypatch.setattr(liveness, "_PROC", unreadable)
+    repo = make_repo(tmp_path / "repo")
+    _, started, _ = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
+
+    code, done, _ = _call(capsys, "report", started["run_id"], "--wait", str(_GOOD_ENOUGH_TO_WAIT), "--summary")
+
+    assert (code, done["state"]) == (exits.EXIT_OK, "complete")
+    placement = done["supervisor_placement"]
+    assert (placement["parent_pid"], placement["cgroup"]) == (None, None)
+    assert placement["cgroup_unavailable"].startswith("cannot read /proc/")
+
+
+def test_a_supervisor_killed_with_sigkill_leaves_evidence_that_dates_the_death(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    started, go = _start_printing_run(tmp_path, capsys)
+    run_id, run_dir = started["run_id"], reports / started["run_id"]
+    log = run_dir / store.LOG_FILE
+    _until(
+        lambda: (run_dir / store.HEARTBEAT_FILE).is_file() and log.is_file() and b"SECRET-LOG-LINE-1" in log.read_bytes(),
+        "the supervisor beat and the command printed",
+    )
+    try:
+        os.kill(started["pid"], signal.SIGKILL)
+        _await_exit(started["pid"])
+        killed_by = datetime.now(timezone.utc)
+        _, first, err = _call(capsys, "report", run_id, "--summary")
+        _, again, _ = _call(capsys, "report", run_id, "--summary")
+    finally:
+        go.write_text("")
+
+    evidence = first["interrupt_evidence"]
+    beat, wrote, read_at = (
+        datetime.fromisoformat(evidence[key])
+        for key in ("supervisor_last_heartbeat_at", "output_last_written_at", "interrupt_first_read_at")
+    )
+    assert first["state"] == "interrupted"
+    assert beat <= killed_by <= read_at and wrote <= read_at
+    # finished_at is the first read, and the report says it is not the time of death.
+    assert evidence["interrupt_first_read_at"] == first["finished_at"]
+    assert "not the time of death" in err and "not the time of death" in evidence["note"]
+    assert first["supervisor_placement"]["cgroup"] and again["interrupt_evidence"] == evidence

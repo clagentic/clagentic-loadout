@@ -539,6 +539,28 @@ clagentic-loadout test report <run-id> --wait 540
   grammar; its pid is the caller's, and `process.pid` is the supervisor's.
 - Without `--detach`, the output and exit codes of `test run` are unchanged.
 
+### Starting a detached supervisor in its own scope
+
+`--detach` leaves the caller's process group but not its cgroup, so a kill of the cgroup the caller
+lives in (a service stop or restart, a scope teardown, an out-of-memory group kill) ends the
+supervisor and, with it, the run. A run killed that way leaves no result and reads `interrupted`;
+`supervisor_placement` and `interrupt_evidence` (see
+[what a running or interrupted run is doing](#what-a-running-or-interrupted-run-is-doing)) say where
+it lived and when it was last alive.
+
+An opt-in setting starts the supervisor in a transient scope of its own, outside that cgroup. It is
+off by default, and a run without it starts exactly as before. Set `CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE`
+to `true`, or the user-level config key `test.detach_scope` (`~/.config/clagentic/loadout/config.yaml`);
+the environment variable wins. A value that is not true or false (or `1`, `0`, `yes`, `no`, `on`,
+`off`) is refused (exit `1`) with the value and its source named; nothing is run or recorded.
+
+With the setting on, `systemd-run --scope` starts the supervisor (`--user --scope` unless the caller is
+root). The command is optional: when it is not installed, or fails, or leaves the supervisor in the
+caller's cgroup, the run starts as it would without the setting, a line on stderr says the scope was
+not applied and why, and the run's `process` record carries `detach_scope: {requested, source, via,
+applied, reason}`. `supervisor_placement.cgroup` then names the scope. With the setting off the
+record carries no `detach_scope`.
+
 ### States
 
 `test report RUN_ID` reads one of seven states. `stopped` exists only for detached runs;
@@ -601,6 +623,30 @@ own `output.log` and never from its content: `output_bytes`, `output_last_writte
 between reads. `activity` is null when the log is absent or not a regular file, and finished runs
 carry none. While a run waits for a lock or runs its prepare step the command has printed nothing,
 so those phases read as silent.
+
+Every run records, in the `process` object of its `provenance.json`, where its process lives:
+`parent_pid`, `cgroup` (the process's path from `/proc/<pid>/cgroup`, the unified hierarchy
+when the host has one) and `cgroup_unavailable`, null when the cgroup was read and the reason
+when it was not (no `/proc`, as on a host that is not Linux); an unreadable value never fails the
+run. For a detached run the process is its supervisor, read right after it starts, so
+`parent_pid` is the caller. A summary of any run recorded this way carries them as
+`supervisor_placement: {parent_pid, cgroup, cgroup_unavailable}`, while the run is `running` and
+after it ends. A run recorded before this existed has no `supervisor_placement`.
+
+The supervisor of a run rewrites `heartbeat.json` (`{at, pid}`) in the run directory every five
+seconds while it lives. An `interrupted` summary, which an uncatchable kill (SIGKILL, an OOM or
+cgroup kill) leaves with no result of its own, carries `interrupt_evidence`, written once with the
+rest of the interrupted record:
+
+- `supervisor_last_heartbeat_at`: the last time the supervisor was alive; the run died after it.
+  Null when it never beat.
+- `output_last_written_at`: the last write to `output.log`. The test command writes it and can
+  outlive its supervisor, so it dates the death only when the command is gone too (see
+  `processes`).
+- `interrupt_first_read_at`: when the interrupt was first read. This is the record's
+  `finished_at`, not the time of death: the run died between the last heartbeat and this time.
+
+`test report` repeats the three on its stderr line for an interrupted run.
 
 A run records the path of its own writable scratch directory (`loadout-run-*` under the temp
 location) in `scratch.json` when it starts. The one-time interrupted write removes that directory

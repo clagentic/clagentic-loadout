@@ -36,7 +36,7 @@ from clagentic_loadout._version import get_version
 from clagentic_loadout.process_tree import raise_on_termination
 from clagentic_loadout.repo_test import exits, report_cmd, store
 from clagentic_loadout.repo_test.report_cmd import LATEST, ReportRefused
-from clagentic_loadout.repo_test.detach import start_detached
+from clagentic_loadout.repo_test.detach import resolve_scope_setting, start_detached
 from clagentic_loadout.repo_test.run_cmd import RunRefused, execute_run, prepare_run
 from clagentic_loadout.repo_test.store import RunRecord
 from clagentic_loadout.repo_test.spec import MODE_TIER, RUN_MODES, is_positive_number
@@ -360,6 +360,8 @@ def _run(args: argparse.Namespace) -> int:
 
 def _run_detached(args: argparse.Namespace, paths: list[str], tier: str | None) -> int:
     try:
+        # Before the run is recorded, so a setting that is not a switch leaves nothing behind.
+        scope = resolve_scope_setting()
         prepared = prepare_run(
             mode=args.mode,
             paths=paths,
@@ -370,7 +372,7 @@ def _run_detached(args: argparse.Namespace, paths: list[str], tier: str | None) 
             expect_repo=args.expect_repo,
             expect_head=args.expect_head,
         )
-        summary = start_detached(prepared)
+        summary = start_detached(prepared, scope)
     except RunRefused as exc:
         print(f"{_PROG}: {exc}", file=sys.stderr)
         return exc.code

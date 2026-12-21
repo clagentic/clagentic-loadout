@@ -382,19 +382,26 @@ def _ended_early_problem(exc: BaseException) -> str:
     return f"the run ended early ({type(exc).__name__}) before it finished"
 
 
-def record_process(prepared: PreparedRun, pid: int) -> dict[str, Any]:
+def record_process(
+    prepared: PreparedRun, pid: int, detach_scope: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """Record *pid* as the process of the run in its provenance: pid, start ticks and
     boot id, so a reader can tell the run still going from one whose process died
-    (see ``store.load_run``). A detached run records its supervisor, a foreground run
-    its own process. Returns what was recorded. Raises RunRefused when it cannot be
-    written."""
+    (see ``store.load_run``), and where it lives (parent pid, cgroup) so a run that
+    dies uncatchably can be traced. A detached run records its supervisor, a foreground
+    run its own process. *detach_scope* is what the opt-in placement did, recorded only
+    when the setting was on. Returns what was recorded. Raises RunRefused when it cannot
+    be written."""
     process = {
         **liveness.capture_identity(pid),
+        **liveness.capture_placement(pid),
         "mode": prepared.mode,
         "tier": prepared.tier,
         "command": [*prepared.template, *prepared.files],
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
+    if detach_scope is not None:
+        process["detach_scope"] = dict(detach_scope)
     try:
         write_json_atomic(
             prepared.run_dir / store.PROVENANCE_FILE, {**prepared.recorded, store.PROCESS_KEY: process}
@@ -815,7 +822,10 @@ def execute_run(
         config_root=config_root,
     )
     record_process(prepared, os.getpid())
-    return finish_run(prepared, on_start, on_command=command_recorder(prepared.run_dir), config_root=config_root)
+    with store.heartbeat(prepared.run_dir):
+        return finish_run(
+            prepared, on_start, on_command=command_recorder(prepared.run_dir), config_root=config_root
+        )
 
 
 __all__ = [

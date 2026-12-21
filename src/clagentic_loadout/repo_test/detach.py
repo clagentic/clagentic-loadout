@@ -12,6 +12,15 @@ after its checks, through ``run_cmd.finish_run``: the same sandbox and output
 directory, the same user-id sampling of the command's session and the same report
 verification, so a detached run is held to the trust checks a foreground run is.
 
+The supervisor rewrites ``heartbeat.json`` in the run directory every few seconds
+(``store.heartbeat``), so a supervisor killed without a trace, which no handler can
+record, still dates its death to the interval after its last beat. A detached start
+leaves the caller's process group but not its cgroup. With the opt-in setting
+(``CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE`` or the ``test.detach_scope`` config key) the
+supervisor is started through ``systemd-run --scope`` when that command exists, which
+moves it into a transient scope of its own; the process object records whether that
+was applied and why not. The setting is off by default and the command is never required.
+
 The test command runs in a session of its own, so ending the supervisor's session
 does not reach it. The supervisor records each command it starts in
 ``command-process.json`` (pid, start ticks, boot id) for ``test stop``, and, while it
@@ -22,13 +31,18 @@ waits for a lock or before it spawns, the run's phase in ``wait.json`` (see
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from clagentic_loadout.process_tree import end_process_tree, raise_on_termination
-from clagentic_loadout.repo_test import exits, store
+from clagentic_loadout.repo_test import exits, liveness, store
 from clagentic_loadout.repo_test.run_cmd import (
     PreparedRun,
     RunRefused,
@@ -37,8 +51,58 @@ from clagentic_loadout.repo_test.run_cmd import (
     record_process,
 )
 from clagentic_loadout.repo_test.spec import REPORT_JUNIT, TIMEOUT_FROM_DEFAULT
+from clagentic_loadout.transport.provider_config import load_user_config_section
 
 _SUPERVISOR_MODULE = "clagentic_loadout.repo_test.detach"
+
+DETACH_SCOPE_ENV_VAR = "CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE"
+CONFIG_KEY_DETACH_SCOPE = "detach_scope"
+_SCOPE_COMMAND = "systemd-run"
+# How long a started scope may take to move the supervisor out of the caller's cgroup.
+_SCOPE_SETTLE_SECONDS = 10.0
+_SCOPE_POLL_SECONDS = 0.02
+_TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
+_FALSE_WORDS = frozenset({"0", "false", "no", "off", ""})
+
+
+@dataclass(frozen=True)
+class ScopeSetting:
+    """Whether ``--detach`` is asked to start its supervisor in a scope of its own,
+    and where the answer came from (environment, config, default)."""
+
+    requested: bool = False
+    source: str = "default"
+
+
+def _parse_flag(value: Any, where: str) -> bool:
+    word = value.strip().lower() if isinstance(value, str) else value
+    if isinstance(word, bool):
+        return word
+    if isinstance(word, str) and word in _TRUE_WORDS:
+        return True
+    if isinstance(word, str) and word in _FALSE_WORDS:
+        return False
+    raise RunRefused(
+        f"{value!r} from {where} is not a switch: use true or false (or 1, 0, yes, no, on, off)",
+        exits.EXIT_USAGE,
+    )
+
+
+def resolve_scope_setting(
+    env: Mapping[str, str] | None = None, *, config_root: str | Path | None = None
+) -> ScopeSetting:
+    """The opt-in setting that starts a detached supervisor in its own transient scope:
+    the environment variable, else the user-level ``test.detach_scope`` key, else off.
+    Raises RunRefused naming the value and its source when it is not a switch."""
+    environ = os.environ if env is None else env
+    raw = environ.get(DETACH_SCOPE_ENV_VAR)
+    if raw is not None and raw.strip():
+        return ScopeSetting(_parse_flag(raw, f"the {DETACH_SCOPE_ENV_VAR} environment variable"), "environment")
+    section = load_user_config_section("test", config_root=config_root)
+    if CONFIG_KEY_DETACH_SCOPE in section:
+        where = f"the test.{CONFIG_KEY_DETACH_SCOPE} key of the user config"
+        return ScopeSetting(_parse_flag(section[CONFIG_KEY_DETACH_SCOPE], where), "config")
+    return ScopeSetting()
 
 
 def _job_of(prepared: PreparedRun) -> str:
@@ -98,29 +162,97 @@ def _prepared_of(job: str) -> PreparedRun:
     )
 
 
-def start_detached(prepared: PreparedRun) -> dict[str, Any]:
+def _scope_argv(argv: list[str]) -> list[str] | None:
+    """*argv* wrapped to start in a transient scope of its own, or None when the scope
+    command is not installed. As root the system manager is used, otherwise the user's."""
+    command = shutil.which(_SCOPE_COMMAND)
+    if command is None:
+        return None
+    manager = [] if os.geteuid() == 0 else ["--user"]
+    return [command, *manager, "--scope", "--quiet", "--", *argv]
+
+
+def _spawn(argv: list[str], prepared: PreparedRun) -> subprocess.Popen[bytes]:
+    with open(prepared.run_dir / store.LOG_FILE, "ab") as log:
+        return subprocess.Popen(
+            argv,
+            # The run directory is private to the caller, so nothing planted in a
+            # repository can be imported in place of the package.
+            cwd=prepared.run_dir,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+
+
+def _await_scope(proc: subprocess.Popen[bytes], prepared: PreparedRun) -> str | None:
+    """Wait until the scope command has moved the supervisor out of this process's
+    cgroup. Returns None once it has, else why it has not: the command failed (it
+    exited before any result was recorded), the cgroups cannot be read, or the move did
+    not happen in time."""
+    own, _ = liveness.cgroup_of(os.getpid())
+    deadline = time.monotonic() + _SCOPE_SETTLE_SECONDS
+    while True:
+        code = proc.poll()
+        if code is not None:
+            if code != 0 and not (prepared.run_dir / store.RESULT_FILE).exists():
+                return f"{_SCOPE_COMMAND} exited {code} before the supervisor started"
+            return None
+        there, _ = liveness.cgroup_of(proc.pid)
+        if own is None or there is None:
+            return "the cgroups cannot be read, so the placement could not be confirmed"
+        if there != own:
+            return None
+        if time.monotonic() >= deadline:
+            return f"the supervisor was still in the caller's cgroup after {_SCOPE_SETTLE_SECONDS:g} seconds"
+        time.sleep(_SCOPE_POLL_SECONDS)
+
+
+def _start_supervisor(
+    prepared: PreparedRun, scope: ScopeSetting
+) -> tuple[subprocess.Popen[bytes], dict[str, Any] | None]:
+    """Start the supervisor, in a scope of its own when *scope* asks and the command
+    exists and works; otherwise as a plain child, with the reason in the returned
+    ``detach_scope`` record (None when the setting is off) and on stderr."""
+    argv = [sys.executable, "-m", _SUPERVISOR_MODULE, _job_of(prepared)]
+    if not scope.requested:
+        return _spawn(argv, prepared), None
+    record: dict[str, Any] = {"requested": True, "source": scope.source, "via": _SCOPE_COMMAND}
+    wrapped = _scope_argv(argv)
+    proc: subprocess.Popen[bytes] | None = None
+    if wrapped is None:
+        why = f"{_SCOPE_COMMAND} is not installed"
+    else:
+        proc = _spawn(wrapped, prepared)
+        why = _await_scope(proc, prepared)
+        if why is None:
+            return proc, {**record, "applied": True, "reason": None}
+    print(
+        f"clagentic-loadout test: the detach scope was requested but not applied ({why}); "
+        "the supervisor runs in the caller's cgroup",
+        file=sys.stderr,
+    )
+    # A scope command that exited has not started the supervisor; one still running has,
+    # only not where it was asked to, and a second supervisor must not be started.
+    if proc is None or proc.poll() is not None:
+        proc = _spawn(argv, prepared)
+    return proc, {**record, "applied": False, "reason": why}
+
+
+def start_detached(prepared: PreparedRun, scope: ScopeSetting | None = None) -> dict[str, Any]:
     """Start the supervisor for *prepared* and record it. Returns the summary to
-    print: the run is ``running``. Raises RunRefused when the supervisor cannot be
-    started or recorded."""
-    log_path = prepared.run_dir / store.LOG_FILE
+    print: the run is ``running``. *scope* is the opt-in setting that starts the
+    supervisor in a transient scope of its own, outside the caller's cgroup; off when
+    omitted. Raises RunRefused when the supervisor cannot be started or recorded."""
     try:
-        with open(log_path, "ab") as log:
-            proc = subprocess.Popen(
-                [sys.executable, "-m", _SUPERVISOR_MODULE, _job_of(prepared)],
-                # The run directory is private to the caller, so nothing planted in a
-                # repository can be imported in place of the package.
-                cwd=prepared.run_dir,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+        proc, placement = _start_supervisor(prepared, scope or ScopeSetting())
     except OSError as exc:
         raise RunRefused(
             f"cannot start the detached run {prepared.run_id}: {exc}", exits.EXIT_UNRUNNABLE
         ) from exc
     try:
-        process = record_process(prepared, proc.pid)
+        process = record_process(prepared, proc.pid, placement)
     except RunRefused:
         end_process_tree(proc.pid)
         raise
@@ -149,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
         return exits.EXIT_USAGE
     try:
         prepared = _prepared_of(args[0])
-        with raise_on_termination():
+        with raise_on_termination(), store.heartbeat(prepared.run_dir):
             finish_run(prepared, on_command=command_recorder(prepared.run_dir))
     except RunRefused as exc:
         print(f"clagentic-loadout test: {exc}", file=sys.stderr)

@@ -16,7 +16,9 @@ run id then opens it as ``running`` while that process is alive, or as ``interru
 when it is gone and left no result. The interrupted read is persisted once, as a
 ``result.json`` written atomically, so every later read agrees; that one write also
 removes the scratch directory the run recorded in ``scratch.json`` once its processes
-are gone, and records ``scratch``. A running record also says what the run is doing: ``phase`` (``queued`` while it waits
+are gone, and records ``scratch`` and ``interrupt_evidence`` (the supervisor's last
+``heartbeat.json`` time, the log's last write time and the first-read time, which is
+the record's ``finished_at``). A running record also says what the run is doing: ``phase`` (``queued`` while it waits
 for a host slot or the checkout lock, ``starting`` before a command exists, ``command``
 once one runs), ``waiting_on`` (the lock scope and the runs holding it, when queued) and
 ``processes`` (supervisor and command, each with pid and liveness); an interrupted
@@ -47,7 +49,8 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Mapping
+import threading
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -103,6 +106,10 @@ SCRATCH_FILE = "scratch.json"
 # it waits on) or past its locks and about to spawn (starting). Written by the supervisor;
 # the command record takes over once a command exists.
 WAIT_FILE = "wait.json"
+# The last time the run's supervisor was seen alive, rewritten every HEARTBEAT_SECONDS
+# while it runs, so a supervisor killed without a trace still dates its death.
+HEARTBEAT_FILE = "heartbeat.json"
+HEARTBEAT_SECONDS = 5.0
 PHASE_QUEUED = "queued"
 PHASE_STARTING = "starting"
 PHASE_COMMAND = "command"
@@ -274,10 +281,87 @@ def _read_json_object(path: Path, run_id: str) -> dict[str, Any]:
     return data
 
 
-def _unfinished_result(run_id: str, process: Mapping[str, Any], state: str, problem: str | None) -> dict[str, Any]:
-    """The result a run without a ``result.json`` reads as. ``counts`` is null: no
-    test result exists, so none is invented."""
+def write_heartbeat(run_dir: Path) -> None:
+    """Record now as the last time the run's supervisor was alive. Best effort: a
+    failed write leaves the earlier heartbeat, and a run never fails for it."""
+    with contextlib.suppress(OSError):
+        write_json_atomic(
+            run_dir / HEARTBEAT_FILE, {"at": datetime.now(timezone.utc).isoformat(), "pid": os.getpid()}
+        )
+
+
+def read_heartbeat(run_dir: Path) -> str | None:
+    """The time of the supervisor's last heartbeat, or None when it wrote none."""
+    try:
+        data = json.loads((run_dir / HEARTBEAT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    at = data.get("at") if isinstance(data, dict) else None
+    return at if isinstance(at, str) else None
+
+
+@contextlib.contextmanager
+def heartbeat(run_dir: Path) -> Iterator[None]:
+    """Keep the supervisor's heartbeat current for as long as the block runs: one
+    write at once, then one every HEARTBEAT_SECONDS from a daemon thread."""
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(HEARTBEAT_SECONDS):
+            write_heartbeat(run_dir)
+
+    write_heartbeat(run_dir)
+    thread = threading.Thread(target=beat, name="run-heartbeat", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=1.0)
+
+
+def _output_last_written_at(run_dir: Path) -> str | None:
+    """The modification time of the run's ``output.log`` as an ISO UTC string, or None
+    when it is absent or not a regular file (a link is not followed)."""
+    try:
+        info = os.lstat(run_dir / LOG_FILE)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()
+
+
+def _interrupt_evidence(run_dir: Path, first_read_at: str) -> dict[str, Any]:
+    """What dates the death of a run that left no result, each value named as what it
+    is. ``result.json`` is written once, at the first read of the interrupt, so
+    ``interrupt_first_read_at`` (also the record's ``finished_at``) is when somebody
+    looked, not when the run died. The supervisor was alive at its last heartbeat and
+    gone by the first read. The output write time is the command's, which can outlive
+    its supervisor, so it dates the death only while the command is gone too."""
     return {
+        "supervisor_last_heartbeat_at": read_heartbeat(run_dir),
+        "output_last_written_at": _output_last_written_at(run_dir),
+        "interrupt_first_read_at": first_read_at,
+        "note": (
+            "the run's process left no result: it died between its last heartbeat and the first "
+            "read of the interrupt; finished_at is the first read, not the time of death"
+        ),
+    }
+
+
+def _unfinished_result(
+    run_id: str,
+    process: Mapping[str, Any],
+    state: str,
+    problem: str | None,
+    run_dir: Path | None = None,
+) -> dict[str, Any]:
+    """The result a run without a ``result.json`` reads as. ``counts`` is null: no
+    test result exists, so none is invented. An interrupted result of a known
+    *run_dir* carries the evidence that dates the death."""
+    finished_at = datetime.now(timezone.utc).isoformat() if state != STATE_RUNNING else None
+    result = {
         "schema": _RESULT_SCHEMA,
         "run_id": run_id,
         "mode": process.get("mode"),
@@ -290,8 +374,11 @@ def _unfinished_result(run_id: str, process: Mapping[str, Any], state: str, prob
         "counts": None,
         "failing_ids": [],
         "started_at": process.get("started_at"),
-        "finished_at": datetime.now(timezone.utc).isoformat() if state != STATE_RUNNING else None,
+        "finished_at": finished_at,
     }
+    if state == STATE_INTERRUPTED and run_dir is not None and finished_at is not None:
+        result["interrupt_evidence"] = _interrupt_evidence(run_dir, finished_at)
+    return result
 
 
 def record_end(
@@ -464,7 +551,7 @@ def record_survivor_end(
     if result_path.is_file():
         result = _read_json_object(result_path, run_id)
     else:
-        result = _unfinished_result(run_id, process, STATE_INTERRUPTED, _interrupted_problem(process))
+        result = _unfinished_result(run_id, process, STATE_INTERRUPTED, _interrupted_problem(process), run_dir)
     result = {
         # The processes recorded when the interrupt was first read are out of date now.
         **{key: value for key, value in result.items() if key != "processes"},
@@ -613,7 +700,7 @@ def _open_unfinished(
         running["processes"] = processes
         return RunRecord(run_id, running, provenance)
     problem = _interrupted_problem(process)
-    result = _unfinished_result(run_id, process, STATE_INTERRUPTED, problem)
+    result = _unfinished_result(run_id, process, STATE_INTERRUPTED, problem, candidate)
     result["processes"] = processes_of(candidate, process, running=False)
     result_path = candidate / RESULT_FILE
     try:
@@ -729,6 +816,8 @@ __all__ = [
     "STATE_UNRUNNABLE",
     "TERMINAL_STATES",
     "FUTURE_TOLERANCE",
+    "HEARTBEAT_FILE",
+    "HEARTBEAT_SECONDS",
     "RunRecord",
     "StoreError",
     "dated_time",
@@ -736,15 +825,18 @@ __all__ = [
     "is_undatable",
     "command_never_started",
     "create_run_dir",
+    "heartbeat",
     "list_runs",
     "load_run",
     "new_run_id",
     "processes_of",
     "read_command",
+    "read_heartbeat",
     "read_wait",
     "reap_scratch",
     "record_end",
     "record_survivor_end",
+    "write_heartbeat",
     "write_wait",
     "reports_root",
     "run_id_time",
