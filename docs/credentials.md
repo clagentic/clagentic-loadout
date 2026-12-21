@@ -131,7 +131,7 @@ The command runs under a per-platform timeout, default 15 seconds. Set
 negative or non-finite value is rejected at provider construction, naming the key and
 the value. When the command times out or exits non-zero, the refusal names the
 timeout (or exit code) and carries the last 500 characters of the child's stderr, with
-control characters replaced by spaces, so a child that logs its phase shows where it
+token-shaped secrets masked before the cut and control characters replaced by spaces, so a child that logs its phase shows where it
 stalled. The child's stdout, where the token arrives, never appears in a message.
 
 Example (today's typical split: Forgejo self-fetches, GitHub goes through a minting

@@ -27,6 +27,7 @@ import sys
 
 import pytest
 
+from clagentic_loadout.push.push_redaction import TRUNCATION_MARKER
 from clagentic_loadout.transport.credential_provider import (
     CommandTokenProvider,
     CredentialProviderError,
@@ -363,6 +364,17 @@ _FAIL_CODE = (
 )
 
 
+# A token-shaped secret (a Bearer literal) on stderr, assembled at run time so
+# the argv never holds it, followed by a phase line, then a stall or a failure.
+_SECRET_STDERR = (
+    "import sys; "
+    "sys.stderr.write('Bearer ' + 'sk' + 'LEAK' + 'ED0123456789' + 'abc' + 'def' + chr(10) + 'phase: after-secret'); "
+    "sys.stderr.flush(); "
+)
+_STALL_SECRET_CODE = _SECRET_STDERR + "import time; time.sleep(30)"
+_FAIL_SECRET_CODE = _SECRET_STDERR + "sys.exit(4)"
+
+
 class TestCommandTokenProviderRefusalDiagnostics:
     """A timed-out or failing child's refusal carries a bounded, sanitised
     TAIL of its stderr (one shared helper) and never a stdout byte. Rows run
@@ -375,8 +387,11 @@ class TestCommandTokenProviderRefusalDiagnostics:
             (_STALL_CODE, 1.5, ["timed out after 1.5s", "phase: contacting broker"], ["SECRET-STDOUT-TOKEN"]),
             # non-zero exit: tail kept, head cut, escape byte sanitised, stdout absent
             (_FAIL_CODE, 15.0, ["exited 3", "phase: tail-marker"], ["SECRET-STDOUT-TOKEN", "HEAD-MARKER", "\x1b"]),
+            # a secret the child wrote to stderr is redacted, the phase line kept
+            (_STALL_SECRET_CODE, 1.5, ["timed out after 1.5s", "phase: after-secret"], ["skLEAK", "LEAKED", "6789abc", "abcdef"]),
+            (_FAIL_SECRET_CODE, 15.0, ["exited 4", "phase: after-secret"], ["skLEAK", "LEAKED", "6789abc", "abcdef"]),
         ],
-        ids=["timeout", "nonzero-exit"],
+        ids=["timeout", "nonzero-exit", "timeout-secret-redacted", "nonzero-exit-secret-redacted"],
     )
     def test_refusal_carries_stderr_tail_never_stdout(self, code, timeout, present, absent):
         provider = CommandTokenProvider([_PY, "-c", code], timeout=timeout)
@@ -389,6 +404,6 @@ class TestCommandTokenProviderRefusalDiagnostics:
             assert needle not in message
         # bound: the quoted stderr tail never exceeds the shared cap
         tail = message.split("(tail): ", 1)[1]
-        assert len(tail) <= 500 + 2
+        assert len(tail) <= 500 + len(TRUNCATION_MARKER) + 2
         # an unsanitised control byte would show as an escape in the quoted tail
         assert "\\x1b" not in tail

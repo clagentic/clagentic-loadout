@@ -177,6 +177,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from clagentic_loadout.push.push_redaction import redact_then_bound
 from clagentic_loadout.release.secrets_config import (
     DEFAULT_ROLE,
     SecretEnvError,
@@ -422,7 +423,8 @@ def _stderr_tail(raw: bytes | str | None) -> str:
     """Bounded, sanitised tail of a command provider child's stderr.
 
     The TAIL is kept (the last line a stalled or failing child wrote names
-    the phase it was in). Control characters become spaces so a child cannot
+    the phase it was in). Secrets are masked by the shared push redaction primitive
+    (redact_then_bound) before the cut. Control characters become spaces so a child cannot
     inject terminal escapes or forge extra log lines through the message.
     Shared by the timeout and the non-zero-exit refusal paths; stdout is
     never passed here.
@@ -430,8 +432,9 @@ def _stderr_tail(raw: bytes | str | None) -> str:
     if not raw:
         return ""
     text = raw if isinstance(raw, str) else raw.decode("utf-8", errors="replace")
-    cleaned = "".join(ch if ch.isprintable() else " " for ch in text).strip()
-    return cleaned[-COMMAND_PROVIDER_STDERR_TAIL_CHARS:]
+    # Redact before the cut so a secret straddling it leaves no fragment.
+    bounded = redact_then_bound(text, max_chars=COMMAND_PROVIDER_STDERR_TAIL_CHARS)
+    return "".join(ch if ch.isprintable() else " " for ch in bounded).strip()
 
 
 class CommandTokenProvider:

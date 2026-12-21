@@ -473,25 +473,33 @@ class TestCommandTimeoutKey:
         return resolve_platform_provider(platform, config_root=tmp_path, env=env)
 
     @pytest.mark.parametrize(
-        ("platform", "env_value", "config_value", "expected"),
+        ("platform", "env_value", "config_value"),
         [
-            (PLATFORM_GITHUB, "1.5", None, "1.5s"),
-            (PLATFORM_FORGEJO, None, 1.5, "1.5s"),
-            (PLATFORM_GITHUB, "1.5", 60, "1.5s"),
+            (PLATFORM_GITHUB, "1.5", None),
+            (PLATFORM_FORGEJO, None, 1.5),
+            (PLATFORM_GITHUB, "1.5", 60),
         ],
         ids=["env", "config-file", "env-wins-over-config"],
     )
-    def test_configured_timeout_named_with_stderr_tail_and_no_stdout(
-        self, tmp_path, platform, env_value, config_value, expected
+    def test_configured_timeout_reaches_the_provider(
+        self, tmp_path, platform, env_value, config_value
     ):
-        command = f'{_PY} -c "{_STALL_CODE}"'
+        """Precedence is read off the constructed provider; no child runs."""
         provider = self._provider(
-            tmp_path, platform, command=command, env_value=env_value, config_value=config_value
+            tmp_path, platform, command=f"{_PY} -c pass", env_value=env_value, config_value=config_value
+        )
+        assert provider._timeout == 1.5
+
+    def test_configured_timeout_named_with_stderr_tail_and_no_stdout(self, tmp_path):
+        """The one behavioural row: a real stalling child past the configured
+        timeout, through resolve_platform_provider."""
+        provider = self._provider(
+            tmp_path, PLATFORM_GITHUB, command=f'{_PY} -c "{_STALL_CODE}"', env_value="1.5"
         )
         with pytest.raises(CredentialProviderError) as excinfo:
             provider.resolve_token("role")
         message = str(excinfo.value)
-        assert f"timed out after {expected}" in message
+        assert "timed out after 1.5s" in message
         assert "phase: contacting broker" in message
         assert "SECRET-STDOUT-TOKEN" not in message
 
