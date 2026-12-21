@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -578,6 +579,7 @@ def _stub(tmp_path: Path, body: str) -> Path:
         ("absent", "was not found in the tool search"),
         ("cannot-start", "check start probe failed"),
         ("does-not-bound", "check read-only probe failed"),
+        ("no-args-option", "does not support --args FD"),
     ],
 )
 def test_without_a_working_sandbox_the_verb_records_nothing_runs_nothing_and_says_why(
@@ -588,6 +590,8 @@ def test_without_a_working_sandbox_the_verb_records_nothing_runs_nothing_and_say
         executable = str(tmp_path / "no-such-sandbox-tool")
     elif kind == "cannot-start":
         executable = str(_stub(tmp_path, "echo 'no permission to create a user namespace' >&2\nexit 1\n"))
+    elif kind == "no-args-option":
+        executable = str(_stub(tmp_path, "echo 'bwrap: Unknown option --args' >&2\nexit 1\n"))
     else:
         # Runs the command with no sandbox at all, which the read-only probe must catch.
         executable = str(_stub(tmp_path, 'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n'))
@@ -733,3 +737,75 @@ def test_the_sandbox_adds_no_privilege_to_the_child() -> None:
     flags = {part for part in argv if part.startswith("--")}
     assert flags >= {"--die-with-parent", "--unshare-pid", "--unshare-net", "--ro-bind", "--bind"}
     assert not {"--cap-add", "--unshare-user-try", "--share-net"} & flags, flags
+
+
+_CANARY_CHILD = (
+    "import json, os, sys\n"
+    "work = os.environ['TMPDIR']\n"
+    "open(os.path.join(work, 'env.json'), 'w').write(json.dumps({"
+    "'env': dict(os.environ), "
+    "'fds': [os.readlink('/proc/self/fd/' + n) for n in sorted(os.listdir('/proc/self/fd')) "
+    "if n.isdigit() and os.path.lexists('/proc/self/fd/' + n)]}))\n"
+    "open(os.path.join(work, 'ready'), 'w').close()\n"
+    "while not os.path.exists(os.path.join(work, 'go')):\n"
+    "    import time; time.sleep(0.05)\n"
+)
+
+
+@pytest.mark.parametrize("explicit_env", [False, True], ids=["caller-environment", "explicit-child-env"])
+def test_environment_values_reach_the_child_and_never_the_launchers_arguments(
+    monkeypatch: pytest.MonkeyPatch, explicit_env: bool
+) -> None:
+    canary_key, canary_value = "LOADOUT_CANARY_KEY", "canary-value-7f3a"
+    child_env = {"PATH": os.environ["PATH"], canary_key: canary_value, "EMPTY_ONE": "", "SPACED": "a b\nc=d"}
+    if not explicit_env:
+        for key, value in child_env.items():
+            monkeypatch.setenv(key, value)
+    out = OutputDir.create()
+    argv = child_sandbox.sandboxed_argv(
+        [sys.executable, "-I", "-c", _CANARY_CHILD],
+        cwd=out.path,
+        out=out,
+        network=False,
+        child_env=child_env if explicit_env else None,
+    )
+    proc = None
+    try:
+        # The argv as it is spawned: no element carries the value or its key.
+        assert not any(canary_value in part or canary_key in part for part in argv), argv
+        proc = subprocess.Popen(
+            list(argv),
+            env=child_sandbox.launcher_env(argv),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            pass_fds=child_sandbox.spawn_fds(argv),
+        )
+        child_sandbox.close_args(argv)
+        deadline = time.monotonic() + 30
+        while not (out.work / "ready").exists() and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert (out.work / "ready").exists(), proc.stderr.read().decode() if proc.poll() is not None else "timed out"
+        # Live: the launcher is still running while its command line is read.
+        assert proc.poll() is None
+        cmdline = Path(f"/proc/{proc.pid}/cmdline").read_bytes().decode(errors="replace")
+        assert canary_value not in cmdline and canary_key not in cmdline
+        seen = json.loads((out.work / "env.json").read_text())
+        (out.work / "go").write_text("")
+        assert proc.wait(timeout=30) == 0
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        child_sandbox.close_args(argv)
+        out.remove()
+
+    expected = {**(os.environ if not explicit_env else child_env), "TMPDIR": str(out.work)}
+    # PWD comes from the primitive's --chdir and LC_CTYPE from the interpreter's locale coercion.
+    runtime_set = {"PWD", "LC_CTYPE"}
+    expected = {k: v for k, v in expected.items() if k not in runtime_set}
+    seen_env = {k: v for k, v in seen["env"].items() if k not in runtime_set}
+    assert seen_env == expected, "the child's environment differs from the one handed over"
+    assert not any("(deleted)" in link for link in seen["fds"]), seen["fds"]
+

@@ -34,8 +34,10 @@ from clagentic_loadout.child_sandbox import (
     OutputDir,
     SandboxUnavailable,
     build_child_env,
+    close_args,
     launcher_env,
     sandboxed_argv,
+    spawn_fds,
 )
 from clagentic_loadout.gate_verbs import is_gate_verb
 from clagentic_loadout.process_tree import end_process_tree, raise_on_termination
@@ -226,6 +228,7 @@ def run_verify_entry(
     try:
         return _run_argv(entry, cwd, argv, started, network=entry.network)
     finally:
+        close_args(argv)
         out.remove()
 
 
@@ -241,6 +244,7 @@ def _run_argv(entry: VerifyEntry, cwd: Path, argv: list[str], started: str, *, n
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
+            pass_fds=spawn_fds(argv),
         )
     except OSError as exc:
         return VerifyResult(

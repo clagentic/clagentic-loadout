@@ -320,7 +320,10 @@ directory stays private to the caller (mode 0700) and is never reachable from in
 one report with `O_NOFOLLOW`, after checking that the shared directory is still the one it made;
 it refuses a report that is not a regular file with one link, is writable by anyone, or is owned
 by a user the command was not seen running as, parses it itself and writes the record; the
-directory is removed afterwards. Requirements, the failure reasons and what the sandbox does not bound:
+directory is removed afterwards. The child's environment is handed to the sandbox executable through
+an unlinked file (its `--args FD` option), not on its command line, so no environment value appears in
+any process's arguments (`/proc/<pid>/cmdline`), which other local users can read. A sandbox executable
+without `--args` is refused as unavailable; there is no command-line fallback. Requirements, the failure reasons and what the sandbox does not bound:
 [session-profile.md](session-profile.md#gate-store-verbs-and-the-child-sandbox).
 
 ### Run timeout

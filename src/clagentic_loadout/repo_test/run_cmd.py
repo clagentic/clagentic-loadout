@@ -22,9 +22,11 @@ from clagentic_loadout.child_sandbox import (
     OutputRejected,
     SandboxUnavailable,
     build_child_env,
+    close_args,
     launcher_env,
     require_available,
     sandboxed_argv,
+    spawn_fds,
 )
 from clagentic_loadout.repo_test import exits, liveness, locks, provenance, store
 from clagentic_loadout.repo_test.go_test_json import GoStreamError, parse_go_stream
@@ -642,9 +644,11 @@ def finish_run(
                     stdout_path=stream_path if go_stream else None,
                     on_spawn=on_spawn,
                     env=launcher_env(bounded_argv),
+                    pass_fds=spawn_fds(bounded_argv),
                 )
             finally:
                 held.release()
+                close_args(bounded_argv)
             # The command has ended: a reader that finds its record not alive then sees a
             # run that is finishing, not one that is about to spawn.
             note_problem(store.write_wait(run_dir, store.PHASE_FINISHING))
@@ -690,6 +694,7 @@ def finish_run(
         raise
     finally:
         held.release()
+        close_args(bounded_argv)
         cleanup_problem = out.remove()
     if cleanup_problem is not None:
         problem = f"{problem}; {cleanup_problem}" if problem else cleanup_problem
