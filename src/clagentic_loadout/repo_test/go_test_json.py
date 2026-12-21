@@ -275,18 +275,22 @@ def _failure_message(kind: str, failed_build: str, package: str, test: str) -> s
 
 
 class _HeldText:
-    """The text kept for one case or build: the first half of the per-case cap, then
-    a rolling buffer of the last characters, and a count of what lay between. The end
-    of a failure's output (a panic, the final assertion) names the cause as often as
-    the start does, so neither is dropped for the other. Once anything is dropped the
-    tail starts at a line boundary: the partial line the cut fell in is dropped and
-    counted, so a secret-bearing line (a header, a URL with userinfo) is held whole or
-    not at all, and the redaction applied later still recognises what it was given."""
+    """The text kept for one case or build. Output up to CASE_TEXT_CAP_CHARS is kept
+    as it came. Past that, the first half of the cap is kept as whole lines, then a
+    rolling buffer of the last characters starting at a line boundary, and a count of
+    what lay between. The end of a failure's output (a panic, the final assertion)
+    names the cause as often as the start does, so neither is dropped for the other.
+
+    Both cuts are line-aligned: a line is kept whole or not at all, and the partial
+    line a cut falls in is counted as dropped, never kept. A secret-bearing line (a
+    header, a URL with userinfo, a ``token=`` value) therefore never reaches the
+    redaction applied later as a prefix it can no longer recognise."""
 
     def __init__(self) -> None:
         self.head = ""
         self.tail = ""
         self.dropped = 0
+        self._open = True
         # Whether the tail begins at the start of a line; false while a cut line's
         # remainder is still arriving.
         self._aligned = True
@@ -296,13 +300,17 @@ class _HeldText:
         counts characters held, so a tail that rolls over costs nothing."""
         head_cap = CASE_TEXT_CAP_CHARS // 2
         tail_cap = CASE_TEXT_CAP_CHARS - head_cap
-        if not self.tail and not self.dropped:
-            take = max(min(head_cap - len(self.head), len(text), budget), 0)
-            self.head += text[:take]
-            budget -= take
-            text = text[take:]
-        if not text:
-            return budget
+        if self._open:
+            merged = self.head + text
+            allowance = min(CASE_TEXT_CAP_CHARS, len(self.head) + budget)
+            if len(merged) <= allowance:
+                self.head = merged
+                return budget - len(text)
+            keep = merged.rfind("\n", 0, min(head_cap, allowance)) + 1
+            budget -= keep - len(self.head)
+            self.head = merged[:keep]
+            self._open = False
+            text = merged[keep:]
         merged = self.tail + text
         grown = min(len(merged), tail_cap) - len(self.tail)
         final = len(self.tail) + max(min(grown, budget), 0)

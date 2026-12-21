@@ -236,19 +236,25 @@ def _outputs(test: str, *pieces: str) -> list[dict[str, str]]:
     return [_ev("output", test, Output=piece) for piece in pieces]
 
 
-# (case cap, total cap, output pieces of case X, expected text of X). The tail starts at
-# a line boundary, so the partial line a cut falls in is dropped and counted.
+# (case cap, total cap, output pieces of case X, expected text of X). Both cuts are
+# line-aligned: the partial line a cut falls in is dropped and counted.
 CUT_ROWS = [
     (
         30,
         1000,
         ["a" * 25 + "\n", "b" * 25 + "\n", "c" * 5 + "\n", "panic: boom\n"],
-        "a" * 15 + "...[truncated: 43 characters dropped]..." + "panic: boom\n",
+        "...[truncated: 58 characters dropped]..." + "panic: boom\n",
+    ),
+    (
+        30,
+        1000,
+        ["aaaa\n", "bbbb\n", "ccc", "cccc\n", "dd\n", "panic: boom\n"],
+        "aaaa\nbbbb\n...[truncated: 8 characters dropped]..." + "dd\npanic: boom\n",
     ),
     (30, 1000, ["a" * 10, "b" * 10], "a" * 10 + "b" * 10),
     (30, 1000, ["a" * 30], "a" * 30),
-    (30, 1000, ["a" * 31], "a" * 15 + "...[truncated: 16 characters dropped]..."),
-    (30, 20, ["a" * 40 + "\n", "zz\n"], "a" * 15 + "...[truncated: 26 characters dropped]..." + "zz\n"),
+    (30, 1000, ["a" * 31], "...[truncated: 31 characters dropped]..."),
+    (30, 5, ["a" * 40 + "\n", "zz\n"], "...[truncated: 41 characters dropped]..." + "zz\n"),
 ]
 
 
@@ -278,22 +284,22 @@ def test_a_panic_at_the_end_of_a_long_case_survives_at_the_real_cap(tmp_path: Pa
 def test_a_build_output_is_cut_in_the_same_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 20)
     stream = _events(
-        {"Action": "build-output", "ImportPath": "p", "Output": "h" * 10 + "m" * 20 + "\n" + "t" * 9 + "\n"},
+        {"Action": "build-output", "ImportPath": "p", "Output": "hhhh\n" + "m" * 20 + "\n" + "t" * 9 + "\n"},
         _ev("fail", "", FailedBuild="p"),
     )
 
     (case,) = parse_failed_cases(_stream(tmp_path, stream))
 
-    assert case.text == "h" * 10 + "...[truncated: 21 characters dropped]..." + "t" * 9 + "\n"
+    assert case.text == "hhhh\n...[truncated: 21 characters dropped]..." + "t" * 9 + "\n"
 
 
 def test_the_total_failure_text_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(go_test_json, "TOTAL_TEXT_CAP_CHARS", 10)
     monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 8)
     stream = _events(
-        *_outputs("X", "xxxxabcd\nzz\n"),
+        *_outputs("X", "ab\n", "cd\n"),
         _ev("fail", "X"),
-        *_outputs("Y", "yyyyzz\n"),
+        *_outputs("Y", "efg\n"),
         _ev("fail", "Y"),
         *_outputs("Z", "zzzz\n"),
         _ev("fail", "Z"),
@@ -305,25 +311,29 @@ def test_the_total_failure_text_is_bounded(tmp_path: Path, monkeypatch: pytest.M
     assert sum(len(text) for text in held) == 10
 
 
-# (name, the single-line secret-bearing event output, canary that must not survive)
+URL = "https://user:CANARYPASS12345@host/x\n"
+# (name, output pieces of one case at a case cap of 60, canary that must not survive). The
+# cut falls inside the secret line: on the tail side for the first two rows, on the head
+# side for the others.
 SECRET_ROWS = [
-    ("authorization-header", "Authorization: Bearer CANARYTOKEN12345678\n", "CANARY"),
-    ("url-userinfo", "https://user:CANARYPASS12345@host/x\n", "CANARY"),
+    ("authorization-tail", ["h" * 29 + "\n", "Authorization: Bearer CANARYTOKEN12345678\n", "end\n"], "CANARY"),
+    ("url-userinfo-tail", ["h" * 29 + "\n", URL, "end\n"], "CANARY"),
+    ("url-userinfo-head", ["h" * 10 + "\n", URL, "z" * 20 + "\n"], "CANARY"),
+    ("token-head", ["f" * 16 + "\n", "token=CANARY1234567890\n", "z" * 25 + "\n"], "CANARY"),
 ]
 
 
-@pytest.mark.parametrize(("line", "canary"), [row[1:] for row in SECRET_ROWS], ids=[row[0] for row in SECRET_ROWS])
-def test_a_secret_line_straddling_the_tail_cut_leaves_no_fragment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, canary: str
+@pytest.mark.parametrize(("pieces", "canary"), [row[1:] for row in SECRET_ROWS], ids=[row[0] for row in SECRET_ROWS])
+def test_a_secret_line_straddling_a_cut_leaves_no_fragment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pieces: list[str], canary: str
 ) -> None:
     monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 60)
-    stream = _events(*_outputs("X", "h" * 29 + "\n", line, "end\n"), _ev("fail", "X"))
+    stream = _events(*_outputs("X", *pieces), _ev("fail", "X"))
 
-    records = failures.bound_failures(parse_failed_cases(_stream(tmp_path, stream)))
+    (record,) = failures.bound_failures(parse_failed_cases(_stream(tmp_path, stream)))
 
-    (record,) = records
     assert canary not in record["excerpt"] and "...[truncated: " in record["excerpt"]
-    assert record["excerpt"].endswith("end\n")
+    assert record["excerpt"].endswith(pieces[-1])
 
 
 # (block, key named in the refusal or None)
