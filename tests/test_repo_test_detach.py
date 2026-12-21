@@ -431,6 +431,8 @@ def test_an_interrupted_run_removes_its_recorded_scratch_only_once_its_command_i
         if command_state == "gone":
             os.killpg(command_pid, signal.SIGKILL)
             _await_exit(command_pid)
+            # An unreaped leader reads as exited while its group still has a member.
+            _until(lambda: liveness.group_gone(command_pid), "the group ended")
         if command_state == "unrecorded":
             (run_dir / store.COMMAND_FILE).unlink()
         if group:
@@ -443,6 +445,7 @@ def test_an_interrupted_run_removes_its_recorded_scratch_only_once_its_command_i
         if command_state == "alive_then_gone":
             os.killpg(command_pid, signal.SIGKILL)
             _await_exit(command_pid)
+            _until(lambda: liveness.group_gone(command_pid), "the group ended")
         if group:
             go.write_text("")
             _until(lambda: liveness.group_gone(command_pid), "the group ended")
@@ -509,30 +512,19 @@ def _scope_command_works() -> bool:
 
 def _failing_scope_command(tmp_path: Path) -> str:
     script = tmp_path / "failing-scope"
-    script.write_text("#!/bin/sh\nexit 1\n")
+    script.write_text("#!/bin/sh\necho scope-refused >&2\nexit 1\n")
     script.chmod(0o755)
     return str(script)
 
 
-def _exiting_scope_command(tmp_path: Path) -> tuple[str, Path]:
-    """A scope command standing in for one whose supervisor starts (it writes its heartbeat
-    in the run directory, its working directory) and then exits 3 with no result. It counts
-    each start in the returned file."""
-    starts = tmp_path / "starts"
-    script = tmp_path / "exiting-scope"
-    script.write_text(f"#!/bin/sh\necho started >> '{starts}'\necho '{{}}' > {store.HEARTBEAT_FILE}\nexit 3\n")
-    script.chmod(0o755)
-    return str(script), starts
-
-
-# (setting, scope command, detach_scope.applied recorded or None for no record): the
-# supervisor's recorded placement for a detached run, read while it runs and after it ends.
+# (setting, scope command, detach_scope.applied recorded: None for no record, "unrunnable"
+# when the scope command fails to start the supervisor): the supervisor's recorded placement
+# for a detached run, read while it runs and after it ends. Every row spawns exactly once.
 _PLACEMENT_ROWS = [
     pytest.param(None, "real", None, id="no-setting-is-as-before"),
     pytest.param("true", "real", True, id="on-and-available"),
     pytest.param("true", "missing", False, id="on-and-missing"),
-    pytest.param("true", "failing", False, id="on-and-failing"),
-    pytest.param("true", "supervisor-exits", True, id="on-and-the-supervisor-exits-nonzero"),
+    pytest.param("true", "failing", "unrunnable", id="on-and-failing"),
 ]
 
 
@@ -544,7 +536,7 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
     monkeypatch: pytest.MonkeyPatch,
     setting: str | None,
     command: str,
-    applied: bool | None,
+    applied: bool | str | None,
 ) -> None:
     if setting is None:
         monkeypatch.delenv(detach.DETACH_SCOPE_ENV_VAR, raising=False)
@@ -554,24 +546,29 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
         monkeypatch.setattr(detach, "_SCOPE_COMMAND", "no-such-scope-command")
     elif command == "failing":
         monkeypatch.setattr(detach, "_SCOPE_COMMAND", _failing_scope_command(tmp_path))
-    elif command == "supervisor-exits":
-        script, starts = _exiting_scope_command(tmp_path)
-        monkeypatch.setattr(detach, "_SCOPE_COMMAND", script)
-    elif applied and not _scope_command_works():
+    elif applied is True and not _scope_command_works():
         pytest.skip("this host cannot start a transient scope with systemd-run")
+    spawns: list[list[str]] = []
+    real_spawn = detach._spawn
+
+    def counting_spawn(argv: list[str], prepared: object) -> object:
+        spawns.append(argv)
+        return real_spawn(argv, prepared)
+
+    monkeypatch.setattr(detach, "_spawn", counting_spawn)
     own_cgroup, _ = liveness.cgroup_of(os.getpid())
     repo, go = _gated_repo(tmp_path)
-    _, started, err = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
-    run_id = started["run_id"]
-    if command == "supervisor-exits":
-        # A supervisor that started and ended on its own is not a scope failure: no second
-        # supervisor is started for the run, and the record does not call the scope unapplied.
-        _, read, _ = _call(capsys, "report", run_id, "--summary")
-        assert starts.read_text().splitlines() == ["started"]
-        assert read["state"] == "interrupted" and "not applied" not in err
-        assert read["supervisor_placement"]["detach_scope"]["applied"] is True
-        assert read["supervisor_placement"]["detach_scope"]["reason"] is None
+    code, started, err = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
+    assert len(spawns) == 1
+    if applied == "unrunnable":
+        # A scope command that fails to start the supervisor ends the run: nothing is retried.
+        (run_dir,) = list(reports.iterdir())
+        _, read, _ = _call(capsys, "report", run_dir.name, "--summary")
+        assert (code, started) == (exits.EXIT_UNRUNNABLE, None)
+        assert "exited 1 before the supervisor" in err and "scope-refused" in err
+        assert read["state"] == store.STATE_UNRUNNABLE and "scope-refused" in read["problem"]
         return
+    run_id = started["run_id"]
     try:
         _, running, _ = _call(capsys, "report", run_id, "--summary")
     finally:
@@ -589,7 +586,13 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
         assert placement["detach_scope"]["applied"] is True
         assert placement["cgroup"] != own_cgroup and placement["cgroup"].endswith(".scope")
     else:
-        assert placement["detach_scope"]["applied"] is False and placement["detach_scope"]["reason"]
+        assert placement["detach_scope"] == {
+            "requested": True,
+            "source": "environment",
+            "via": "no-such-scope-command",
+            "applied": False,
+            "reason": "no-such-scope-command not installed",
+        }
         assert "not applied" in err and placement["cgroup"] == own_cgroup
 
 

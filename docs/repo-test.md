@@ -554,12 +554,20 @@ to `true`, or the user-level config key `test.detach_scope` (`~/.config/clagenti
 the environment variable wins. A value that is not true or false (or `1`, `0`, `yes`, `no`, `on`,
 `off`) is refused (exit `1`) with the value and its source named; nothing is run or recorded.
 
-With the setting on, `systemd-run --scope` starts the supervisor (`--user --scope` unless the caller is
-root). The command is optional: when it is not installed, or fails, or leaves the supervisor in the
-caller's cgroup, the run starts as it would without the setting, a line on stderr says the scope was
-not applied and why, and the run's `process` record carries `detach_scope: {requested, source, via,
-applied, reason}`. `supervisor_placement.cgroup` then names the scope. With the setting off the
-record carries no `detach_scope`.
+With the setting on, the supervisor is started once, and where is decided before it is:
+
+- `systemd-run` not installed: the supervisor starts plain, in the caller's cgroup. A line on stderr
+  says the scope was not applied, and the run's `process` record carries `detach_scope: {requested,
+  source, via, applied: false, reason: "systemd-run not installed"}`.
+- `systemd-run` installed: the supervisor starts through `systemd-run --scope` (`--user --scope`
+  unless the caller is root) and the record carries `applied: true, reason: null`;
+  `supervisor_placement.cgroup` names the scope. If that one start fails (the command cannot be
+  run, or exits nonzero before the supervisor has written any record in the run directory), the
+  run ends `unrunnable` with systemd-run's exit code and the end of its output in `problem`, exit
+  `73`. Nothing is retried and no plain supervisor is started in its place.
+
+With the setting off the record carries no `detach_scope`, and the supervisor starts as it does
+without the feature.
 
 ### States
 

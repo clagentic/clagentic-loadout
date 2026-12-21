@@ -17,9 +17,12 @@ The supervisor rewrites ``heartbeat.json`` in the run directory every few second
 record, still dates its death to the interval after its last beat. A detached start
 leaves the caller's process group but not its cgroup. With the opt-in setting
 (``CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE`` or the ``test.detach_scope`` config key) the
-supervisor is started through ``systemd-run --scope`` when that command exists, which
-moves it into a transient scope of its own; the process object records whether that
-was applied and why not. The setting is off by default and the command is never required.
+supervisor is started, once, through ``systemd-run --scope`` when that command exists,
+which moves it into a transient scope of its own. Placement is decided before the spawn:
+without the command the supervisor starts plain and the process object records why the
+scope was not applied; a command that fails to start the supervisor ends the run
+unrunnable, with nothing retried. The setting is off by default and the command is
+never required.
 
 The test command runs in a session of its own, so ending the supervisor's session
 does not reach it. The supervisor records each command it starts in
@@ -38,18 +41,21 @@ import sys
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from clagentic_loadout.process_tree import end_process_tree, raise_on_termination
-from clagentic_loadout.repo_test import exits, liveness, store
+from clagentic_loadout.repo_test import exits, store
 from clagentic_loadout.repo_test.run_cmd import (
     PreparedRun,
     RunRefused,
     command_recorder,
     finish_run,
     record_process,
+    unrunnable_run,
 )
+from clagentic_loadout.repo_test.runner import log_tail
 from clagentic_loadout.repo_test.spec import REPORT_JUNIT, TIMEOUT_FROM_DEFAULT
 from clagentic_loadout.transport.provider_config import load_user_config_section
 
@@ -58,8 +64,9 @@ _SUPERVISOR_MODULE = "clagentic_loadout.repo_test.detach"
 DETACH_SCOPE_ENV_VAR = "CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE"
 CONFIG_KEY_DETACH_SCOPE = "detach_scope"
 _SCOPE_COMMAND = "systemd-run"
-# How long a started scope may take to move the supervisor out of the caller's cgroup.
-_SCOPE_SETTLE_SECONDS = 10.0
+# How long to watch a scope command for a failure to start the supervisor.
+_SCOPE_START_SECONDS = 10.0
+_STDERR_TAIL_LINES = 5
 _SCOPE_POLL_SECONDS = 0.02
 _TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
 _FALSE_WORDS = frozenset({"0", "false", "no", "off", ""})
@@ -189,68 +196,69 @@ def _spawn(argv: list[str], prepared: PreparedRun) -> subprocess.Popen[bytes]:
         )
 
 
-def _supervisor_started(run_dir: Path) -> bool:
-    """Whether the supervisor of the run has begun: it writes its heartbeat before it
-    does anything else, so any record of its own in the run directory shows it ran."""
+def _has_run_record(run_dir: Path) -> bool:
+    """Whether the supervisor has left any record of its own in the run directory; it
+    writes its heartbeat before it does anything else."""
     return any(
         os.path.lexists(run_dir / name)
         for name in (store.HEARTBEAT_FILE, store.RESULT_FILE, store.WAIT_FILE, store.COMMAND_FILE)
     )
 
 
-def _await_scope(proc: subprocess.Popen[bytes], prepared: PreparedRun) -> str | None:
-    """Wait until the scope command has moved the supervisor out of this process's
-    cgroup. Returns None once it has, or when the supervisor ran and ended on its own
-    (its own exit, of any code, says nothing against the scope). Otherwise why not: the
-    scope command exited before the supervisor started, the cgroups cannot be read, or
-    the move did not happen in time."""
-    own, _ = liveness.cgroup_of(os.getpid())
-    deadline = time.monotonic() + _SCOPE_SETTLE_SECONDS
-    while True:
+def _scope_start_failure(proc: subprocess.Popen[bytes], prepared: PreparedRun) -> str | None:
+    """Why the scope command failed to start the supervisor, or None. It has failed when
+    it exits nonzero before the supervisor left any record; the wait ends at the first
+    record, at the command's exit, or after _SCOPE_START_SECONDS. Nothing is retried."""
+    deadline = time.monotonic() + _SCOPE_START_SECONDS
+    while time.monotonic() < deadline:
         code = proc.poll()
         if code is not None:
-            if code != 0 and not _supervisor_started(prepared.run_dir):
-                return f"{_SCOPE_COMMAND} exited {code} before the supervisor started"
+            if code == 0 or _has_run_record(prepared.run_dir):
+                return None
+            tail = log_tail(prepared.run_dir / store.LOG_FILE, _STDERR_TAIL_LINES)
+            return (
+                f"{_SCOPE_COMMAND} exited {code} before the supervisor of run {prepared.run_id} started"
+                + (f": {tail}" if tail else "")
+            )
+        if _has_run_record(prepared.run_dir):
             return None
-        there, _ = liveness.cgroup_of(proc.pid)
-        if own is None or there is None:
-            return "the cgroups cannot be read, so the placement could not be confirmed"
-        if there != own:
-            return None
-        if time.monotonic() >= deadline:
-            return f"the supervisor was still in the caller's cgroup after {_SCOPE_SETTLE_SECONDS:g} seconds"
         time.sleep(_SCOPE_POLL_SECONDS)
+    return None
 
 
 def _start_supervisor(
     prepared: PreparedRun, scope: ScopeSetting
 ) -> tuple[subprocess.Popen[bytes], dict[str, Any] | None]:
-    """Start the supervisor, in a scope of its own when *scope* asks and the command
-    exists and works; otherwise as a plain child, with the reason in the returned
-    ``detach_scope`` record (None when the setting is off) and on stderr."""
+    """Start the supervisor exactly once. Where it starts is decided before the spawn:
+    plain when *scope* is off (no ``detach_scope`` record, as without the feature), plain
+    with the reason recorded and on stderr when the scope command is not installed, else
+    through the scope command. A scope command that fails to start the supervisor ends the
+    run unrunnable; there is no second start. Returns the process and the ``detach_scope``
+    record (None when the setting is off)."""
     argv = [sys.executable, "-m", _SUPERVISOR_MODULE, _job_of(prepared)]
     if not scope.requested:
         return _spawn(argv, prepared), None
     record: dict[str, Any] = {"requested": True, "source": scope.source, "via": _SCOPE_COMMAND}
     wrapped = _scope_argv(argv)
-    proc: subprocess.Popen[bytes] | None = None
     if wrapped is None:
-        why = f"{_SCOPE_COMMAND} is not installed"
-    else:
+        reason = f"{_SCOPE_COMMAND} not installed"
+        print(
+            f"clagentic-loadout test: the detach scope was requested but not applied ({reason}); "
+            "the supervisor runs in the caller's cgroup",
+            file=sys.stderr,
+        )
+        return _spawn(argv, prepared), {**record, "applied": False, "reason": reason}
+    started = datetime.now(timezone.utc)
+    try:
         proc = _spawn(wrapped, prepared)
-        why = _await_scope(proc, prepared)
-        if why is None:
-            return proc, {**record, "applied": True, "reason": None}
-    print(
-        f"clagentic-loadout test: the detach scope was requested but not applied ({why}); "
-        "the supervisor runs in the caller's cgroup",
-        file=sys.stderr,
-    )
-    # Only a scope command that exited before the supervisor started leaves the run
-    # without one; a supervisor that started, running or ended, is never started twice.
-    if proc is None or (proc.poll() is not None and not _supervisor_started(prepared.run_dir)):
-        proc = _spawn(argv, prepared)
-    return proc, {**record, "applied": False, "reason": why}
+    except OSError as exc:
+        raise unrunnable_run(
+            prepared, started, f"cannot start {_SCOPE_COMMAND} for run {prepared.run_id}: {exc}"
+        ) from exc
+    failure = _scope_start_failure(proc, prepared)
+    if failure is not None:
+        raise unrunnable_run(prepared, started, failure)
+    return proc, {**record, "applied": True, "reason": None}
 
 
 def start_detached(prepared: PreparedRun, scope: ScopeSetting | None = None) -> dict[str, Any]:
