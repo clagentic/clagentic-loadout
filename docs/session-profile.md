@@ -133,7 +133,9 @@ role layer grants a write root on it (the reviewer roles'). It binds its caller 
 records. `loadout-review stage-evidence` is not excluded either: it writes only a staged-evidence
 directory beside the staged review body, which the sandbox can write, and `loadout-review post`
 (already excluded) moves that set into the store under the comment it verifies, reading only
-that computed directory. An excluded command is not
+that computed directory. `loadout-review stage-inputs` is not excluded either: it is the one
+step that reads the file paths a caller names (inside the sandbox), and `loadout-review post`
+reads its input files only from the set it staged. An excluded command is not
 rewritten with a shell prefix, so an exported `CLAGENTIC_IDENTITY_DIR` does not reach it; every
 gate-store verb that binds a caller takes `--identity-dir PATH` (`loadout-push`,
 `clagentic-loadout push`, `loadout-review post` and `loadout-review-post`) and binds with it as
