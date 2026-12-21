@@ -170,7 +170,7 @@ def run_stage_evidence(
     return EXIT_OK
 
 
-class _NotKept(Exception):
+class NotKept(Exception):
     def __init__(self, entry: str, check: str) -> None:
         super().__init__(f"{entry}: {check}")
         self.entry = entry
@@ -183,15 +183,15 @@ def _read_entry(dir_fd: int, name: str, uid: int) -> bytes:
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     except OSError as exc:
-        raise _NotKept(name, f"cannot be opened without following a link (errno {exc.errno})")
+        raise NotKept(name, f"cannot be opened without following a link (errno {exc.errno})")
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            raise _NotKept(name, "is not a regular file")
+            raise NotKept(name, "is not a regular file")
         if info.st_nlink != 1:
-            raise _NotKept(name, f"has {info.st_nlink} hard links, expected 1")
+            raise NotKept(name, f"has {info.st_nlink} hard links, expected 1")
         if info.st_uid != uid:
-            raise _NotKept(name, "is not owned by the effective user")
+            raise NotKept(name, "is not owned by the effective user")
         chunks: list[bytes] = []
         while True:
             chunk = os.read(fd, _READ_CHUNK)
@@ -199,22 +199,22 @@ def _read_entry(dir_fd: int, name: str, uid: int) -> bytes:
                 return b"".join(chunks)
             chunks.append(chunk)
     except OSError as exc:
-        raise _NotKept(name, f"cannot be read (errno {exc.errno})")
+        raise NotKept(name, f"cannot be read (errno {exc.errno})")
     finally:
         os.close(fd)
 
 
-def _read_set(dir_fd: int, directory: Path, uid: int) -> dict[str, bytes]:
+def read_staged_set(dir_fd: int, directory: Path, uid: int) -> dict[str, bytes]:
     info = os.fstat(dir_fd)
     if not stat.S_ISDIR(info.st_mode):
-        raise _NotKept(str(directory), "is not a directory")
+        raise NotKept(str(directory), "is not a directory")
     if info.st_uid != uid:
-        raise _NotKept(str(directory), "is not owned by the effective user")
+        raise NotKept(str(directory), "is not owned by the effective user")
     if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        raise _NotKept(str(directory), "is writable by its group or others")
+        raise NotKept(str(directory), "is writable by its group or others")
     names = sorted(os.listdir(dir_fd))
     if not names:
-        raise _NotKept(str(directory), "holds no files")
+        raise NotKept(str(directory), "holds no files")
     return {name: _read_entry(dir_fd, name, uid) for name in names}
 
 
@@ -247,8 +247,8 @@ def keep_staged_evidence(
         )
     try:
         try:
-            files = _read_set(dir_fd, directory, uid)
-        except _NotKept as exc:
+            files = read_staged_set(dir_fd, directory, uid)
+        except NotKept as exc:
             return _not_kept(exc.entry, exc.check)
         except OSError as exc:
             return _not_kept(str(directory), f"cannot be listed (errno {exc.errno})")
@@ -279,8 +279,10 @@ __all__ = [
     "RESULT_KEPT",
     "RESULT_NONE_STAGED",
     "RESULT_NOT_KEPT",
+    "NotKept",
     "add_stage_evidence_parser",
     "keep_staged_evidence",
+    "read_staged_set",
     "run_stage_evidence",
     "stage_files",
     "staged_evidence_dir",
