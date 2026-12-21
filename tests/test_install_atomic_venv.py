@@ -279,12 +279,12 @@ def test_release_is_built_from_the_commit_not_from_untracked_or_ignored_files(
 
     assert result.returncode == 0, result.stderr
     assert layout.live_release() == sha12
-    for module in ("untracked_probe", "ghost"):
-        probe = subprocess.run(
-            [str(layout.live / "bin" / "python3"), "-c", f"import clagentic_loadout.{module}"],
-            capture_output=True, text=True,
-        )
-        assert probe.returncode != 0, module
+    present = _live_python(
+        layout,
+        "import importlib.util as u; print([m for m in ('untracked_probe', 'ghost') "
+        "if u.find_spec('clagentic_loadout.' + m)])",
+    )
+    assert present == "[]"
     assert list(scratch.iterdir()) == [], "the export directory outlived the install"
 
 

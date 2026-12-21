@@ -113,6 +113,28 @@ def test_editable_install_records_nothing_and_reports_unknown(tmp_path: Path) ->
     assert layout.live_release() == f"{_head(src)[:12]}-e"
 
 
+def test_dry_run_exports_nothing_even_with_an_unwritable_tmpdir(tmp_path: Path) -> None:
+    layout = _Layout(tmp_path)
+    src = git_source(tmp_path, "src")
+    # A missing directory is unwritable for root too, unlike a chmod-ed one.
+    missing_tmp = tmp_path / "no-such-tmp"
+    layout.env["TMPDIR"] = str(missing_tmp)
+
+    result = subprocess.run(
+        [
+            "/bin/sh", str(INSTALL_SH), "--installer", "venv", "--dry-run",
+            "--source", str(src), "--data-dir", str(layout.data),
+            "--bin-dir", str(layout.bin), "--skills-dir", str(layout.skills),
+            "--no-seed-config",
+        ],
+        capture_output=True, text=True, env=layout.env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not missing_tmp.exists()
+    assert not layout.data.exists()
+
+
 def test_install_leaves_source_checkout_status_unchanged(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     src = git_source(tmp_path, "src")

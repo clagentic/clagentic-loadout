@@ -1192,9 +1192,8 @@ _record_source_commit() {
 #
 # A non-editable source that is a git work-tree top level with a HEAD is built
 # from `git archive` of that commit, extracted into BUILD_SOURCE under a per-run
-# scratch dir that the EXIT trap removes. Planning only names the paths; the
-# export itself is written after the --dry-run/--print-plan exits below, so those
-# two write nothing.
+# scratch dir that the EXIT trap removes. The scratch dir is created only when the
+# install will run, so --dry-run and --print-plan write nothing.
 # ---------------------------------------------------------------------------
 
 BUILD_SOURCE="$SOURCE_PATH"
@@ -1212,6 +1211,15 @@ _cleanup_run_tmp() {
 # failed install: silently falling back to the in-place tree would build exactly
 # what the export exists to keep out.
 _export_commit() {
+    _RUN_TMP="$(mktemp -d "${TMPDIR:-/tmp}/clagentic-loadout-install.XXXXXX")" || {
+        echo "$PROG: could not create a scratch directory under ${TMPDIR:-/tmp} for the commit export." >&2
+        exit "$EXIT_INSTALL_FAILED"
+    }
+    trap _cleanup_run_tmp EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' HUP TERM
+    SOURCE_EXPORT_DIR="$_RUN_TMP/export"
+    BUILD_SOURCE="$SOURCE_EXPORT_DIR"
     _exp_tar="$_RUN_TMP/export.tar"
     if ! mkdir -p "$SOURCE_EXPORT_DIR" \
         || ! git -C "$SOURCE_PATH" archive --format=tar -o "$_exp_tar" "$1" \
@@ -1230,23 +1238,18 @@ if [ -z "$PROMOTE_CHANNEL" ]; then
     elif [ -z "$SOURCE_GIT_STATE" ]; then
         echo "$PROG: $SOURCE_PATH is not the top level of a git work tree with a commit (or git is unavailable): building it in place, not from a commit export." >&2
     else
-        _RUN_TMP="$(mktemp -d "${TMPDIR:-/tmp}/clagentic-loadout-install.XXXXXX")" || {
-            echo "$PROG: could not create a scratch directory under ${TMPDIR:-/tmp} for the commit export." >&2
-            exit "$EXIT_INSTALL_FAILED"
-        }
-        trap _cleanup_run_tmp EXIT
-        trap 'exit 130' INT
-        trap 'exit 143' HUP TERM
         _exp_sha="${SOURCE_GIT_STATE%% *}"
         if [ "${SOURCE_GIT_STATE##* }" = "1" ]; then
             echo "$PROG: $SOURCE_PATH has uncommitted changes (or its status could not be read): they are not in this release, which is commit $_exp_sha exactly." >&2
         fi
-        SOURCE_EXPORT_DIR="$_RUN_TMP/export"
-        BUILD_SOURCE="$SOURCE_EXPORT_DIR"
         # The release holds none of the checkout's uncommitted changes.
         SOURCE_GIT_STATE="$_exp_sha 0"
         if [ "$DRY_RUN" -eq 0 ] && [ "$PRINT_PLAN" -eq 0 ]; then
             _export_commit "$_exp_sha"
+        else
+            # The scratch dir does not exist yet and is not created: these two
+            # modes write nothing. The name only labels the planned command.
+            BUILD_SOURCE="<clean export of commit $_exp_sha>"
         fi
     fi
 fi
