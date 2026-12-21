@@ -414,6 +414,26 @@ _SAFE_REPO_RE = re.compile(
 )
 
 
+#: Upper bound, in characters, on the child stderr text carried in a refusal.
+COMMAND_PROVIDER_STDERR_TAIL_CHARS = 500
+
+
+def _stderr_tail(raw: bytes | str | None) -> str:
+    """Bounded, sanitised tail of a command provider child's stderr.
+
+    The TAIL is kept (the last line a stalled or failing child wrote names
+    the phase it was in). Control characters become spaces so a child cannot
+    inject terminal escapes or forge extra log lines through the message.
+    Shared by the timeout and the non-zero-exit refusal paths; stdout is
+    never passed here.
+    """
+    if not raw:
+        return ""
+    text = raw if isinstance(raw, str) else raw.decode("utf-8", errors="replace")
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in text).strip()
+    return cleaned[-COMMAND_PROVIDER_STDERR_TAIL_CHARS:]
+
+
 class CommandTokenProvider:
     """TokenProvider that execs a deployment-configured argv and reads a
     git-host token from its stdout — the git-credential-helper pattern.
@@ -630,10 +650,14 @@ class CommandTokenProvider:
                 f"{self._argv!r} not found for role {role!r}: {exc}."
             ) from exc
         except subprocess.TimeoutExpired as exc:
+            # Only the child's partial stderr is surfaced; exc.stdout is
+            # where the token arrives and is never read here.
+            stderr_diag = _stderr_tail(exc.stderr)
             raise CredentialProviderError(
                 f"command token provider REFUSED — configured command "
                 f"{self._argv!r} timed out after {self._timeout}s for role "
                 f"{role!r}."
+                + (f" stderr (tail): {stderr_diag!r}" if stderr_diag else "")
             ) from exc
         except OSError as exc:
             raise CredentialProviderError(
@@ -642,12 +666,12 @@ class CommandTokenProvider:
             ) from exc
 
         if proc.returncode != 0:
-            stderr_diag = proc.stderr.decode("utf-8", errors="replace").strip()
+            stderr_diag = _stderr_tail(proc.stderr)
             raise CredentialProviderError(
                 f"command token provider REFUSED — configured command "
                 f"{self._argv!r} exited {proc.returncode} for role "
                 f"{role!r}."
-                + (f" stderr: {stderr_diag[:500]!r}" if stderr_diag else "")
+                + (f" stderr (tail): {stderr_diag!r}" if stderr_diag else "")
             )
 
         if len(proc.stdout) > COMMAND_PROVIDER_MAX_OUTPUT_BYTES:

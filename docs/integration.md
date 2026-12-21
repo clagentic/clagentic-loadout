@@ -377,6 +377,11 @@ highest first:
    `token_provider_forgejo` / `token_provider_github` (`static` |
    `command`) and `token_command_forgejo` / `token_command_github` (the
    argv string).
+   Optional per platform: `CLAGENTIC_LOADOUT_TOKEN_COMMAND_TIMEOUT_FORGEJO` /
+   `_GITHUB` (env) or `token_command_timeout_forgejo` / `token_command_timeout_github`
+   (config) set the command timeout in seconds (positive number, default 15). A timed-out
+   or non-zero-exit refusal carries a bounded, sanitised tail of the child's stderr and
+   never its stdout; see [docs/credentials.md](credentials.md).
 3. **Default**: `static` — `StaticTokenProvider` reads a role-scoped `.env`
    file at `~/.config/clagentic/loadout/roles/<role>.env`, key
    `CLAGENTIC_LOADOUT_GIT_HOST_TOKEN` (mode-600 enforced).

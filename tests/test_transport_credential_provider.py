@@ -347,3 +347,48 @@ class TestCommandTokenProviderStructuredOutput:
         # Zero-behavior-change guarantee holds through the module-level
         # resolve_token() too -- str only, app_slug discarded.
         assert resolve_token("some-role", provider=provider) == "tok-abc"
+
+
+_STALL_CODE = (
+    "import sys, time; "
+    "sys.stdout.write('SECRET-' + 'STDOUT-TOKEN'); sys.stdout.flush(); "
+    "sys.stderr.write('phase: contacting broker'); sys.stderr.flush(); "
+    "time.sleep(30)"
+)
+_FAIL_CODE = (
+    "import sys; "
+    "sys.stdout.write('SECRET-' + 'STDOUT-TOKEN'); "
+    "sys.stderr.write('HEAD-' + 'MARKER' + 'x' * 800 + '\\x1b[31mphase: tail-marker'); "
+    "sys.exit(3)"
+)
+
+
+class TestCommandTokenProviderRefusalDiagnostics:
+    """A timed-out or failing child's refusal carries a bounded, sanitised
+    TAIL of its stderr (one shared helper) and never a stdout byte. Rows run
+    real child processes through resolve_token."""
+
+    @pytest.mark.parametrize(
+        ("code", "timeout", "present", "absent"),
+        [
+            # timeout: configured value named, stalled phase line kept
+            (_STALL_CODE, 1.5, ["timed out after 1.5s", "phase: contacting broker"], ["SECRET-STDOUT-TOKEN"]),
+            # non-zero exit: tail kept, head cut, escape byte sanitised, stdout absent
+            (_FAIL_CODE, 15.0, ["exited 3", "phase: tail-marker"], ["SECRET-STDOUT-TOKEN", "HEAD-MARKER", "\x1b"]),
+        ],
+        ids=["timeout", "nonzero-exit"],
+    )
+    def test_refusal_carries_stderr_tail_never_stdout(self, code, timeout, present, absent):
+        provider = CommandTokenProvider([_PY, "-c", code], timeout=timeout)
+        with pytest.raises(CredentialProviderError) as excinfo:
+            resolve_token("some-role", provider=provider)
+        message = str(excinfo.value)
+        for needle in present:
+            assert needle in message
+        for needle in absent:
+            assert needle not in message
+        # bound: the quoted stderr tail never exceeds the shared cap
+        tail = message.split("(tail): ", 1)[1]
+        assert len(tail) <= 500 + 2
+        # an unsanitised control byte would show as an escape in the quoted tail
+        assert "\\x1b" not in tail

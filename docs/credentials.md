@@ -124,6 +124,16 @@ standard POSIX shell quoting rules apply (quote an argument containing spaces) â
 result is passed straight to `subprocess.run(..., shell=False)`; no shell ever interprets
 it.
 
+The command runs under a per-platform timeout, default 15 seconds. Set
+`CLAGENTIC_LOADOUT_TOKEN_COMMAND_TIMEOUT_FORGEJO` / `_GITHUB` (env, wins) or
+`token_command_timeout_forgejo` / `token_command_timeout_github` (user-level
+`credentials:` section) to a positive number of seconds; a non-numeric, zero,
+negative or non-finite value is rejected at provider construction, naming the key and
+the value. When the command times out or exits non-zero, the refusal names the
+timeout (or exit code) and carries the last 500 characters of the child's stderr, with
+control characters replaced by spaces, so a child that logs its phase shows where it
+stalled. The child's stdout, where the token arrives, never appears in a message.
+
 Example (today's typical split: Forgejo self-fetches, GitHub goes through a minting
 command):
 

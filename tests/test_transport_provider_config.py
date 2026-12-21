@@ -31,6 +31,7 @@ from clagentic_loadout.platform_detect import PLATFORM_FORGEJO, PLATFORM_GITHUB
 from clagentic_loadout.transport import provider_config
 from clagentic_loadout.transport.credential_provider import (
     CommandTokenProvider,
+    CredentialProviderError,
     StaticTokenProvider,
 )
 from clagentic_loadout.transport.credential_provider import ResolvedToken
@@ -39,6 +40,8 @@ from clagentic_loadout.transport.provider_config import (
     CONFIG_KEY_COMMAND_EMITS_JSON_GITHUB,
     CONFIG_KEY_COMMAND_FORGEJO,
     CONFIG_KEY_COMMAND_GITHUB,
+    CONFIG_KEY_COMMAND_TIMEOUT_FORGEJO,
+    CONFIG_KEY_COMMAND_TIMEOUT_GITHUB,
     CONFIG_KEY_PROVIDER_FORGEJO,
     CONFIG_KEY_PROVIDER_GITHUB,
     CONFIG_SECTION_CREDENTIALS,
@@ -48,6 +51,8 @@ from clagentic_loadout.transport.provider_config import (
     TOKEN_COMMAND_EMITS_JSON_ENV_VAR_GITHUB,
     TOKEN_COMMAND_ENV_VAR_FORGEJO,
     TOKEN_COMMAND_ENV_VAR_GITHUB,
+    TOKEN_COMMAND_TIMEOUT_ENV_VAR_FORGEJO,
+    TOKEN_COMMAND_TIMEOUT_ENV_VAR_GITHUB,
     TOKEN_PROVIDER_ENV_VAR_FORGEJO,
     TOKEN_PROVIDER_ENV_VAR_GITHUB,
     USER_CONFIG_FILENAME,
@@ -432,6 +437,91 @@ class TestStructuredOutputOptIn:
         )
         provider = resolve_platform_provider(PLATFORM_GITHUB, config_root=tmp_path, env={})
         assert provider.resolve_token("role") == "tok-plain"
+
+
+_STALL_CODE = (
+    "import sys, time; "
+    "sys.stdout.write('SECRET-' + 'STDOUT-TOKEN'); sys.stdout.flush(); "
+    "sys.stderr.write('phase: contacting broker'); sys.stderr.flush(); "
+    "time.sleep(30)"
+)
+
+_TIMEOUT_SOURCES = {
+    # platform -> (env var, config key)
+    PLATFORM_FORGEJO: (TOKEN_COMMAND_TIMEOUT_ENV_VAR_FORGEJO, CONFIG_KEY_COMMAND_TIMEOUT_FORGEJO),
+    PLATFORM_GITHUB: (TOKEN_COMMAND_TIMEOUT_ENV_VAR_GITHUB, CONFIG_KEY_COMMAND_TIMEOUT_GITHUB),
+}
+
+
+class TestCommandTimeoutKey:
+    """Per-platform command timeout (env var wins over config key), through
+    resolve_platform_provider and a real stalling child."""
+
+    @staticmethod
+    def _provider(tmp_path, platform, *, command, env_value=None, config_value=None):
+        env = {
+            f"CLAGENTIC_LOADOUT_TOKEN_PROVIDER_{platform.upper()}": PROVIDER_KIND_COMMAND,
+            f"CLAGENTIC_LOADOUT_TOKEN_COMMAND_{platform.upper()}": command,
+        }
+        env_var, config_key = _TIMEOUT_SOURCES[platform]
+        if env_value is not None:
+            env[env_var] = env_value
+        if config_value is not None:
+            (tmp_path / USER_CONFIG_FILENAME).write_text(
+                yaml.safe_dump({CONFIG_SECTION_CREDENTIALS: {config_key: config_value}})
+            )
+        return resolve_platform_provider(platform, config_root=tmp_path, env=env)
+
+    @pytest.mark.parametrize(
+        ("platform", "env_value", "config_value", "expected"),
+        [
+            (PLATFORM_GITHUB, "1.5", None, "1.5s"),
+            (PLATFORM_FORGEJO, None, 1.5, "1.5s"),
+            (PLATFORM_GITHUB, "1.5", 60, "1.5s"),
+        ],
+        ids=["env", "config-file", "env-wins-over-config"],
+    )
+    def test_configured_timeout_named_with_stderr_tail_and_no_stdout(
+        self, tmp_path, platform, env_value, config_value, expected
+    ):
+        command = f'{_PY} -c "{_STALL_CODE}"'
+        provider = self._provider(
+            tmp_path, platform, command=command, env_value=env_value, config_value=config_value
+        )
+        with pytest.raises(CredentialProviderError) as excinfo:
+            provider.resolve_token("role")
+        message = str(excinfo.value)
+        assert f"timed out after {expected}" in message
+        assert "phase: contacting broker" in message
+        assert "SECRET-STDOUT-TOKEN" not in message
+
+    @pytest.mark.parametrize("platform", [PLATFORM_FORGEJO, PLATFORM_GITHUB])
+    def test_no_key_keeps_fifteen_second_default(self, tmp_path, platform):
+        provider = self._provider(tmp_path, platform, command=f'{_PY} -c "{_ECHO_CODE}" m')
+        assert provider._timeout == 15.0
+        assert provider.resolve_token("role") == "tok-m"
+
+    @pytest.mark.parametrize(
+        ("platform", "from_env", "value"),
+        [
+            (PLATFORM_GITHUB, True, "abc"),
+            (PLATFORM_GITHUB, True, "0"),
+            (PLATFORM_FORGEJO, True, "-3"),
+            (PLATFORM_FORGEJO, True, "nan"),
+            (PLATFORM_GITHUB, False, 0),
+            (PLATFORM_FORGEJO, False, -1),
+            (PLATFORM_FORGEJO, False, "soon"),
+            (PLATFORM_GITHUB, False, True),
+        ],
+    )
+    def test_invalid_value_names_key_and_value(self, tmp_path, platform, from_env, value):
+        env_var, config_key = _TIMEOUT_SOURCES[platform]
+        kwargs = {"env_value": value} if from_env else {"config_value": value}
+        with pytest.raises(InvalidProviderConfigError) as excinfo:
+            self._provider(tmp_path, platform, command=f"{_PY} -c pass", **kwargs)
+        message = str(excinfo.value)
+        assert (env_var if from_env else config_key) in message
+        assert repr(value) in message
 
 
 class TestNoLoreConformance:

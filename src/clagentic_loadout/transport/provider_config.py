@@ -68,10 +68,18 @@ command/kind pair above (env wins over config; absent means `False`, i.e.
 deployment whose configured minting command already prints a bare token
 sets nothing here at all and sees no behavior change; a deployment whose
 command supports the `{token, app_slug}` JSON shape opts in explicitly.
+
+COMMAND TIMEOUT: an OPTIONAL per-platform positive number of seconds,
+`token_command_timeout_forgejo` / `token_command_timeout_github` (env:
+CLAGENTIC_LOADOUT_TOKEN_COMMAND_TIMEOUT_FORGEJO / _GITHUB), forwarded to
+`CommandTokenProvider(timeout=...)`. Same precedence (env wins over config).
+Unset keeps the provider's own 15 s default; a non-numeric, zero, negative or
+non-finite value raises InvalidProviderConfigError.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import shlex
 import sys
@@ -123,6 +131,10 @@ TOKEN_COMMAND_ENV_VAR_GITHUB = "CLAGENTIC_LOADOUT_TOKEN_COMMAND_GITHUB"
 #: `False`.
 TOKEN_COMMAND_EMITS_JSON_ENV_VAR_FORGEJO = "CLAGENTIC_LOADOUT_TOKEN_COMMAND_EMITS_JSON_FORGEJO"
 TOKEN_COMMAND_EMITS_JSON_ENV_VAR_GITHUB = "CLAGENTIC_LOADOUT_TOKEN_COMMAND_EMITS_JSON_GITHUB"
+#: Command-provider timeout, in seconds (a positive number). Unset keeps
+#: CommandTokenProvider's own default (15 s).
+TOKEN_COMMAND_TIMEOUT_ENV_VAR_FORGEJO = "CLAGENTIC_LOADOUT_TOKEN_COMMAND_TIMEOUT_FORGEJO"
+TOKEN_COMMAND_TIMEOUT_ENV_VAR_GITHUB = "CLAGENTIC_LOADOUT_TOKEN_COMMAND_TIMEOUT_GITHUB"
 
 #: Top-level section this module owns within the repo-local config file
 #: (see wait.config's module docstring for the one-file/one-section-per-verb
@@ -135,6 +147,8 @@ CONFIG_KEY_COMMAND_GITHUB = "token_command_github"
 #: Structured-output opt-in config keys (lr-43c8d7) — see module docstring.
 CONFIG_KEY_COMMAND_EMITS_JSON_FORGEJO = "token_command_emits_json_forgejo"
 CONFIG_KEY_COMMAND_EMITS_JSON_GITHUB = "token_command_emits_json_github"
+CONFIG_KEY_COMMAND_TIMEOUT_FORGEJO = "token_command_timeout_forgejo"
+CONFIG_KEY_COMMAND_TIMEOUT_GITHUB = "token_command_timeout_github"
 
 #: Secret-key disposition of `credentials:` for `config show`: the token
 #: command is an argv whose arguments after the executable can carry a secret.
@@ -149,6 +163,8 @@ CONFIG_SECRET_KEYS = (
             CONFIG_KEY_PROVIDER_GITHUB,
             CONFIG_KEY_COMMAND_EMITS_JSON_FORGEJO,
             CONFIG_KEY_COMMAND_EMITS_JSON_GITHUB,
+            CONFIG_KEY_COMMAND_TIMEOUT_FORGEJO,
+            CONFIG_KEY_COMMAND_TIMEOUT_GITHUB,
         ),
         "reason": "token command argv after argv[0] can carry a secret",
     },
@@ -169,6 +185,14 @@ _EMITS_JSON_ENV_VARS_BY_PLATFORM = {
 _EMITS_JSON_CONFIG_KEYS_BY_PLATFORM = {
     PLATFORM_FORGEJO: CONFIG_KEY_COMMAND_EMITS_JSON_FORGEJO,
     PLATFORM_GITHUB: CONFIG_KEY_COMMAND_EMITS_JSON_GITHUB,
+}
+_TIMEOUT_ENV_VARS_BY_PLATFORM = {
+    PLATFORM_FORGEJO: TOKEN_COMMAND_TIMEOUT_ENV_VAR_FORGEJO,
+    PLATFORM_GITHUB: TOKEN_COMMAND_TIMEOUT_ENV_VAR_GITHUB,
+}
+_TIMEOUT_CONFIG_KEYS_BY_PLATFORM = {
+    PLATFORM_FORGEJO: CONFIG_KEY_COMMAND_TIMEOUT_FORGEJO,
+    PLATFORM_GITHUB: CONFIG_KEY_COMMAND_TIMEOUT_GITHUB,
 }
 #: Truthy string literals accepted for the emits-json opt-in (env var or
 #: config-file value), case-insensitive. Anything else -- including unset,
@@ -377,6 +401,43 @@ def _resolve_command_emits_json(
     return _is_truthy(config_section.get(emits_json_key))
 
 
+def _resolve_command_timeout(
+    platform: str,
+    *,
+    env: dict[str, str],
+    config_section: dict,
+) -> float | None:
+    """Resolve the command-provider timeout for *platform*: env var wins over
+    the config-file value; None when neither is set (the provider's own
+    default applies). A value that is not a positive finite number of
+    seconds raises InvalidProviderConfigError naming the key and the value.
+    """
+    env_var = _TIMEOUT_ENV_VARS_BY_PLATFORM[platform]
+    config_key = _TIMEOUT_CONFIG_KEYS_BY_PLATFORM[platform]
+    env_value = env.get(env_var)
+    if env_value is not None and env_value.strip():
+        source, raw = env_var, env_value
+    elif config_section.get(config_key) is not None:
+        source, raw = f"{CONFIG_SECTION_CREDENTIALS}.{config_key}", config_section[config_key]
+    else:
+        return None
+    try:
+        if isinstance(raw, bool):
+            raise ValueError("boolean is not a number")
+        seconds = float(raw.strip() if isinstance(raw, str) else raw)
+    except (TypeError, ValueError) as exc:
+        raise InvalidProviderConfigError(
+            f"platform {platform!r}: {source} value {raw!r} is not a number "
+            f"of seconds; expected a positive number."
+        ) from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise InvalidProviderConfigError(
+            f"platform {platform!r}: {source} value {raw!r} is not a "
+            f"positive finite number of seconds."
+        )
+    return seconds
+
+
 def resolve_provider_kind_and_command(
     platform: str,
     *,
@@ -545,8 +606,15 @@ def resolve_platform_provider(
     emits_json = _resolve_command_emits_json(
         platform, env=active_env, config_section=config_section
     )
+    timeout = _resolve_command_timeout(
+        platform, env=active_env, config_section=config_section
+    )
+    timeout_kwargs = {} if timeout is None else {"timeout": timeout}
     return CommandTokenProvider(
-        argv, emit_structured_output=emits_json, child_env=child_env
+        argv,
+        emit_structured_output=emits_json,
+        child_env=child_env,
+        **timeout_kwargs,
     )
 
 
@@ -555,6 +623,8 @@ __all__ = [
     "CONFIG_KEY_COMMAND_EMITS_JSON_GITHUB",
     "CONFIG_KEY_COMMAND_FORGEJO",
     "CONFIG_KEY_COMMAND_GITHUB",
+    "CONFIG_KEY_COMMAND_TIMEOUT_FORGEJO",
+    "CONFIG_KEY_COMMAND_TIMEOUT_GITHUB",
     "CONFIG_KEY_PROVIDER_FORGEJO",
     "CONFIG_KEY_PROVIDER_GITHUB",
     "CONFIG_SECTION_CREDENTIALS",
@@ -565,6 +635,8 @@ __all__ = [
     "TOKEN_COMMAND_EMITS_JSON_ENV_VAR_GITHUB",
     "TOKEN_COMMAND_ENV_VAR_FORGEJO",
     "TOKEN_COMMAND_ENV_VAR_GITHUB",
+    "TOKEN_COMMAND_TIMEOUT_ENV_VAR_FORGEJO",
+    "TOKEN_COMMAND_TIMEOUT_ENV_VAR_GITHUB",
     "TOKEN_PROVIDER_ENV_VAR_FORGEJO",
     "TOKEN_PROVIDER_ENV_VAR_GITHUB",
     "USER_CONFIG_FILENAME",
