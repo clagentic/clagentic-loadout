@@ -57,23 +57,33 @@ def test_clean_checkout_records_full_sha_and_clean(tmp_path: Path) -> None:
     assert len(_head(src)) == 40
 
 
-def test_dirty_checkout_records_sha_and_dirty_marker(tmp_path: Path) -> None:
+def test_dirty_checkout_release_is_head_only_and_records_clean(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     src = git_source(tmp_path, "src")
     (src / "scratch-untracked.txt").write_text("x\n")
+    tracked = src / "src" / "clagentic_loadout" / "_source_commit.py"
+    committed = tracked.read_text()
+    tracked.write_text(committed + "\nEDITED_AFTER_COMMIT = True\n")
     result = layout.install(src)
     assert result.returncode == 0, result.stderr
 
     read = _read_installed(layout)
 
     assert read.returncode == 0, read.stderr
-    assert read.stdout == f"commit={_head(src)}\ndirty=true\n"
+    assert read.stdout == f"commit={_head(src)}\ndirty=false\n"
+    assert layout.live_release() == _head(src)[:12]
+    assert "uncommitted changes" in result.stderr and "not in this release" in result.stderr
+    installed = layout.live / "lib"
+    assert not list(installed.glob("python*/site-packages/scratch-untracked.txt"))
+    edited = list(installed.glob("python*/site-packages/clagentic_loadout/_source_commit.py"))
+    assert edited and all("EDITED_AFTER_COMMIT" not in p.read_text() for p in edited)
 
 
 def test_non_git_source_reports_unknown_and_exits_zero(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     result = layout.install(source_copy(tmp_path, "plain"))
     assert result.returncode == 0, result.stderr
+    assert "not from a commit export" in result.stderr
 
     read = _read_installed(layout)
 
@@ -100,6 +110,29 @@ def test_editable_install_records_nothing_and_reports_unknown(tmp_path: Path) ->
     assert read.returncode == 0, read.stderr
     assert read.stdout == "commit=unknown\ndirty=unknown\n"
     assert not (layout.live / RECORD_FILENAME).exists()
+    assert layout.live_release() == f"{_head(src)[:12]}-e"
+
+
+def test_dry_run_exports_nothing_even_with_an_unwritable_tmpdir(tmp_path: Path) -> None:
+    layout = _Layout(tmp_path)
+    src = git_source(tmp_path, "src")
+    # A missing directory is unwritable for root too, unlike a chmod-ed one.
+    missing_tmp = tmp_path / "no-such-tmp"
+    layout.env["TMPDIR"] = str(missing_tmp)
+
+    result = subprocess.run(
+        [
+            "/bin/sh", str(INSTALL_SH), "--installer", "venv", "--dry-run",
+            "--source", str(src), "--data-dir", str(layout.data),
+            "--bin-dir", str(layout.bin), "--skills-dir", str(layout.skills),
+            "--no-seed-config",
+        ],
+        capture_output=True, text=True, env=layout.env,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert not missing_tmp.exists()
+    assert not layout.data.exists()
 
 
 def test_install_leaves_source_checkout_status_unchanged(tmp_path: Path) -> None:
@@ -145,7 +178,7 @@ def test_invalid_utf8_record_reads_as_unknown_and_exits_zero(tmp_path: Path, mon
     assert capsys.readouterr().out == "commit=unknown\ndirty=unknown\n"
 
 
-def test_release_id_and_record_agree_on_dirty(tmp_path: Path) -> None:
+def test_exported_release_id_and_record_do_not_depend_on_checkout_dirt(tmp_path: Path) -> None:
     for dirty in (False, True):
         root = tmp_path / f"d{int(dirty)}"
         root.mkdir()
@@ -155,11 +188,8 @@ def test_release_id_and_record_agree_on_dirty(tmp_path: Path) -> None:
             (src / "scratch-untracked.txt").write_text("x\n")
         assert layout.install(src).returncode == 0
 
-        release = layout.live_release()
-        record = _read_installed(layout).stdout
-        has_nonce = release != _head(src)[:12]
-        assert has_nonce == dirty
-        assert record == f"commit={_head(src)}\ndirty={'true' if dirty else 'false'}\n"
+        assert layout.live_release() == _head(src)[:12]
+        assert _read_installed(layout).stdout == f"commit={_head(src)}\ndirty=false\n"
 
 
 def test_umbrella_flag_prints_record_and_exits_zero(capsys) -> None:

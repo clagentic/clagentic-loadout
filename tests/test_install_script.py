@@ -1547,7 +1547,9 @@ def _shim_run(
     )
 
 
-def test_install_sh_failed_git_status_is_read_as_dirty(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+def test_install_sh_failed_git_status_still_exports_head_and_says_so(
+    tmp_path: Path, shared_venv_data_dir: Path
+) -> None:
     fake_home = _fresh_home(tmp_path)
     source = git_source(tmp_path, "src-status")
     sha = subprocess.run(
@@ -1558,9 +1560,9 @@ def test_install_sh_failed_git_status_is_read_as_dirty(tmp_path: Path, shared_ve
     result = _shim_run(shared_venv_data_dir, tmp_path, fake_home, fail_status, "git", source)
     assert result.returncode == 0, result.stderr
     assert "git status failed (exit 128)" in result.stderr
-    assert f"recorded source commit {sha} (dirty=true)" in result.stderr
-    assert "dirty=false" not in result.stderr
-    assert not (shared_venv_data_dir / "venvs" / sha[:12]).exists()
+    assert "not in this release" in result.stderr
+    record = shared_venv_data_dir / "venvs" / sha[:12] / "clagentic-loadout-source-commit"
+    assert record.read_text() == f"commit={sha}\ndirty=false\n"
 
 
 def test_install_sh_template_only_config_is_byte_identical_on_repeat(

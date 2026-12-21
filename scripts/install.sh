@@ -27,10 +27,20 @@
 # --break-system-packages -- that flag defeats the protection PEP 668 exists
 # to provide and is not offered as a default anywhere in this script.
 #
+# Build source: a non-editable install whose source is the top level of a git
+# work tree with a resolvable HEAD builds from a clean export of HEAD (git archive,
+# extracted into a fresh directory under TMPDIR and removed on exit), in every
+# tier -- never from the checkout in place, so untracked or ignored files (build/,
+# *.egg-info, stray bytecode) and uncommitted edits cannot reach the release. A
+# checkout with uncommitted changes is still built from HEAD, and says so on stderr.
+# --editable runs the checkout itself, and a source without a usable git top level
+# is built in place, as before; both are reported.
+#
 # Venv tier layout (atomic switch): every release is installed into its own
-# venv, DATA_DIR/venvs/<id> (id = the source checkout's commit sha, with a
-# dirty-tree checksum and/or "-e" suffix when applicable; a timestamp-pid for a
-# non-git source). Only after the new venv passes verification (every console
+# venv, DATA_DIR/venvs/<id> (id = the first 12 characters of the exported commit
+# sha, with no nonce since the content is a function of the commit alone; an
+# editable install of a dirty tree adds a timestamp-pid and every editable id a
+# "-e" suffix; a timestamp-pid for a source that is not a git top level). Only after the new venv passes verification (every console
 # script exits 0 on --help; not --version, which two verbs spell --cli-version)
 # is DATA_DIR/venv -- a symlink to the live
 # release -- repointed at it with a single rename(2). The --bin-dir
@@ -413,9 +423,15 @@ Options:
   -h, --help            Show this help and exit.
   --version              Show this script's own version marker and exit.
 
+A non-editable install of a git checkout (the top level of a work tree with a
+commit) builds from a clean export of HEAD, never from the checkout in place:
+uncommitted changes and untracked or ignored files are not in the release, and
+the install says so. Its release id is the 12-character commit sha.
+
 The venv tier records the full source commit and a dirty flag in each release
 (never in the source checkout); read it with `clagentic-loadout --source-commit`.
-An editable install or a source without git metadata reports unknown.
+An exported build records dirty=false (the release holds only the commit). An
+editable install or a source without git metadata reports unknown.
 EOF
 }
 
@@ -895,17 +911,20 @@ _project_script_names() {
     ' "$_pyproject"
 }
 
-# Release id for this install. A git checkout is identified by its commit sha
-# (so re-installing the same tree reuses the same release); only a fully
-# clean checkout (no changes, no untracked files) reuses a release. A dirty
-# tree gets the sha plus a timestamp-pid nonce, so uncommitted edits never alias
-# an earlier build; an editable install is a different artifact than a built one. A
+# Release id for this install. A git checkout is identified by its commit sha (so
+# re-installing the same commit reuses the same release). A non-editable build
+# is an export of HEAD, whose content depends on the commit alone, so its id is
+# the sha with no nonce however dirty the checkout is. Only an editable install
+# runs the live tree, so a dirty tree there gets the sha plus a timestamp-pid
+# nonce, and every editable install is a different artifact than a built one. A
 # source that is not the top level of a git work tree (sdist/wheel path, plain
 # directory, git absent or unusable) gets a timestamp-pid id, always fresh.
 #
 # Prints "<full-sha> <dirty>" (dirty = 1 or 0) when SOURCE_PATH is the top level
 # of a git work tree with a resolvable HEAD; prints nothing otherwise. Read-only
-# against the source: rev-parse and status write nothing there.
+# against the source: rev-parse and status write nothing there. The dirty flag
+# describes the checkout; for an exported build the caller resets it to 0 once
+# it has told the user, because the release holds none of those changes.
 _source_git_state() {
     if _have_cmd git && [ -d "$SOURCE_PATH" ]; then
         _src_real="$(CDPATH= cd -- "$SOURCE_PATH" && pwd -P)"
@@ -919,11 +938,12 @@ _source_git_state() {
             if [ -n "$_sha" ]; then
                 # A failed probe (corrupt index, held index.lock) prints nothing,
                 # which is indistinguishable from a clean tree; read it as dirty
-                # so the release id is fresh and the record never says clean.
+                # so an editable record never says clean and an exported build
+                # still tells the user the checkout state is unknown.
                 _gstatus_rc=0
                 _gstatus="$(git -C "$SOURCE_PATH" status --porcelain --untracked-files=all 2>/dev/null)" || _gstatus_rc=$?
                 if [ "$_gstatus_rc" -ne 0 ]; then
-                    echo "$PROG: git status failed (exit $_gstatus_rc) in $SOURCE_PATH -- reading the tree as dirty (fresh release id)." >&2
+                    echo "$PROG: git status failed (exit $_gstatus_rc) in $SOURCE_PATH -- reading the tree as dirty." >&2
                     _gstatus="status-failed"
                 fi
                 if [ -n "$_gstatus" ]; then
@@ -1165,29 +1185,98 @@ _record_source_commit() {
     fi
 }
 
+# ---------------------------------------------------------------------------
+# Build source (see the header). Probed once, before the build, so files the
+# build itself drops into the source tree can never change the answer, and the
+# release id and the record share one probe.
+#
+# A non-editable source that is a git work-tree top level with a HEAD is built
+# from `git archive` of that commit, extracted into BUILD_SOURCE under a per-run
+# scratch dir that the EXIT trap removes. The scratch dir is created only when the
+# install will run, so --dry-run and --print-plan write nothing.
+# ---------------------------------------------------------------------------
+
+BUILD_SOURCE="$SOURCE_PATH"
+SOURCE_EXPORT_DIR=""
+SOURCE_GIT_STATE=""
+_RUN_TMP=""
+
+_cleanup_run_tmp() {
+    if [ -n "$_RUN_TMP" ] && [ -d "$_RUN_TMP" ]; then
+        rm -rf "$_RUN_TMP"
+    fi
+}
+
+# Extract commit $1 of SOURCE_PATH into SOURCE_EXPORT_DIR. A failure here is a
+# failed install: silently falling back to the in-place tree would build exactly
+# what the export exists to keep out.
+_export_commit() {
+    _RUN_TMP="$(mktemp -d "${TMPDIR:-/tmp}/clagentic-loadout-install.XXXXXX")" || {
+        echo "$PROG: could not create a scratch directory under ${TMPDIR:-/tmp} for the commit export." >&2
+        exit "$EXIT_INSTALL_FAILED"
+    }
+    trap _cleanup_run_tmp EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' HUP TERM
+    SOURCE_EXPORT_DIR="$_RUN_TMP/export"
+    BUILD_SOURCE="$SOURCE_EXPORT_DIR"
+    _exp_tar="$_RUN_TMP/export.tar"
+    if ! mkdir -p "$SOURCE_EXPORT_DIR" \
+        || ! git -C "$SOURCE_PATH" archive --format=tar -o "$_exp_tar" "$1" \
+        || ! tar -xf "$_exp_tar" -C "$SOURCE_EXPORT_DIR"; then
+        echo "$PROG: could not export commit $1 of $SOURCE_PATH into $SOURCE_EXPORT_DIR; nothing was installed." >&2
+        exit "$EXIT_INSTALL_FAILED"
+    fi
+    rm -f "$_exp_tar"
+    echo "$PROG: building from a clean export of commit $1 in $SOURCE_EXPORT_DIR, not from $SOURCE_PATH in place." >&2
+}
+
+if [ -z "$PROMOTE_CHANNEL" ]; then
+    SOURCE_GIT_STATE="$(_source_git_state)"
+    if [ "$EDITABLE" -eq 1 ]; then
+        echo "$PROG: editable install: running $SOURCE_PATH in place, not from a commit export." >&2
+    elif [ -z "$SOURCE_GIT_STATE" ]; then
+        echo "$PROG: $SOURCE_PATH is not the top level of a git work tree with a commit (or git is unavailable): building it in place, not from a commit export." >&2
+    else
+        _exp_sha="${SOURCE_GIT_STATE%% *}"
+        if [ "${SOURCE_GIT_STATE##* }" = "1" ]; then
+            echo "$PROG: $SOURCE_PATH has uncommitted changes (or its status could not be read): they are not in this release, which is commit $_exp_sha exactly." >&2
+        fi
+        # The release holds none of the checkout's uncommitted changes.
+        SOURCE_GIT_STATE="$_exp_sha 0"
+        if [ "$DRY_RUN" -eq 0 ] && [ "$PRINT_PLAN" -eq 0 ]; then
+            _export_commit "$_exp_sha"
+        else
+            # The scratch dir does not exist yet and is not created: these two
+            # modes write nothing. The name only labels the planned command.
+            BUILD_SOURCE="<clean export of commit $_exp_sha>"
+        fi
+    fi
+fi
+
 case "$INSTALLER" in
     pipx)
         if [ "$EDITABLE" -eq 1 ]; then
-            set -- pipx install --force --editable "$SOURCE_PATH"
+            set -- pipx install --force --editable "$BUILD_SOURCE"
         else
-            set -- pipx install --force "$SOURCE_PATH"
+            set -- pipx install --force "$BUILD_SOURCE"
         fi
         DEFAULT_BIN_DIR="${PIPX_BIN_DIR:-${HOME:-}/.local/bin}"
         ;;
     uv)
         if [ "$EDITABLE" -eq 1 ]; then
-            set -- uv tool install --force --editable "$SOURCE_PATH"
+            set -- uv tool install --force --editable "$BUILD_SOURCE"
         else
-            set -- uv tool install --force "$SOURCE_PATH"
+            set -- uv tool install --force "$BUILD_SOURCE"
         fi
         DEFAULT_BIN_DIR="${UV_TOOL_BIN_DIR:-${HOME:-}/.local/bin}"
         ;;
     pip)
         _pip="$(_pip_bin)"
         if [ "$EDITABLE" -eq 1 ]; then
-            set -- "$_pip" install --user --editable "$SOURCE_PATH"
+            set -- "$_pip" install --user --editable "$BUILD_SOURCE"
         else
-            set -- "$_pip" install --user "$SOURCE_PATH"
+            set -- "$_pip" install --user "$BUILD_SOURCE"
         fi
         # `pip install --user`'s console_scripts land in the interpreter's
         # user base bin dir; ask the SAME interpreter pip is attached to,
@@ -1206,15 +1295,13 @@ case "$INSTALLER" in
             echo "$PROG: venv tier selected but no python3/python interpreter is on PATH." >&2
             exit "$EXIT_NO_INSTALLER"
         }
-        SCRIPT_NAMES="$(_project_script_names "$SOURCE_PATH" 2>/dev/null || true)"
+        SCRIPT_NAMES="$(_project_script_names "$BUILD_SOURCE" 2>/dev/null || true)"
         SCRIPT_NAMES_DECLARED=1
         if [ -z "$SCRIPT_NAMES" ]; then
             SCRIPT_NAMES="$_FALLBACK_SCRIPT_NAMES"
             SCRIPT_NAMES_DECLARED=0
         fi
-        # Probed once, before the build, so files the build itself drops into
-        # the source tree can never make a clean checkout read as dirty, and
-        # the release id and the record share one answer.
+        # SOURCE_GIT_STATE was probed once, above, before any build.
         if [ -n "$PROMOTE_CHANNEL" ]; then
             # A promotion builds nothing: the release is whatever the channel
             # already points at.
@@ -1226,7 +1313,6 @@ case "$INSTALLER" in
             fi
             set -- promote "$PROMOTE_CHANNEL"
         else
-            SOURCE_GIT_STATE="$(_source_git_state)"
             RELEASE_ID="$(_release_id "$SOURCE_GIT_STATE")"
             RELEASE_DIR="$DATA_DIR/venvs/$RELEASE_ID"
             if [ "$CHANNEL" != "live" ]; then
@@ -1239,9 +1325,9 @@ case "$INSTALLER" in
             fi
             _venv_pip="$RELEASE_DIR/bin/pip"
             if [ "$EDITABLE" -eq 1 ]; then
-                set -- "$_venv_pip" install --upgrade --editable "$SOURCE_PATH"
+                set -- "$_venv_pip" install --upgrade --editable "$BUILD_SOURCE"
             else
-                set -- "$_venv_pip" install --upgrade "$SOURCE_PATH"
+                set -- "$_venv_pip" install --upgrade "$BUILD_SOURCE"
             fi
         fi
         # Console scripts land in the venv's own bin dir; this tier then
