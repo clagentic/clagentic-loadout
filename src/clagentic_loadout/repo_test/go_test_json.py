@@ -278,12 +278,18 @@ class _HeldText:
     """The text kept for one case or build: the first half of the per-case cap, then
     a rolling buffer of the last characters, and a count of what lay between. The end
     of a failure's output (a panic, the final assertion) names the cause as often as
-    the start does, so neither is dropped for the other."""
+    the start does, so neither is dropped for the other. Once anything is dropped the
+    tail starts at a line boundary: the partial line the cut fell in is dropped and
+    counted, so a secret-bearing line (a header, a URL with userinfo) is held whole or
+    not at all, and the redaction applied later still recognises what it was given."""
 
     def __init__(self) -> None:
         self.head = ""
         self.tail = ""
         self.dropped = 0
+        # Whether the tail begins at the start of a line; false while a cut line's
+        # remainder is still arriving.
+        self._aligned = True
 
     def add(self, text: str, budget: int) -> int:
         """Keep what the caps allow of ``text``; return the budget left. The budget
@@ -300,9 +306,19 @@ class _HeldText:
         merged = self.tail + text
         grown = min(len(merged), tail_cap) - len(self.tail)
         final = len(self.tail) + max(min(grown, budget), 0)
-        budget -= final - len(self.tail)
-        self.dropped += len(merged) - final
-        self.tail = merged[len(merged) - final :] if final else ""
+        cut = len(merged) - final
+        if cut:
+            self.dropped += cut
+            self._aligned = merged[cut - 1] == "\n"
+        tail = merged[cut:]
+        if self.dropped and not self._aligned and tail:
+            newline = tail.find("\n")
+            skip = len(tail) if newline < 0 else newline + 1
+            self.dropped += skip
+            self._aligned = newline >= 0
+            tail = tail[skip:]
+        budget -= len(tail) - len(self.tail)
+        self.tail = tail
         return budget
 
     def assembled(self) -> str:

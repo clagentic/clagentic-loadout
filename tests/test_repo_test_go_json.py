@@ -4,6 +4,7 @@ the report verbs over it."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 from _go_test2json_fixtures import ATTR, BENCHFAIL, ISSUE23920, PANIC, TIMEOUT
 from _repo_test_support import make_repo, profile_text, write_run
 
-from clagentic_loadout.repo_test import exits, go_test_json, report_cmd, store
+from clagentic_loadout.repo_test import exits, failures, go_test_json, report_cmd, store
 from clagentic_loadout.repo_test.detach import _job_of, _prepared_of
 from clagentic_loadout.repo_test.go_test_json import (
     NO_PACKAGE_ID,
@@ -235,13 +236,19 @@ def _outputs(test: str, *pieces: str) -> list[dict[str, str]]:
     return [_ev("output", test, Output=piece) for piece in pieces]
 
 
-# (case cap, total cap, output pieces of case X, expected text of X)
+# (case cap, total cap, output pieces of case X, expected text of X). The tail starts at
+# a line boundary, so the partial line a cut falls in is dropped and counted.
 CUT_ROWS = [
-    (30, 1000, ["a" * 25 + "\n", "b" * 25 + "\n", "c" * 5, "panic: boom"], "a" * 15 + "...[truncated: 38 characters dropped]..." + "c" * 4 + "panic: boom"),
+    (
+        30,
+        1000,
+        ["a" * 25 + "\n", "b" * 25 + "\n", "c" * 5 + "\n", "panic: boom\n"],
+        "a" * 15 + "...[truncated: 43 characters dropped]..." + "panic: boom\n",
+    ),
     (30, 1000, ["a" * 10, "b" * 10], "a" * 10 + "b" * 10),
     (30, 1000, ["a" * 30], "a" * 30),
-    (30, 1000, ["a" * 31], "a" * 15 + "...[truncated: 1 characters dropped]..." + "a" * 15),
-    (30, 20, ["a" * 40, "z" * 5], "a" * 15 + "...[truncated: 25 characters dropped]..." + "z" * 5),
+    (30, 1000, ["a" * 31], "a" * 15 + "...[truncated: 16 characters dropped]..."),
+    (30, 20, ["a" * 40 + "\n", "zz\n"], "a" * 15 + "...[truncated: 26 characters dropped]..." + "zz\n"),
 ]
 
 
@@ -271,31 +278,52 @@ def test_a_panic_at_the_end_of_a_long_case_survives_at_the_real_cap(tmp_path: Pa
 def test_a_build_output_is_cut_in_the_same_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 20)
     stream = _events(
-        {"Action": "build-output", "ImportPath": "p", "Output": "h" * 30 + "t" * 10},
+        {"Action": "build-output", "ImportPath": "p", "Output": "h" * 10 + "m" * 20 + "\n" + "t" * 9 + "\n"},
         _ev("fail", "", FailedBuild="p"),
     )
 
     (case,) = parse_failed_cases(_stream(tmp_path, stream))
 
-    assert case.text == "h" * 10 + "...[truncated: 20 characters dropped]..." + "t" * 10
+    assert case.text == "h" * 10 + "...[truncated: 21 characters dropped]..." + "t" * 9 + "\n"
 
 
 def test_the_total_failure_text_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(go_test_json, "TOTAL_TEXT_CAP_CHARS", 10)
     monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 8)
     stream = _events(
-        *_outputs("X", "x" * 6, "q" * 6),
+        *_outputs("X", "xxxxabcd\nzz\n"),
         _ev("fail", "X"),
-        *_outputs("Y", "y" * 8),
+        *_outputs("Y", "yyyyzz\n"),
         _ev("fail", "Y"),
-        *_outputs("Z", "z" * 8),
+        *_outputs("Z", "zzzz\n"),
         _ev("fail", "Z"),
     )
 
     cases = parse_failed_cases(_stream(tmp_path, stream))
 
-    held = sum(len(case.text.split("...[truncated")[0]) + len(case.text.rsplit("]...", 1)[-1]) if "...[truncated" in case.text else len(case.text) for case in cases)
-    assert held <= 10
+    held = [re.sub(r"\.\.\.\[truncated: \d+ characters dropped\]\.\.\.", "", case.text) for case in cases]
+    assert sum(len(text) for text in held) == 10
+
+
+# (name, the single-line secret-bearing event output, canary that must not survive)
+SECRET_ROWS = [
+    ("authorization-header", "Authorization: Bearer CANARYTOKEN12345678\n", "CANARY"),
+    ("url-userinfo", "https://user:CANARYPASS12345@host/x\n", "CANARY"),
+]
+
+
+@pytest.mark.parametrize(("line", "canary"), [row[1:] for row in SECRET_ROWS], ids=[row[0] for row in SECRET_ROWS])
+def test_a_secret_line_straddling_the_tail_cut_leaves_no_fragment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, canary: str
+) -> None:
+    monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 60)
+    stream = _events(*_outputs("X", "h" * 29 + "\n", line, "end\n"), _ev("fail", "X"))
+
+    records = failures.bound_failures(parse_failed_cases(_stream(tmp_path, stream)))
+
+    (record,) = records
+    assert canary not in record["excerpt"] and "...[truncated: " in record["excerpt"]
+    assert record["excerpt"].endswith("end\n")
 
 
 # (block, key named in the refusal or None)

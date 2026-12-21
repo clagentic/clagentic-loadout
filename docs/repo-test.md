@@ -265,7 +265,9 @@ rules are:
   `unrunnable`. `--failures` text is each failing test's `Output` events, cut at 6000
   characters per case and 4 MiB held in all. A case over its cap keeps its first 3000 characters
   and its last 3000, with `...[truncated: N characters dropped]...` between them, so the end of
-  the output (a panic, the final assertion) survives. The text is then passed through the
+  the output (a panic, the final assertion) survives. The tail starts at the first line
+  boundary after the cut, so the partial line the cut fell in is dropped and counted in the
+  marker, and a line a redaction rule matches is kept whole or not at all. The text is then passed through the
   same redaction and bounds as for JUnit.
 - `test report --diff` between a `junit` run and a `go-test-json` run still prints the
   comparison and adds `report_format_note` ("ids are not comparable across report formats").
