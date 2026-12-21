@@ -1929,7 +1929,9 @@ entries' timeouts: the most the push's verification may take, excluding the push
 sets the background timeout of its push above that value with a margin. With no `push.verify`
 configured, `timeout_seconds` is `null`, `entries` is empty and `note` is `none configured`. With a
 malformed `push.verify`, `timeout_seconds` is `null` and `problem` carries the error text; the brief
-still prints and exits `0`, and nothing is refused. Scope, gate and context briefs have no
+still prints and exits `0`, and nothing is refused. A `detached_recorded` entry is listed as
+`{name, detached_recorded: true}`, is left out of the sum (the push does not wait for it), and `note` says
+so. Scope, gate and context briefs have no
 `push_verify` key.
 
 Risk posture (exposure, data class, visibility, merge control, confirmation time and their
@@ -2716,8 +2718,9 @@ one JSON line on stderr: `{"result": "pending", "verification": "pending", "head
 "checks": [{"entry": ..., "run_id": ..., "state": "started"}]}`. Call `loadout-push` again with
 the same arguments (`clagentic-loadout test report <run id> --wait` waits for the run). The
 passed-record reuse (above) is consulted first, so a head whose every entry already has a
-passed record starts nothing. The pointer is keyed by repository, head, the head's tree and the
-entry's name and argv, and is kept under `CLAGENTIC_LOADOUT_DETACHED_VERIFY_DIR` (else the
+passed record starts nothing. The pointer is keyed by repository, checkout path, head, the head's tree and the
+entry's name and argv (each checkout has its own; the key is claimed exclusively before a run
+starts, so concurrent calls start one run), and is kept under `CLAGENTIC_LOADOUT_DETACHED_VERIFY_DIR` (else the
 user-level `push.detached_verify_dir`, else `<user config root>/state/detached-verify`), never
 in the checkout. A call at another head, tree or entry starts a fresh run. A dirty checkout
 starts no run, exit `38`: a run of it would record a dirty tree and never be accepted.
@@ -2730,7 +2733,8 @@ The next call reads the run through the test store:
 | --- | --- |
 | queued or running | `EXIT_VERIFY_PENDING` (40) again, same run id, no second run |
 | complete, 0 failed, command exit 0, clean tree, same head and checkout | the check passed: the push goes on, the PR body's Verification section names the run id, and the `push.verify:<name>` verdict record is written by the push's usual record step (create path: after the remote readback; `--update-pr`: after the check) |
-| complete with a failure, stopped, interrupted, timed out, not started, unrunnable, unreadable, or recorded at another head or checkout | `EXIT_VERIFY_FAILED` (38) naming the run, its state and why; the pointer is retired so the next call starts a fresh run. No verdict record is written, so a stopped or interrupted run never displaces a completed pass |
+| complete with failing tests | `EXIT_VERIFY_FAILED` (38), as an in-call failure: the check is named with the run id and the failure, and `--update-pr` leaves the same failing verdict record (exit 70). The pointer is retired |
+| stopped, interrupted, timed out, not started, unrunnable, unreadable, or recorded at another head, checkout, tree state or mode (tier, files) | `EXIT_VERIFY_FAILED` (38) naming the run, its state and why; the pointer is retired so the next call starts a fresh run. No verdict record is written, so a stopped or interrupted run never displaces a completed pass |
 
 `timeout_seconds` is not used by a detached entry. Entries without the key run in the call as
 before; in a mixed list the detached ones are started or read first, and the push goes on only

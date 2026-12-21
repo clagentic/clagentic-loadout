@@ -12,32 +12,43 @@ store and, when it passed, goes on with a `push.verify` result built from it; th
 verdict record is written by the push's usual record step, so the merge gate and the
 passed-record reuse read it as they read any other.
 
-THE KEY. A pointer is looked up by repository, head commit, tree of that commit and a
-digest of the entry (its name and argv). A call at another head, tree or entry finds
-no pointer and starts a fresh run; it never proceeds on another key's run.
+THE KEY. A pointer is looked up by repository, checkout path, head commit, tree of that
+commit and a digest of the entry (its name and argv). A call at another head, tree,
+checkout or entry finds no pointer and starts a fresh run; it never proceeds on another
+key's run, and one checkout's pointer is never retired by another's.
+
+ONE RUN PER KEY. The key is claimed with an exclusive create before a run is started. A
+call that loses the claim waits for the winner's pointer and reads it, so two concurrent
+calls never start two runs. A claim whose holder is gone is removed.
 
 THE RUN COUNTS only when it is complete, recorded at that head on a clean tree of that
-repository, with zero failed tests and a zero command exit. Queue time is outside the
-check's own limit: the test run keeps its wait for the lock out of its ``--timeout``
-and bounds the wait with its own lock-wait budget.
+checkout, of the mode (and tier or files) the entry names, with zero failed tests and a
+zero command exit. The run records the test command the repository declares, not the
+verb's own arguments, so the entry is matched on what the record does hold: its mode,
+tier and files. Queue time is outside the check's own limit: the test run keeps its
+wait for the lock out of its ``--timeout`` and bounds the wait with its own lock-wait
+budget. The test-report root is screened against the checkout before it is read.
 
 STATES, read from the test store (``repo_test.store.load_run``), never from the verb's
 output after the start:
 
 * queued or running: pending again, with the same run id and no second run;
 * complete, matching and passing: the check passed;
-* complete with a failure, or stopped, interrupted, timed out, not started or
-  unrunnable, or a run that does not match the key: the push does not proceed, the
-  result names the run and why, and the pointer is retired so the next call starts a
-  fresh run. A run that ended without a result (stopped, interrupted, timed out, not
-  started, unrunnable) is never turned into a failing verdict record: it measured
-  nothing, so it cannot displace a completed pass at the same head.
+* complete with failing tests: a measured failure. It raises the same
+  ``VerificationFailedError`` an in-call check does, so the push refuses and the update
+  path leaves the same failing verdict record, and the pointer is retired;
+* stopped, interrupted, timed out, not started or unrunnable, or a run that does not
+  match the key: the push does not proceed, the result names the run and why, and the
+  pointer is retired so the next call starts a fresh run. A run that ended without a
+  result is never turned into a failing verdict record: it measured nothing, so it
+  cannot displace a completed pass at the same head.
 
 WHERE A POINTER LIVES. Under the detached verify root
 (``CLAGENTIC_LOADOUT_DETACHED_VERIFY_DIR``, the user-level ``push.detached_verify_dir``
 setting, then ``<user config root>/state/detached-verify``), never in the checkout::
 
-    <root>/<head sha>/<key digest>.json
+    <root>/<head sha>/<key digest>.json         the pointer
+    <root>/<head sha>/<key digest>.claim        held while a run is being started
 """
 
 from __future__ import annotations
@@ -46,6 +57,7 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -57,8 +69,11 @@ from clagentic_loadout.artifact_store import StoreKind, refuse_untrusted, resolv
 from clagentic_loadout.child_sandbox import build_child_env
 from clagentic_loadout.push.push_redaction import redact_then_bound
 from clagentic_loadout.push.verify_config import VerifyEntry
-from clagentic_loadout.push.verify_run import VerifyResult
+from clagentic_loadout.push.verify_run import VerificationFailedError, VerifyResult
+from clagentic_loadout.repo_test import liveness
 from clagentic_loadout.repo_test import store as test_store
+from clagentic_loadout.repo_test.exits import EXIT_TESTS_FAILED
+from clagentic_loadout.repo_test.spec import MODE_FILES, MODE_TIER, RUN_MODES
 from clagentic_loadout.review.atomic_io import PRIVATE_DIR_MODE, write_json_atomic
 from clagentic_loadout.verdict_record.record import utc_timestamp
 
@@ -74,6 +89,15 @@ _STORE_KIND = StoreKind(
     default_subdir="detached-verify",
 )
 
+#: Names the test-report root in a refusal when it is inside the checkout.
+_REPORTS_KIND = StoreKind(
+    label="test reports",
+    env_var=test_store.REPORTS_DIR_ENV_VAR,
+    section=test_store.CONFIG_SECTION,
+    key=test_store.CONFIG_KEY_REPORTS_DIR,
+    default_subdir="test-reports",
+)
+
 POINTER_SCHEMA = 1
 
 #: Flags appended to the entry's argv to start its run detached at the head.
@@ -83,6 +107,12 @@ EXPECT_HEAD_FLAG = "--expect-head"
 #: Seconds the start of a detached run may take. The run itself is not bounded
 #: here: starting one only records it and starts its supervisor.
 START_TIMEOUT_SECONDS = 120
+
+#: Seconds past the start bound that a call waits for another call's claim.
+_CLAIM_GRACE_SECONDS = 15
+_POLL_SECONDS = 0.2
+#: Options of `test run` that take a value, skipped when finding the mode.
+_VALUE_OPTIONS = frozenset({"--repo-root", "--base", "--timeout", "--expect-repo", "--expect-head"})
 
 _STDERR_TAIL_CHARS = 400
 _DIGEST_LENGTH = 32
@@ -146,6 +176,17 @@ def pointer_root(
     return resolve_root(_STORE_KIND, env, config_root=config_root)
 
 
+def pointer_file(
+    entry: VerifyEntry,
+    ctx: DetachedContext,
+    env: Mapping[str, str] | None = None,
+    *,
+    config_root: str | Path | None = None,
+) -> Path:
+    """Where the pointer of *entry* at *ctx* is kept."""
+    return _pointer_path(pointer_root(env, config_root=config_root), ctx, entry_digest(entry))
+
+
 def entry_digest(entry: VerifyEntry) -> str:
     """A digest of what the entry runs: a changed name or argv is another entry."""
     text = json.dumps([entry.name, list(entry.argv)], separators=(",", ":"))
@@ -153,12 +194,46 @@ def entry_digest(entry: VerifyEntry) -> str:
 
 
 def _key_digest(ctx: DetachedContext, digest: str) -> str:
-    text = "\n".join((ctx.repo, ctx.head_sha, ctx.tree_sha, digest))
+    text = "\n".join((ctx.repo, _checkout(ctx), ctx.head_sha, ctx.tree_sha, digest))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:_DIGEST_LENGTH]
+
+
+def _checkout(ctx: DetachedContext) -> str:
+    return str(ctx.project_root.resolve())
 
 
 def _pointer_path(root: Path, ctx: DetachedContext, digest: str) -> Path:
     return root / ctx.head_sha / f"{_key_digest(ctx, digest)}.json"
+
+
+def _claim_path(pointer: Path) -> Path:
+    return pointer.with_suffix(".claim")
+
+
+def _claim(pointer: Path) -> bool:
+    """Take the key's claim with an exclusive create. False when another call holds it."""
+    claim = _claim_path(pointer)
+    claim.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+    try:
+        fd = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(liveness.capture_identity(os.getpid()), handle)
+    return True
+
+
+def _claim_holder_gone(pointer: Path) -> bool:
+    """True when the claim is absent or its holder is no longer running."""
+    claim = _claim_path(pointer)
+    try:
+        holder = json.loads(claim.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return True
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        # Half-written by a holder that is still starting; the deadline bounds the wait.
+        return False
+    return not (isinstance(holder, dict) and liveness.is_alive(holder))
 
 
 def _read_pointer(path: Path) -> dict[str, Any] | None | str:
@@ -182,6 +257,7 @@ def _write_pointer(path: Path, ctx: DetachedContext, entry: VerifyEntry, digest:
         {
             "schema": POINTER_SCHEMA,
             "repo": ctx.repo,
+            "checkout": _checkout(ctx),
             "head_sha": ctx.head_sha,
             "tree_sha": ctx.tree_sha,
             "entry": entry.name,
@@ -271,6 +347,7 @@ def _moment(value: object) -> str:
 def _pointer_mismatch(pointer: Mapping[str, Any], ctx: DetachedContext, digest: str) -> str | None:
     wanted = {
         "repo": ctx.repo,
+        "checkout": _checkout(ctx),
         "head_sha": ctx.head_sha,
         "tree_sha": ctx.tree_sha,
         "entry_digest": digest,
@@ -284,15 +361,57 @@ def _pointer_mismatch(pointer: Mapping[str, Any], ctx: DetachedContext, digest: 
     return None
 
 
-def _run_problem(run: test_store.RunRecord, ctx: DetachedContext) -> tuple[str, str] | None:
-    """(state, why) when a complete *run* is not a pass of this key, else None."""
+def _entry_selection(argv: tuple[str, ...]) -> tuple[str | None, list[str]]:
+    """(mode, rest) of a `clagentic-loadout test run` argv: the mode word and the
+    positional arguments after it (the tier name or the files), options skipped."""
+    positional: list[str] = []
+    skip = False
+    for arg in argv[3:]:
+        if skip:
+            skip = False
+        elif arg in _VALUE_OPTIONS:
+            skip = True
+        elif not arg.startswith("-"):
+            positional.append(arg)
+    if not positional or positional[0] not in RUN_MODES:
+        return None, positional
+    return positional[0], positional[1:]
+
+
+def _command_problem(run: test_store.RunRecord, entry: VerifyEntry) -> str | None:
+    """Why the run is not a run of *entry*'s command, or None. The record holds the
+    test command the repository declares, not the verb's arguments, so what is
+    compared is what it does hold: the mode, the tier, and the files."""
+    mode, rest = _entry_selection(entry.argv)
+    if mode is None:
+        return "the entry names no test mode to compare the run with"
+    if run.result.get("mode") != mode:
+        return f"its recorded mode is {run.result.get('mode')!r}, not {mode!r}"
+    if mode == MODE_TIER and run.result.get("tier") != (rest[0] if rest else None):
+        return f"its recorded tier is {run.result.get('tier')!r}, not {rest[:1]!r}"
+    if mode == MODE_FILES:
+        recorded = run.result.get("command")
+        if not isinstance(recorded, list) or recorded[len(recorded) - len(rest):] != rest:
+            return "its recorded command does not end with the files the entry names"
+    return None
+
+
+def _run_problem(
+    run: test_store.RunRecord, ctx: DetachedContext, entry: VerifyEntry
+) -> tuple[str, str] | None:
+    """(state, why) when a complete *run* is not a pass of this key, else None.
+    A state of `failed` is a measured failure of this head; anything else measured
+    nothing about it."""
     repo_path = run.repo.get("path")
-    if repo_path != str(ctx.project_root.resolve()):
+    if repo_path != _checkout(ctx):
         return "mismatched", f"it was recorded for {repo_path!r}, not this checkout"
     if run.head_sha is None or run.head_sha.lower() != ctx.head_sha.lower():
         return "mismatched", f"it was recorded at head {run.head_sha}, not {ctx.head_sha}"
     if run.dirty is not False:
         return "mismatched", "it was not taken on a clean tree"
+    command = _command_problem(run, entry)
+    if command is not None:
+        return "mismatched", command
     counts = run.result.get("counts")
     failed = counts.get("failed") if isinstance(counts, dict) else None
     if failed != 0:
@@ -303,6 +422,59 @@ def _run_problem(run: test_store.RunRecord, ctx: DetachedContext) -> tuple[str, 
     if exit_code != 0:
         return "failed", f"its command exited {exit_code}"
     return None
+
+
+def _obtain_pointer(
+    entry: VerifyEntry,
+    ctx: DetachedContext,
+    path: Path,
+    digest: str,
+    child_env: Mapping[str, str],
+) -> tuple[dict[str, Any] | str | None, str | None]:
+    """(pointer, started run id). With no pointer for the key, the key is claimed with
+    an exclusive create and the run started under the claim, so concurrent calls start
+    one run: a call that loses the claim waits for the winner's pointer and returns it.
+    Exactly one of the two is set; a pointer that cannot be read is the problem text."""
+    deadline = time.monotonic() + START_TIMEOUT_SECONDS + _CLAIM_GRACE_SECONDS
+    while True:
+        pointer = _read_pointer(path)
+        if pointer is not None:
+            return pointer, None
+        if not ctx.clean:
+            raise _refuse(
+                entry, ctx, None, "not started",
+                "the checkout has uncommitted changes, so a recorded run would not describe the "
+                "head; commit or remove them",
+                retired=False,
+            )
+        if _claim(path):
+            try:
+                pointer = _read_pointer(path)
+                if pointer is not None:
+                    return pointer, None
+                run_id = _start(entry, ctx, child_env)
+                try:
+                    _write_pointer(path, ctx, entry, digest, run_id)
+                except OSError as exc:
+                    raise _refuse(
+                        entry, ctx, run_id, "started but not recorded",
+                        f"the pointer under {str(path.parent)!r} could not be written ({exc}); stop "
+                        f"the run with `clagentic-loadout test stop {run_id}`",
+                        retired=False,
+                    ) from exc
+                return None, run_id
+            finally:
+                _claim_path(path).unlink(missing_ok=True)
+        if _claim_holder_gone(path):
+            _claim_path(path).unlink(missing_ok=True)
+            continue
+        if time.monotonic() >= deadline:
+            raise _refuse(
+                entry, ctx, None, "not started",
+                "another call holds the claim on this check and has not recorded its run",
+                retired=False,
+            )
+        time.sleep(_POLL_SECONDS)
 
 
 def resolve_entry(
@@ -320,54 +492,37 @@ def resolve_entry(
         DetachedVerifyPendingError: the run was started or is still queued or running.
         DetachedVerifyRefusedError: the run cannot stand for the check (see the module
             docstring), or could not be started or read.
+        VerificationFailedError: the run is complete and measured failing tests.
     """
     source = os.environ if env is None else env
     child_env = build_child_env(source, entry.env_passthrough)
     root = pointer_root(source, config_root=config_root)
+    reports = test_store.reports_root(child_env, config_root=config_root)
     try:
         refuse_untrusted(root, (ctx.project_root,), _STORE_KIND)
+        refuse_untrusted(reports, (ctx.project_root,), _REPORTS_KIND)
     except ArtifactStoreError as exc:
         raise _refuse(entry, ctx, None, "not started", str(exc), retired=False) from exc
     digest = entry_digest(entry)
     path = _pointer_path(root, ctx, digest)
-    pointer = _read_pointer(path)
+    pointer, started = _obtain_pointer(entry, ctx, path, digest, child_env)
+    if started is not None:
+        raise DetachedVerifyPendingError(
+            _pending_message([(entry, started, True)], ctx),
+            [_item(entry, started, "started")],
+            ctx.head_sha,
+        )
     if isinstance(pointer, str):
         _retire(path)
         raise _refuse(entry, ctx, None, "unreadable", pointer, retired=True)
-    if pointer is None:
-        if not ctx.clean:
-            raise _refuse(
-                entry, ctx, None, "not started",
-                "the checkout has uncommitted changes, so a recorded run would not describe the "
-                "head; commit or remove them",
-                retired=False,
-            )
-        run_id = _start(entry, ctx, child_env)
-        try:
-            _write_pointer(path, ctx, entry, digest, run_id)
-        except OSError as exc:
-            raise _refuse(
-                entry, ctx, run_id, "started but not recorded",
-                f"the pointer under {str(root)!r} could not be written ({exc}); stop the run with "
-                f"`clagentic-loadout test stop {run_id}`",
-                retired=False,
-            ) from exc
-        raise DetachedVerifyPendingError(
-            _pending_message([(entry, run_id, True)], ctx),
-            [_item(entry, run_id, "started")],
-            ctx.head_sha,
-        )
-    problem = _pointer_mismatch(pointer, ctx, digest)
-    run_id = str(pointer.get("run_id"))
+    problem = _pointer_mismatch(pointer or {}, ctx, digest)
+    run_id = str((pointer or {}).get("run_id"))
     if problem is not None:
         _retire(path)
         raise _refuse(entry, ctx, run_id, "mismatched", problem, retired=True)
     try:
         run = test_store.load_run(
-            test_store.reports_root(child_env, config_root=config_root),
-            run_id,
-            include_unfinished=True,
-            persist_interrupted=False,
+            reports, run_id, include_unfinished=True, persist_interrupted=False
         )
     except test_store.StoreError as exc:
         _retire(path)
@@ -379,12 +534,25 @@ def resolve_entry(
             ctx.head_sha,
         )
     verdict = (
-        _run_problem(run, ctx)
+        _run_problem(run, ctx, entry)
         if run.state == test_store.STATE_COMPLETE
         else (run.state or "unreadable", str(run.result.get("problem") or "it ended without a result"))
     )
     if verdict is not None:
         _retire(path)
+        if verdict[0] == "failed":
+            failing = VerifyResult(
+                name=entry.name,
+                argv=entry.argv,
+                exit_code=EXIT_TESTS_FAILED,
+                timed_out=False,
+                timeout_seconds=entry.timeout_seconds,
+                stdout_tail=f"recorded run {run_id} (detached) is complete at {ctx.head_sha}: {verdict[1]}",
+                stderr_tail="",
+                started=_moment(run.result.get("started_at")),
+                finished=_moment(run.result.get("finished_at")),
+            )
+            raise VerificationFailedError(failing, (failing,))
         raise _refuse(entry, ctx, run_id, verdict[0], verdict[1], retired=True)
     return VerifyResult(
         name=entry.name,
@@ -455,6 +623,7 @@ __all__ = [
     "ROOT_ENV_VAR",
     "entry_digest",
     "pointer_root",
+    "pointer_file",
     "resolve_entries",
     "resolve_entry",
 ]

@@ -1724,12 +1724,12 @@ def _run_verification_outcome(
             VERIFICATION_REUSED,
             reuse.head_sha,
         )
-    precomputed = _resolve_detached_entries(entries, project_root, repo)
-    print(
-        f"push: running {len(entries) - len(precomputed)} verification check(s) in {project_root}",
-        file=sys.stderr,
-    )
     try:
+        precomputed = _resolve_detached_entries(entries, project_root, repo)
+        print(
+            f"push: running {len(entries) - len(precomputed)} verification check(s) in {project_root}",
+            file=sys.stderr,
+        )
         results = run_verifications(entries, project_root, precomputed=precomputed)
     except VerificationFailedError as exc:
         if results_out is not None:
