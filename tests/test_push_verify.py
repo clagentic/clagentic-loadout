@@ -4,13 +4,13 @@ create-PR and --update-pr paths."""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
-import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -1508,12 +1508,30 @@ class TestReuseOfPassedRecords:
 #: one line per start in a log beside the store. It refuses a start without the two
 #: flags the push must add.
 _STAND_IN_TEST_VERB = """#!{python}
-import json, os, pathlib, sys
+import json, os, pathlib, subprocess, sys, time
 
 root = pathlib.Path(os.environ["CLAGENTIC_LOADOUT_TEST_REPORTS_DIR"])
 if "--detach" not in sys.argv or "--expect-head" not in sys.argv:
     print("stand-in: a detached start needs --detach and --expect-head", file=sys.stderr)
     sys.exit(1)
+# One start only: record this process and never finish it.
+hang = root.parent / "stand-in-hang"
+if hang.exists():
+    hang.unlink()
+    (root.parent / "stand-in-hung").write_text(str(os.getpid()))
+    time.sleep(60)
+    sys.exit(1)
+# Widens the start so concurrent callers overlap.
+if (root.parent / "stand-in-delay").exists():
+    time.sleep(1.5)
+run_pid = os.getppid()
+# A run that outlives the push, keeping every descriptor it was handed.
+if (root.parent / "stand-in-supervisor").exists():
+    null = subprocess.DEVNULL
+    run_pid = subprocess.Popen(
+        ["sleep", "60"], close_fds=False, start_new_session=True,
+        stdin=null, stdout=null, stderr=null,
+    ).pid
 log = root.parent / "stand-in-starts.log"
 starts = log.read_text().splitlines() if log.exists() else []
 with log.open("a") as handle:
@@ -1525,9 +1543,28 @@ run_dir.mkdir(parents=True)
     "repo": {"path": str(pathlib.Path.cwd().resolve()), "name": "repo"},
     "head_sha": sys.argv[sys.argv.index("--expect-head") + 1],
     "dirty": False,
-    "process": {"pid": os.getppid()},
+    "process": {"pid": run_pid},
 }))
 print(json.dumps({"run_id": run_id, "state": "running"}))
+"""
+
+#: One caller of the detached check in a process of its own: it prints the run id it
+#: was told is pending.
+_CALLER = """
+import sys
+from pathlib import Path
+from clagentic_loadout.push import detached_verify
+from clagentic_loadout.push.verify_config import load_verify_entries
+
+repo, name, head, tree = sys.argv[1:]
+(entry,) = load_verify_entries(Path(repo))
+ctx = detached_verify.DetachedContext(
+    project_root=Path(repo), repo=name, head_sha=head, tree_sha=tree, clean=True
+)
+try:
+    detached_verify.resolve_entry(entry, ctx)
+except detached_verify.DetachedVerifyPendingError as exc:
+    print(exc.items[0]["run_id"])
 """
 
 _PASSED_RUN = {
@@ -1635,6 +1672,39 @@ def test_detached_recorded_config(tmp_path, name):
         with pytest.raises(InvalidVerifyConfigError, match="full") as raised:
             load_verify_entries(tmp_path)
         assert refusal in str(raised.value)
+
+
+def _dirty_checkout(test, monkeypatch) -> None:
+    (test.repo / "scratch.txt").write_text("new\n")
+
+
+def _reports_in_checkout(test, monkeypatch) -> None:
+    monkeypatch.setenv(test_store.REPORTS_DIR_ENV_VAR, str(test.repo / "reports"))
+
+
+def _lock_held_elsewhere(test, monkeypatch) -> None:
+    lock = test._lock_file()
+    lock.parent.mkdir(parents=True)
+    # Kept on the test so the lock lasts through the call: a second open file
+    # description conflicts even inside one process.
+    test.held = lock.open("w")
+    fcntl.flock(test.held, fcntl.LOCK_EX)
+    monkeypatch.setattr(detached_verify, "LOCK_WAIT_SECONDS", 0.3)
+
+
+def _lock_is_a_symlink(test, monkeypatch) -> None:
+    lock = test._lock_file()
+    lock.parent.mkdir(parents=True)
+    lock.symlink_to(test.repo.parent / "elsewhere")
+
+
+#: What makes a first call start no run: (the setup, text the refusal carries).
+_REFUSED_FIRST_CALL = {
+    "dirty-checkout": (_dirty_checkout, "uncommitted changes"),
+    "reports-root-in-checkout": (_reports_in_checkout, "test reports"),
+    "lock-held": (_lock_held_elsewhere, "waited 0.3 seconds for the lock"),
+    "lock-is-a-symlink": (_lock_is_a_symlink, "cannot open the lock file"),
+}
 
 
 class TestDetachedRecorded:
@@ -1800,60 +1870,76 @@ class TestDetachedRecorded:
         assert code == verb.EXIT_VERIFY_PENDING
         assert len(self._starts()) == 2 and len(self._pointers()) == 2
 
-    @pytest.mark.parametrize("holder", ["running-writes-pointer", "gone"])
-    def test_a_claimed_key_starts_one_run(self, monkeypatch, holder):
-        self._declare()
+    def _lock_file(self) -> Path:
         (entry,) = load_verify_entries(self.repo)
         ctx = detached_verify.DetachedContext(
             project_root=self.repo, repo=_REUSE_REPO, head_sha=_head(self.repo),
             tree_sha=_git_out(self.repo, "rev-parse", "HEAD^{tree}"), clean=True,
         )
-        pointer = detached_verify.pointer_file(entry, ctx)
-        pointer.parent.mkdir(parents=True)
-        claim = pointer.with_suffix(".claim")
-        identity = {"pid": os.getpid() if holder != "gone" else 2**31 - 2}
-        claim.write_text(json.dumps(identity))
-        winner = "20260101T000007Z-1"
-        (self.reports / winner).mkdir(parents=True)
-        (self.reports / winner / "provenance.json").write_text(
-            json.dumps({"head_sha": ctx.head_sha, "process": {"pid": os.getpid()}})
+        return detached_verify.pointer_file(entry, ctx).with_suffix(".lock")
+
+    def _caller(self, monkeypatch) -> subprocess.Popen:
+        """A process of its own resolving the declared entry."""
+        monkeypatch.setenv(detached_verify.ROOT_ENV_VAR, str(self.reports.parent / "pointers"))
+        monkeypatch.setenv("PYTHONPATH", str(Path(detached_verify.__file__).parents[2]))
+        tree = _git_out(self.repo, "rev-parse", "HEAD^{tree}")
+        return subprocess.Popen(
+            [sys.executable, "-c", _CALLER, str(self.repo), _REUSE_REPO, _head(self.repo), tree],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
 
-        def win():
-            time.sleep(0.5)
-            pointer.write_text(json.dumps({
-                "schema": 1, "repo": ctx.repo, "checkout": str(self.repo.resolve()),
-                "head_sha": ctx.head_sha, "tree_sha": ctx.tree_sha, "entry": entry.name,
-                "entry_digest": detached_verify.entry_digest(entry), "run_id": winner,
-            }))
-            claim.unlink()
+    def test_concurrent_first_calls_start_one_run(self, monkeypatch):
+        self._declare()
+        (self.reports.parent / "stand-in-delay").touch()
 
-        thread = threading.Thread(target=win if holder != "gone" else lambda: None)
-        thread.start()
+        callers = [self._caller(monkeypatch) for _ in range(2)]
+        outputs = [caller.communicate(timeout=60) for caller in callers]
+
+        assert len(self._starts()) == 1, outputs
+        (run_dir,) = self.reports.iterdir()
+        assert [out.strip() for out, _err in outputs] == [run_dir.name] * 2, outputs
+
+    def test_a_holder_killed_before_its_pointer_does_not_block(self, monkeypatch):
+        self._declare()
+        (self.reports.parent / "stand-in-hang").touch()
+        holder = self._caller(monkeypatch)
+        hung = int(wait_for_file(self.reports.parent / "stand-in-hung"))
         try:
-            code = self._call("create", monkeypatch, [])
+            # The start it made stays alive: only the holder dies.
+            holder.kill()
+            holder.wait(timeout=20)
+            monkeypatch.setattr(detached_verify, "LOCK_WAIT_SECONDS", 5)
+
+            assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+            assert len(self._starts()) == 1 and len(self._pointers()) == 1
         finally:
-            thread.join()
+            os.kill(hung, signal.SIGKILL)
+            holder.communicate(timeout=20)
 
-        assert code == verb.EXIT_VERIFY_PENDING
-        # The winner's run when its holder is running: no run of this call's own.
-        assert len(self._starts()) == (0 if holder != "gone" else 1)
-
-    def test_a_reports_root_inside_the_checkout_is_refused(self, monkeypatch, capsys):
+    def test_the_lock_is_free_while_the_run_goes_on(self, monkeypatch):
         self._declare()
-        monkeypatch.setenv(test_store.REPORTS_DIR_ENV_VAR, str(self.repo / "reports"))
+        (self.reports.parent / "stand-in-supervisor").touch()
+
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+
+        (run_dir,) = self.reports.iterdir()
+        pid = json.loads((run_dir / "provenance.json").read_text())["process"]["pid"]
+        try:
+            with self._lock_file().open() as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert not pid_is_gone(pid)
+        finally:
+            os.kill(pid, signal.SIGKILL)
+
+    @pytest.mark.parametrize("name", list(_REFUSED_FIRST_CALL))
+    def test_a_refused_first_call_starts_no_run(self, monkeypatch, capsys, name):
+        setup, text = _REFUSED_FIRST_CALL[name]
+        self._declare()
+        setup(self, monkeypatch)
 
         assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_FAILED
 
-        assert "test reports" in capsys.readouterr().err and self._starts() == []
-
-    def test_a_dirty_checkout_starts_no_run(self, monkeypatch, capsys):
-        self._declare()
-        (self.repo / "scratch.txt").write_text("new\n")
-
-        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_FAILED
-
-        assert self._starts() == [] and "uncommitted changes" in capsys.readouterr().err
+        assert text in capsys.readouterr().err and self._starts() == []
 
     def test_a_passed_record_at_the_head_is_consulted_first(self, monkeypatch, capsys):
         self._declare()

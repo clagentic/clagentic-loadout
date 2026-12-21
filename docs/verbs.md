@@ -2719,10 +2719,13 @@ one JSON line on stderr: `{"result": "pending", "verification": "pending", "head
 the same arguments (`clagentic-loadout test report <run id> --wait` waits for the run). The
 passed-record reuse (above) is consulted first, so a head whose every entry already has a
 passed record starts nothing. The pointer is keyed by repository, checkout path, head, the head's tree and the
-entry's name and argv (each checkout has its own; the key is claimed exclusively before a run
-starts, so concurrent calls start one run), and is kept under `CLAGENTIC_LOADOUT_DETACHED_VERIFY_DIR` (else the
-user-level `push.detached_verify_dir`, else `<user config root>/state/detached-verify`), never
-in the checkout. A call at another head, tree or entry starts a fresh run. A dirty checkout
+entry's name and argv (each checkout has its own), and is kept under
+`CLAGENTIC_LOADOUT_DETACHED_VERIFY_DIR` (else the user-level `push.detached_verify_dir`, else
+`<user config root>/state/detached-verify`), never in the checkout. A call holds an `flock` on the
+key's `.lock` file beside the pointer while it reads, starts and retires, so concurrent calls
+start one run; the kernel releases it when the call ends or dies, and the run does not hold it.
+A call that cannot take the lock within 135 seconds exits `38` and says so. The lock file is left
+in place. A call at another head, tree or entry starts a fresh run. A dirty checkout
 starts no run, exit `38`: a run of it would record a dirty tree and never be accepted.
 The test run's store is read with the entry's child environment (`env_passthrough` applies), so
 name `CLAGENTIC_LOADOUT_TEST_REPORTS_DIR` there when it is overridden.

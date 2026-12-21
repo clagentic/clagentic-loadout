@@ -17,9 +17,12 @@ commit and a digest of the entry (its name and argv). A call at another head, tr
 checkout or entry finds no pointer and starts a fresh run; it never proceeds on another
 key's run, and one checkout's pointer is never retired by another's.
 
-ONE RUN PER KEY. The key is claimed with an exclusive create before a run is started. A
-call that loses the claim waits for the winner's pointer and reads it, so two concurrent
-calls never start two runs. A claim whose holder is gone is removed.
+ONE RUN PER KEY. A call holds an exclusive advisory lock (``flock``) on the key's lock
+file while it reads the pointer, starts a run when there is none, writes the pointer and
+retires it, so two concurrent calls never start two runs and one call never retires a
+pointer another just wrote. The kernel releases the lock when its holder exits, so there
+is nothing stale to detect. The lock file is never deleted, and the descriptor is
+close-on-exec, so a started run does not hold the lock.
 
 THE RUN COUNTS only when it is complete, recorded at that head on a clean tree of that
 checkout, of the mode (and tier or files) the entry names, with zero failed tests and a
@@ -48,17 +51,20 @@ WHERE A POINTER LIVES. Under the detached verify root
 setting, then ``<user config root>/state/detached-verify``), never in the checkout::
 
     <root>/<head sha>/<key digest>.json         the pointer
-    <root>/<head sha>/<key digest>.claim        held while a run is being started
+    <root>/<head sha>/<key digest>.lock         locked while a call works on the key
 """
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import fcntl
 import hashlib
 import json
 import os
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -70,11 +76,14 @@ from clagentic_loadout.child_sandbox import build_child_env
 from clagentic_loadout.push.push_redaction import redact_then_bound
 from clagentic_loadout.push.verify_config import VerifyEntry
 from clagentic_loadout.push.verify_run import VerificationFailedError, VerifyResult
-from clagentic_loadout.repo_test import liveness
 from clagentic_loadout.repo_test import store as test_store
 from clagentic_loadout.repo_test.exits import EXIT_TESTS_FAILED
 from clagentic_loadout.repo_test.spec import MODE_FILES, MODE_TIER, RUN_MODES
-from clagentic_loadout.review.atomic_io import PRIVATE_DIR_MODE, write_json_atomic
+from clagentic_loadout.review.atomic_io import (
+    PRIVATE_FILE_MODE,
+    ensure_private_dir,
+    write_json_atomic,
+)
 from clagentic_loadout.verdict_record.record import utc_timestamp
 
 ROOT_ENV_VAR = "CLAGENTIC_LOADOUT_DETACHED_VERIFY_DIR"
@@ -108,8 +117,9 @@ EXPECT_HEAD_FLAG = "--expect-head"
 #: here: starting one only records it and starts its supervisor.
 START_TIMEOUT_SECONDS = 120
 
-#: Seconds past the start bound that a call waits for another call's claim.
-_CLAIM_GRACE_SECONDS = 15
+#: Seconds a call waits for another call's lock on the key: past the longest the
+#: holder's start of a run may take.
+LOCK_WAIT_SECONDS = START_TIMEOUT_SECONDS + 15
 _POLL_SECONDS = 0.2
 #: Options of `test run` that take a value, skipped when finding the mode.
 _VALUE_OPTIONS = frozenset({"--repo-root", "--base", "--timeout", "--expect-repo", "--expect-head"})
@@ -206,34 +216,43 @@ def _pointer_path(root: Path, ctx: DetachedContext, digest: str) -> Path:
     return root / ctx.head_sha / f"{_key_digest(ctx, digest)}.json"
 
 
-def _claim_path(pointer: Path) -> Path:
-    return pointer.with_suffix(".claim")
-
-
-def _claim(pointer: Path) -> bool:
-    """Take the key's claim with an exclusive create. False when another call holds it."""
-    claim = _claim_path(pointer)
-    claim.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+@contextlib.contextmanager
+def _key_lock(pointer: Path, entry: VerifyEntry, ctx: DetachedContext) -> Iterator[None]:
+    """Hold the exclusive lock of *pointer*'s key. The lock file sits beside the
+    pointer, in the same owner-only directory, and a symlink at either is refused."""
+    lock = pointer.with_suffix(".lock")
     try:
-        fd = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        return False
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(liveness.capture_identity(os.getpid()), handle)
-    return True
-
-
-def _claim_holder_gone(pointer: Path) -> bool:
-    """True when the claim is absent or its holder is no longer running."""
-    claim = _claim_path(pointer)
+        ensure_private_dir(lock.parent)
+        # O_CLOEXEC: a run that inherited the descriptor would keep the lock for its life.
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, PRIVATE_FILE_MODE)
+    except OSError as exc:
+        raise _refuse(
+            entry, ctx, None, "not started",
+            f"cannot open the lock file {str(lock)!r}: {exc}", retired=False,
+        ) from exc
     try:
-        holder = json.loads(claim.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return True
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        # Half-written by a holder that is still starting; the deadline bounds the wait.
-        return False
-    return not (isinstance(holder, dict) and liveness.is_alive(holder))
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EAGAIN, errno.EACCES):
+                    raise _refuse(
+                        entry, ctx, None, "not started",
+                        f"cannot lock {str(lock)!r}: {exc}", retired=False,
+                    ) from exc
+                if time.monotonic() >= deadline:
+                    raise _refuse(
+                        entry, ctx, None, "not started",
+                        f"waited {LOCK_WAIT_SECONDS} seconds for the lock {str(lock)!r}, which "
+                        "another push of this check still holds",
+                        retired=False,
+                    ) from exc
+                time.sleep(_POLL_SECONDS)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _read_pointer(path: Path) -> dict[str, Any] | None | str:
@@ -251,7 +270,6 @@ def _read_pointer(path: Path) -> dict[str, Any] | None | str:
 
 
 def _write_pointer(path: Path, ctx: DetachedContext, entry: VerifyEntry, digest: str, run_id: str) -> None:
-    path.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
     write_json_atomic(
         path,
         {
@@ -431,50 +449,30 @@ def _obtain_pointer(
     digest: str,
     child_env: Mapping[str, str],
 ) -> tuple[dict[str, Any] | str | None, str | None]:
-    """(pointer, started run id). With no pointer for the key, the key is claimed with
-    an exclusive create and the run started under the claim, so concurrent calls start
-    one run: a call that loses the claim waits for the winner's pointer and returns it.
-    Exactly one of the two is set; a pointer that cannot be read is the problem text."""
-    deadline = time.monotonic() + START_TIMEOUT_SECONDS + _CLAIM_GRACE_SECONDS
-    while True:
-        pointer = _read_pointer(path)
-        if pointer is not None:
-            return pointer, None
-        if not ctx.clean:
-            raise _refuse(
-                entry, ctx, None, "not started",
-                "the checkout has uncommitted changes, so a recorded run would not describe the "
-                "head; commit or remove them",
-                retired=False,
-            )
-        if _claim(path):
-            try:
-                pointer = _read_pointer(path)
-                if pointer is not None:
-                    return pointer, None
-                run_id = _start(entry, ctx, child_env)
-                try:
-                    _write_pointer(path, ctx, entry, digest, run_id)
-                except OSError as exc:
-                    raise _refuse(
-                        entry, ctx, run_id, "started but not recorded",
-                        f"the pointer under {str(path.parent)!r} could not be written ({exc}); stop "
-                        f"the run with `clagentic-loadout test stop {run_id}`",
-                        retired=False,
-                    ) from exc
-                return None, run_id
-            finally:
-                _claim_path(path).unlink(missing_ok=True)
-        if _claim_holder_gone(path):
-            _claim_path(path).unlink(missing_ok=True)
-            continue
-        if time.monotonic() >= deadline:
-            raise _refuse(
-                entry, ctx, None, "not started",
-                "another call holds the claim on this check and has not recorded its run",
-                retired=False,
-            )
-        time.sleep(_POLL_SECONDS)
+    """(pointer, started run id): the key's pointer, or the run started and recorded
+    when it has none. Exactly one of the two is set; a pointer that cannot be read is
+    the problem text. The caller holds the key's lock."""
+    pointer = _read_pointer(path)
+    if pointer is not None:
+        return pointer, None
+    if not ctx.clean:
+        raise _refuse(
+            entry, ctx, None, "not started",
+            "the checkout has uncommitted changes, so a recorded run would not describe the "
+            "head; commit or remove them",
+            retired=False,
+        )
+    run_id = _start(entry, ctx, child_env)
+    try:
+        _write_pointer(path, ctx, entry, digest, run_id)
+    except OSError as exc:
+        raise _refuse(
+            entry, ctx, run_id, "started but not recorded",
+            f"the pointer under {str(path.parent)!r} could not be written ({exc}); stop "
+            f"the run with `clagentic-loadout test stop {run_id}`",
+            retired=False,
+        ) from exc
+    return None, run_id
 
 
 def resolve_entry(
@@ -505,6 +503,19 @@ def resolve_entry(
         raise _refuse(entry, ctx, None, "not started", str(exc), retired=False) from exc
     digest = entry_digest(entry)
     path = _pointer_path(root, ctx, digest)
+    with _key_lock(path, entry, ctx):
+        return _resolve_locked(entry, ctx, path, digest, reports, child_env)
+
+
+def _resolve_locked(
+    entry: VerifyEntry,
+    ctx: DetachedContext,
+    path: Path,
+    digest: str,
+    reports: Path,
+    child_env: Mapping[str, str],
+) -> VerifyResult:
+    """`resolve_entry` for the key of *path*, under its lock."""
     pointer, started = _obtain_pointer(entry, ctx, path, digest, child_env)
     if started is not None:
         raise DetachedVerifyPendingError(
