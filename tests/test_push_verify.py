@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from clagentic_loadout.push import verb
+from clagentic_loadout.push.remote_readback import RemoteReadback
 from clagentic_loadout.bounded_capture import TailBuffer
 from clagentic_loadout.push.push_redaction import TRUNCATION_MARKER
 from clagentic_loadout.push.verify_config import (
@@ -36,6 +37,9 @@ from clagentic_loadout.push.verify_run import (
     render_verification_section,
     run_verifications,
 )
+from clagentic_loadout.verdict_record.emit import emit_record
+from clagentic_loadout.verdict_record.record import KIND_PUSH_VERIFY, gate_name, utc_timestamp
+from clagentic_loadout.verdict_record.store import records_at_head, records_root
 from tests._repo_test_support import own_session_child_program, pid_is_gone, wait_for_file
 from tests._support.push_verb import (  # noqa: F401  (fixtures reused, not redefined)
     RecordingTokenProvider as _RecordingTokenProvider,
@@ -1220,6 +1224,278 @@ class TestSectionReplacedInPlace:
         assert body.count("## Verification") == 1
         assert "stale-check" not in body and "unit" in body and "PASS" in body
         assert body.startswith("existing body")
+
+
+_REUSE_REPO = "some-owner/some-repo"
+_REUSE_NAMES = ("unit", "lint")
+
+#: What a stored record may differ in from the one a run would write. `ok`
+#: matches every declared check; every other row must make the checks run.
+_RECORD_SHAPES = {
+    "ok": {},
+    "failed": {"exit": 1},
+    "other_repo": {"repo": "other-owner/other-repo"},
+    "other_head": {"head": "b" * 40},
+    "wrong_tree": {"tree": "c" * 40},
+    "missing_entry": {"names": ("unit",)},
+}
+
+
+def _git_out(repo, *args) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _counting_entries(marker) -> list:
+    return [
+        _py(name, f"open({str(marker)!r}, 'a').write('x')") for name in _REUSE_NAMES
+    ]
+
+
+def _runs(marker) -> int:
+    return len(marker.read_text()) if marker.exists() else 0
+
+
+def _emit_shape(repo, shape: str) -> None:
+    """Leave records through the real emit path, shaped by `_RECORD_SHAPES`."""
+    spec = _RECORD_SHAPES[shape]
+    head = _head(repo)
+    for name in spec.get("names", _REUSE_NAMES):
+        emit_record(
+            gate=gate_name(KIND_PUSH_VERIFY, name),
+            head_sha=spec.get("head", head),
+            tool="loadout-push",
+            exit=spec.get("exit", 0),
+            started=utc_timestamp(),
+            finished=utc_timestamp(),
+            tree_sha=spec.get("tree", _git_out(repo, "rev-parse", f"{head}^{{tree}}")),
+            repo=spec.get("repo", _REUSE_REPO),
+        )
+
+
+def _push_branch(repo, remote) -> None:
+    subprocess.run(
+        ["git", "push", str(remote), "feature:feature"],
+        cwd=repo, check=True, capture_output=True,
+    )
+
+
+def _dirty(repo, remote) -> None:
+    (repo / "scratch.txt").write_text("new\n")
+
+
+def _commit_after_push(repo, remote) -> None:
+    (repo / "later.txt").write_text("later\n")
+    subprocess.run(["git", "add", "later.txt"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "feat: later work"], cwd=repo, check=True, capture_output=True
+    )
+
+
+def _pushed_then_dirty(repo, remote) -> None:
+    _push_branch(repo, remote)
+    _dirty(repo, remote)
+
+
+def _pushed_then_committed(repo, remote) -> None:
+    _push_branch(repo, remote)
+    _commit_after_push(repo, remote)
+
+
+def _tracked_then_dirty(repo, remote) -> None:
+    _track_upstream_at_head(repo)
+    _dirty(repo, remote)
+
+
+def _tracked_then_committed(repo, remote) -> None:
+    _commit_ahead(repo)
+
+
+def _nothing(repo, remote) -> None:
+    return None
+
+
+def _tracked(repo, remote) -> None:
+    _track_upstream_at_head(repo)
+
+
+class TestReuseOfPassedRecords:
+    """A passed record for every declared check at the exact head, in the same
+    repository, stands in for a new run on the create path (the branch is
+    already on the remote) and on a body-only `--update-pr`. Anything less runs
+    the checks as before."""
+
+    @pytest.fixture(autouse=True)
+    def _readback_from_the_bare_remote(self, repo_with_remote, monkeypatch):
+        _repo, remote = repo_with_remote
+
+        def read(remote_name, branch, project_root, token=None, **_ignored):
+            listed = subprocess.run(
+                ["git", "ls-remote", str(remote), f"refs/heads/{branch}"],
+                capture_output=True, text=True, check=True,
+            ).stdout.split()
+            if not listed:
+                from clagentic_loadout.push.remote_readback import RemoteReadbackError
+
+                raise RemoteReadbackError("the branch is not on the remote")
+            return RemoteReadback(
+                remote_head_sha=listed[0], remote=remote_name, ref=f"refs/heads/{branch}"
+            )
+
+        monkeypatch.setattr(verb, "read_remote_head", read)
+
+    @staticmethod
+    def _create(repo, monkeypatch, sent, *extra):
+        return _run_main(
+            _create_argv(repo, *extra),
+            token_provider=_RecordingTokenProvider(),
+            opener=_capturing_create_opener(sent),
+            stdin_text=json.dumps({"body": "some body"}),
+            monkeypatch=monkeypatch,
+        )
+
+    @staticmethod
+    def _update(repo, monkeypatch, sent, *extra):
+        head = _head(repo)
+
+        def opener(req, timeout=15):
+            if req.get_method() == "GET":
+                return _json_resp(200, {"body": "existing body", "head": {"sha": head}})
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return _json_resp(200, {})
+
+        return _run_main(
+            [
+                "--repo-path", str(repo), "--platform", "forgejo",
+                "--update-pr", "--pr", "42", "--body-stdin", "--replace-body", *extra,
+            ],
+            token_provider=_RecordingTokenProvider(),
+            opener=opener,
+            stdin_text=json.dumps({"body": "new body"}),
+            monkeypatch=monkeypatch,
+        )
+
+    @staticmethod
+    def _result(capsys) -> dict:
+        return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+    @pytest.mark.parametrize(
+        ("shape", "setup", "extra", "runs", "verification"),
+        [
+            ("ok", _push_branch, (), 0, "reused"),
+            ("failed", _push_branch, (), 1, None),
+            ("other_repo", _push_branch, (), 1, None),
+            ("other_head", _push_branch, (), 1, None),
+            ("wrong_tree", _push_branch, (), 1, None),
+            ("missing_entry", _push_branch, (), 1, None),
+            ("ok", _pushed_then_dirty, (), 1, None),
+            ("ok", _nothing, (), 1, None),
+            ("ok", _pushed_then_committed, (), 1, None),
+            ("ok", _push_branch, ("--skip-verify",), 0, None),
+        ],
+        ids=[
+            "reused", "failed-record", "other-repo", "other-head", "other-tree",
+            "missing-entry", "dirty-tree", "not-pushed", "remote-behind", "skip-verify",
+        ],
+    )
+    def test_create_path(
+        self, repo_with_remote, monkeypatch, capsys, shape, setup, extra, runs, verification
+    ):
+        repo, remote = repo_with_remote
+        marker = repo.parent / "reuse-runs"
+        _write_verify(repo, _counting_entries(marker))
+        setup(repo, remote)
+        _emit_shape(repo, shape)
+        stored_before = {
+            r.id for r in records_at_head(records_root(), _head(repo)).records
+        }
+        sent: list = []
+
+        assert self._create(repo, monkeypatch, sent, *extra) == verb.EXIT_OK
+
+        assert _runs(marker) == runs * len(_REUSE_NAMES)
+        envelope = self._result(capsys)
+        assert envelope.get("verification") == verification
+        if verification == "reused":
+            assert sorted(envelope["reused_records"]) == sorted(stored_before)
+            assert "verdict_records" not in envelope
+            for record_id in stored_before:
+                assert record_id in sent[0]["body"]
+            assert {
+                r.id for r in records_at_head(records_root(), _head(repo)).records
+            } == stored_before
+        else:
+            assert "reused_records" not in envelope
+        if "--skip-verify" in extra:
+            assert "**SKIPPED** via --skip-verify" in sent[0]["body"]
+
+    @pytest.mark.parametrize(
+        ("shape", "setup", "extra", "runs", "verification"),
+        [
+            ("ok", _tracked, (), 0, "reused"),
+            ("failed", _tracked, (), 1, "ran"),
+            ("other_repo", _tracked, (), 1, "ran"),
+            ("other_head", _tracked, (), 1, "ran"),
+            ("wrong_tree", _tracked, (), 1, "ran"),
+            ("missing_entry", _tracked, (), 1, "ran"),
+            ("ok", _tracked_then_dirty, (), 0, "skipped_dirty_tree"),
+            ("ok", _tracked_then_committed, (), 1, "ran"),
+            ("ok", _nothing, (), 1, "ran"),
+            ("ok", _tracked, ("--skip-verify",), 0, "skipped_flag"),
+        ],
+        ids=[
+            "reused", "failed-record", "other-repo", "other-head", "other-tree",
+            "missing-entry", "dirty-tree", "commits-ahead", "no-upstream", "skip-verify",
+        ],
+    )
+    def test_update_pr_path(
+        self, repo_with_remote, monkeypatch, capsys, shape, setup, extra, runs, verification
+    ):
+        repo, remote = repo_with_remote
+        marker = repo.parent / "reuse-runs"
+        _write_verify(repo, _counting_entries(marker))
+        setup(repo, remote)
+        _emit_shape(repo, shape)
+        stored_before = {
+            r.id for r in records_at_head(records_root(), _head(repo)).records
+        }
+        sent: list = []
+
+        assert self._update(repo, monkeypatch, sent, *extra) == verb.EXIT_OK
+
+        assert _runs(marker) == runs * len(_REUSE_NAMES)
+        result = self._result(capsys)
+        assert result["verification"] == verification
+        if verification == "reused":
+            assert sorted(result["reused_records"]) == sorted(stored_before)
+            assert result["verification_sha"] == _head(repo)
+            assert "verdict_records" not in result
+            assert f"Tested commit: {_head(repo)}" in sent[0]["body"]
+            for record_id in stored_before:
+                assert record_id in sent[0]["body"]
+        else:
+            assert "reused_records" not in result
+
+    def test_records_a_real_push_wrote_are_the_ones_reused(
+        self, repo_with_remote, monkeypatch, capsys
+    ):
+        repo, _remote = repo_with_remote
+        marker = repo.parent / "reuse-runs"
+        _write_verify(repo, _counting_entries(marker))
+        sent: list = []
+
+        assert self._create(repo, monkeypatch, sent) == verb.EXIT_OK
+        written = sorted(self._result(capsys)["verdict_records"])
+        assert _runs(marker) == len(_REUSE_NAMES)
+
+        assert self._create(repo, monkeypatch, sent) == verb.EXIT_OK
+        assert sorted(self._result(capsys)["reused_records"]) == written
+
+        _track_upstream_at_head(repo)
+        assert self._update(repo, monkeypatch, sent) == verb.EXIT_OK
+        assert sorted(self._result(capsys)["reused_records"]) == written
+        assert _runs(marker) == len(_REUSE_NAMES)
 
 
 def test_help_documents_skip_verify(monkeypatch, capsys):

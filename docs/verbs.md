@@ -2650,6 +2650,17 @@ appended to the PR's existing body, never replacing it, whatever body-mode flag 
 A metadata-only update provably without new commits skips, and it says so on stderr.
 `--dry-run` pushes nothing and does not run it.
 
+**Reusing a passed run.** When a passed verdict record already exists for every declared
+check, in this repository (`owner/name`), at the exact head, and its tree matches the head's
+tree, the checks are not run again; the section names each reused record instead
+(see [Verdict records](#verdict-records)). Two entry points use it: `--update-pr` when the
+checkout is the PR head, clean, and has no commits ahead of its upstream; and the create
+path when the branch is already on the remote at the checkout's head (read with
+`git ls-remote`) and the checkout is clean. A missing, failed or other-repository record, a
+record at another head or tree, one declared check without a record, a dirty tree, or commits
+not yet on the remote all run the checks as before. `--skip-verify` is unchanged. Reuse
+writes no new record.
+
 Known limitations of the `--update-pr` gate:
 
 - HEAD and tree state are read once before the run, so a change to a shared checkout
@@ -2669,8 +2680,10 @@ instead of adding a second one.
 `ran`, `skipped_not_pr_head` (the checkout is not the PR head, or the PR head was
 unreadable), `skipped_dirty_tree` (the checkout has uncommitted changes),
 `skipped_no_new_commits`, `skipped_flag` (`--skip-verify`), or `none` (nothing
-configured). When it is `ran`, `verification_sha` holds the commit the checks ran against.
-The create-path result is unchanged.
+configured), or `reused` (no check ran; `reused_records` lists the record ids relied on and
+`verification_sha` the head). When it is `ran`, `verification_sha` holds the commit the checks
+ran against. The create-path result carries `verification: "reused"` and `reused_records`
+only when a passed run was reused; otherwise it is unchanged.
 
 **Failure.** A non-zero exit, a timeout, or a command that cannot start refuses the
 push, exit `EXIT_VERIFY_FAILED` (38), naming the check and printing its output tail. The
