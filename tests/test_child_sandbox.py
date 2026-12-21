@@ -164,6 +164,12 @@ for part in mode.split(","):
     elif part == "envov":
         case("override_set", os.environ.get("EXAMPLE_ONE") == "value-one")
         case("empty_override_set", os.environ.get("EXAMPLE_EMPTY") == "")
+        # The detached supervisor's handoff variable must not reach the child, and each
+        # override is in the child's own environment exactly once.
+        case("handoff_variable_absent", "CLAGENTIC_LOADOUT_TEST_ENV_OVERRIDES" not in os.environ)
+        raw = open("/proc/self/environ", "rb").read().split(b"\0")
+        case("each_override_once", sum(e.startswith(b"EXAMPLE_ONE=") for e in raw) == 1
+             and sum(e.startswith(b"EXAMPLE_EMPTY=") for e in raw) == 1)
         case("path_and_tmpdir_untouched", os.environ["TMPDIR"] != "value-one" and "PATH" in os.environ)
 write_report()
 '''

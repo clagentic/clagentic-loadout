@@ -346,9 +346,13 @@ step.
   over an override of the same name.
 
 The summary and the stored result record `isolated_home` (true or false) and `env_overrides`
-(the names, in the order given). The values are never printed or stored by loadout; a refusal
-names the name it read, never the value. A detached run hands the values to its supervisor in
-that process's environment, not its command line.
+(the names, in the order given). The values are never written to a report or to the provenance
+record, and a refusal names the name it read, never the value. Override values are not for
+secrets: the sandbox hands the command its environment as arguments of the sandbox launcher
+(`--setenv NAME VALUE`), so they are visible in that process's arguments to other local users for
+as long as the run lasts. A detached run passes the values to its supervisor in that process's
+environment rather than its command line, and the supervisor removes them from its own
+environment before it starts anything; the launcher's arguments above still carry them.
 
 ### Run timeout
 

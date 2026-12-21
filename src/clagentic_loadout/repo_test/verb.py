@@ -169,7 +169,8 @@ def _run_parser() -> argparse.ArgumentParser:
         type=_env_override,
         help="Set NAME to VALUE for the test command; repeatable. NAME is upper-case letters, digits "
         "and '_'; PATH, TMPDIR, HOME (use --isolated-home) and LD_* are refused. The run records "
-        "the names only, never the values.",
+        "the names only, never the values; the values are visible in the sandbox launcher's process "
+        "arguments while the run lasts, so they are not for secrets.",
     )
     return run
 

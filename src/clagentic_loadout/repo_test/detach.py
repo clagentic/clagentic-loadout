@@ -42,8 +42,8 @@ from clagentic_loadout.repo_test.spec import REPORT_JUNIT, TIMEOUT_FROM_DEFAULT
 _SUPERVISOR_MODULE = "clagentic_loadout.repo_test.detach"
 
 # The supervisor's own environment carries the values of --env overrides, not its
-# command line, so a value never shows in a process listing; the supervisor removes
-# it before it starts anything.
+# command line, which also holds the job; the supervisor removes the variable from its
+# environment before it starts anything, so no child inherits it.
 _OVERRIDES_ENV_VAR = "CLAGENTIC_LOADOUT_TEST_ENV_OVERRIDES"
 
 
