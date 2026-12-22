@@ -7,6 +7,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -78,6 +79,11 @@ def _write(tmp_path: Path, name: str, document) -> Path:
     path = tmp_path / name
     path.write_text(json.dumps(document), encoding="utf-8")
     return path
+
+
+def _stored_doc(sealed: dict) -> dict:
+    """The sealed spec as the artifact `seal` named holds it."""
+    return model.parse_sealed(Path(sealed["artifact"]).read_bytes(), sealed["spec_hash"])
 
 
 def _seal(tmp_path, repo, capsys, draft, *, head=None, name="draft.json"):
@@ -200,7 +206,7 @@ class TestNew:
         draft = _fill(_new_draft(repo, capsys))
         code, sealed, err = _seal(tmp_path, repo, capsys, draft)
         assert code == 0, err
-        assert json.loads(sealed["pr_body_copy"])["profile_completeness"]["items"]
+        assert _stored_doc(sealed)["profile_completeness"]["items"]
 
     def test_no_posture_key_ever_appears(self, repo, capsys):
         draft = _new_draft(repo, capsys)
@@ -371,8 +377,55 @@ class TestModel:
             model.parse_sealed(pretty, hashlib.sha256(pretty).hexdigest())
 
 
+def _marked(node: dict, marker: str, defs: dict):
+    """A value the schema *node* accepts, with *marker* in every string that takes
+    free text."""
+    if "$ref" in node:
+        node = defs[node["$ref"].rsplit("/", 1)[1]]
+    if "oneOf" in node:
+        node = next(branch for branch in node["oneOf"] if branch["type"] != "null")
+    if "const" in node:
+        return node["const"]
+    if "enum" in node:
+        return node["enum"][0]
+    types = node["type"] if isinstance(node["type"], list) else [node["type"]]
+    if "object" in types:
+        if "properties" in node:
+            return {key: _marked(value, marker, defs) for key, value in node["properties"].items()}
+        return {marker: _marked(node.get("additionalProperties", {"type": "string"}), marker, defs)}
+    if "array" in types:
+        return [_marked(node["items"], marker, defs)]
+    if "integer" in types:
+        return 1
+    if "boolean" in types:
+        return False
+    samples = (marker, HEAD_A, "a" * 64, "1", "20260101T000000Z-1", "2026-01-01T00:00:00Z")
+    return next(value for value in samples if re.search(node.get("pattern", ""), value))
+
+
 class TestSeal:
-    def test_seal_prints_the_hash_stores_the_artifact_and_the_body_copy_matches_it_byte_for_byte(
+    def test_the_body_copy_holds_only_the_criteria_and_the_scope(self, repo, tmp_path, capsys):
+        schema = json.loads(model.SCHEMA_PATH.read_text(encoding="utf-8"))
+        draft = {
+            name: _marked(node, f"marker-{name}-end", schema["$defs"])
+            for name, node in schema["properties"].items()
+            if name not in model.SEAL_KEYS
+        }
+        draft["supersedes"] = None
+
+        # A head that is not a commit of the repository leaves every section as drafted.
+        code, sealed, err = _seal(tmp_path, repo, capsys, draft, head=HEAD_A)
+
+        assert code == 0, err
+        stored = Path(sealed["artifact"]).read_text(encoding="ascii")
+        marked = {name for name in draft if f"marker-{name}-end" in stored}
+        assert set(draft) - marked == {"schema_version", "supersedes"}
+        assert {name for name in draft if f"marker-{name}-end" in sealed["pr_body_copy"]} == {
+            "acceptance_criteria",
+            "scope",
+        }
+
+    def test_seal_prints_the_hash_stores_the_artifact_and_the_body_copy_is_the_show_output_of_two_fields(
         self, repo, tmp_path, capsys
     ):
         draft = _fill(_new_draft(repo, capsys))
@@ -385,13 +438,17 @@ class TestSeal:
         assert hashlib.sha256(artifact.read_bytes()).hexdigest() == spec_hash
         assert sealed["head_sha"] == HEAD_A
         assert sealed["role"] == ROLE and sealed["supersedes"] is None
-        # The copy for the pull request body is the artifact's own bytes.
-        assert sealed["pr_body_copy"].encode("ascii") == artifact.read_bytes()
-        # And the artifact is retrievable by that hash, byte for byte.
+        # The artifact is retrievable by that hash, byte for byte.
         code, shown, err = _run(["show", spec_hash], capsys)
         assert code == 0, err
-        assert shown == sealed["pr_body_copy"]
+        assert shown.encode("ascii") == artifact.read_bytes()
         assert json.loads(shown)["goal"] == "Add a thing."
+        # The copy for the pull request body is the output of `show` for two fields.
+        code, selected, err = _run(
+            ["show", spec_hash, "--field", "acceptance_criteria", "--field", "scope"], capsys
+        )
+        assert code == 0, err
+        assert selected == sealed["pr_body_copy"]
 
     def test_the_head_defaults_to_the_head_of_the_repository(self, repo, tmp_path, capsys):
         head = subprocess.run(
@@ -450,10 +507,6 @@ class TestSeal:
         assert not inside.exists()
 
     @staticmethod
-    def _sealed_doc(sealed):
-        return json.loads(sealed["pr_body_copy"])
-
-    @staticmethod
     def _head(repo):
         return subprocess.run(
             ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
@@ -470,7 +523,7 @@ class TestSeal:
 
         code, sealed, err = _seal(tmp_path, repo, capsys, draft, head=self._head(repo))
         assert code == 0, err
-        doc = self._sealed_doc(sealed)
+        doc = _stored_doc(sealed)
         fresh = _new_draft(repo, capsys)
         for section in ("class_rules", "profile_completeness"):
             assert doc[section] == fresh[section]
@@ -488,8 +541,8 @@ class TestSeal:
         code, first, err = _seal(tmp_path, repo, capsys, draft, head=head)
         assert code == 0, err
         assert "differed" not in err and "kept as the draft" not in err
-        expected = model.seal(draft, head_sha=head, sealed_at=self._sealed_doc(first)["sealed_at"])
-        assert first["pr_body_copy"].encode("ascii") == expected.data
+        expected = model.seal(draft, head_sha=head, sealed_at=_stored_doc(first)["sealed_at"])
+        assert Path(first["artifact"]).read_bytes() == expected.data
 
     def test_an_invalid_profile_at_the_head_keeps_the_drafts_sections_with_one_notice(
         self, repo, tmp_path, capsys
@@ -498,7 +551,7 @@ class TestSeal:
         commit_files(repo, {PROFILE_PATH: "class: [not, valid\n"})
         code, sealed, err = _seal(tmp_path, repo, capsys, draft, head=self._head(repo))
         assert code == 0, err
-        doc = self._sealed_doc(sealed)
+        doc = _stored_doc(sealed)
         assert doc["class_rules"] == draft["class_rules"] and doc["test_plan"] == draft["test_plan"]
         assert err.count("kept as the draft has them") == 1 and "invalid" in err
 
@@ -512,7 +565,7 @@ class TestSeal:
         head = commit_files(bare, {"README.md": "x\n"})
         code, sealed, err = _seal(tmp_path, bare, capsys, draft, head=head)
         assert code == 0, err
-        doc = self._sealed_doc(sealed)
+        doc = _stored_doc(sealed)
         absent = _new_draft(bare, capsys)
         assert doc["class_rules"] == absent["class_rules"] and doc["class_rules"]["source"] is None
         assert doc["test_plan"] == absent["test_plan"]
@@ -544,7 +597,7 @@ class TestSeal:
         code, sealed, err = _seal(tmp_path, target, capsys, draft, head=head)
 
         assert code == 0, err
-        section = self._sealed_doc(sealed)["group_rules"]
+        section = _stored_doc(sealed)["group_rules"]
         assert section["items"] == in_repo["group_rules"]["items"]
         assert section["source"] == f"{groups} (flag)"
         assert err.count("the draft's group_rules differed from the repo profile") == 1
@@ -560,8 +613,8 @@ class TestSeal:
 
         assert code == 0, err
         assert "group_rules" not in err
-        expected = model.seal(draft, head_sha=head, sealed_at=self._sealed_doc(sealed)["sealed_at"])
-        assert sealed["pr_body_copy"].encode("ascii") == expected.data
+        expected = model.seal(draft, head_sha=head, sealed_at=_stored_doc(sealed)["sealed_at"])
+        assert Path(sealed["artifact"]).read_bytes() == expected.data
 
     def test_the_groups_file_is_the_one_the_draft_names_not_the_default(
         self, tmp_path, capsys, monkeypatch
@@ -575,7 +628,7 @@ class TestSeal:
         code, sealed, err = _seal(tmp_path, target, capsys, draft, head=head)
 
         assert code == 0, err
-        assert self._sealed_doc(sealed)["group_rules"]["items"] == in_repo["group_rules"]["items"]
+        assert _stored_doc(sealed)["group_rules"]["items"] == in_repo["group_rules"]["items"]
 
     @pytest.mark.parametrize(
         "case", ["null-source", "missing-file", "malformed-file", "no-origin", "head-not-a-commit"]
@@ -600,7 +653,7 @@ class TestSeal:
         code, sealed, err = _seal(tmp_path, target, capsys, draft, head=head)
 
         assert code == 0, err
-        assert self._sealed_doc(sealed)["group_rules"] == kept
+        assert _stored_doc(sealed)["group_rules"] == kept
         assert len([line for line in err.splitlines() if "the group_rules are left" in line]) <= 1
         assert "group_rules differed" not in err
 
@@ -1322,7 +1375,7 @@ class TestImpact:
 
         code, sealed, err = _seal(tmp_path, repo, capsys, _fill(draft))
         assert code == 0, err
-        assert model.parse_sealed(sealed["pr_body_copy"].encode("ascii"), sealed["spec_hash"])["impact"]
+        assert _stored_doc(sealed)["impact"]
 
         old = _fill(model.new_draft(ROLE))
         assert "impact" not in old
@@ -1353,7 +1406,7 @@ class TestImpact:
         code, sealed, err = _seal(tmp_path, repo, capsys, _fill(draft))
 
         assert code == 0, err
-        item = model.parse_sealed(sealed["pr_body_copy"].encode("ascii"), sealed["spec_hash"])["impact"]["items"][0]
+        item = _stored_doc(sealed)["impact"]["items"][0]
         assert (item["language"], item["importers"]["files"]) == ("javascript", ["src/b.js"])
 
 
@@ -1542,7 +1595,7 @@ class TestCallSites:
         assert undisposed == [("lib/use_b.py", 5), ("lib/use_c.py", 1), ("tests/test_resolve.py", 5)]
         assert all(s["symbol"] == "lib/resolve.py::resolve" for s in sealed["call_sites_undisposed"])
         assert "lib/resolve.py::resolve at lib/use_b.py:5" in err and "lib/use_a.py:3" not in err
-        assert model.undisposed_call_sites(json.loads(sealed["pr_body_copy"])) == sealed["call_sites_undisposed"]
+        assert model.undisposed_call_sites(_stored_doc(sealed)) == sealed["call_sites_undisposed"]
 
     @pytest.mark.parametrize(
         "disposition",
@@ -1584,7 +1637,7 @@ class TestCallSites:
         assert code == 0, err
         code, shown, err = _run(["show", sealed["spec_hash"]], capsys)
 
-        assert code == 0 and shown == sealed["pr_body_copy"]
+        assert code == 0 and shown.encode("ascii") == Path(sealed["artifact"]).read_bytes()
 
 
 LEDGER_BASE = {
@@ -1655,7 +1708,7 @@ class TestRemovalLedger:
         ]
         assert "removed symbol lib/a.py::gone has no disposition" in err
         assert "test_also_dropped" not in err
-        assert model.undisposed_removals(json.loads(sealed["pr_body_copy"])) == sealed["removal_ledger_undisposed"]
+        assert model.undisposed_removals(_stored_doc(sealed)) == sealed["removal_ledger_undisposed"]
 
     @pytest.mark.parametrize("disposition", [REPLACED, MOVED, RETIRED], ids=["replaced_by", "moved_to", "retired_by"])
     def test_each_of_the_three_dispositions_seals(self, tmp_path, capsys, disposition):
@@ -1752,7 +1805,7 @@ class TestRemovalLedger:
         repo, _, _ = _ledger_repo(tmp_path)
         code, sealed, err = _seal(tmp_path, repo, capsys, _fill(_new_draft(repo, capsys)))
         assert code == 0, err
-        assert "removal_ledger" not in json.loads(sealed["pr_body_copy"])
+        assert "removal_ledger" not in _stored_doc(sealed)
         assert sealed["removal_ledger_undisposed"] == []
 
         code, out, err = _run(
