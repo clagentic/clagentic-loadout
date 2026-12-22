@@ -1013,15 +1013,23 @@ class TestCheckDeadForeignPostMergeConfigGlobs:
         assert result.ok is True
         assert result.resolved["foreign_config_globs"] == []
 
-    def test_any_configured_glob_works_not_just_one_directory_convention(self, tmp_path):
+    @pytest.mark.parametrize(
+        "dead_key, live_key",
+        [("post_merge_steps", "restore_steps"), ("restore_steps", "post_merge_steps")],
+    )
+    def test_any_configured_glob_works_not_just_one_directory_convention(
+        self, tmp_path, dead_key, live_key
+    ):
         other = tmp_path / "tooling"
         other.mkdir()
-        (other / "agent.yml").write_text(self._DEAD_STEPS, encoding="utf-8")
+        (other / "agent.yml").write_text(f"{dead_key}:\n  - cmd: 'make x'\n", encoding="utf-8")
+        # A live list under the other key does not cover this one.
+        _write_loadout_config(tmp_path, f"merge:\n  {live_key}: []\n")
         _write_foreign_globs_config(tmp_path / "cfg", ["tooling/*.yml"])
         result = check_dead_foreign_post_merge_config(tmp_path, config_root=tmp_path / "cfg")
         assert result.ok is False
         assert result.resolved["offending_files"] == [str(other / "agent.yml")]
-        assert "tooling/*.yml" in result.summary
+        assert "tooling/*.yml" in result.summary and repr(dead_key) in result.summary
 
     def test_second_glob_adds_files_to_the_scan(self, tmp_path):
         _write_crew_config(tmp_path, "builder.yaml", self._DEAD_STEPS)

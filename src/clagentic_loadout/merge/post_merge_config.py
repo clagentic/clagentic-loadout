@@ -870,6 +870,7 @@ def post_merge_steps_key_declared(
     repo_root: str | Path | None,
     *,
     config_relative_path: str = DEFAULT_CONFIG_RELATIVE_PATH,
+    steps_key: str = CONFIG_KEY_POST_MERGE_STEPS,
 ) -> bool:
     """Whether the repo's own live config EXPLICITLY names the
     `post_merge_steps` key inside its `merge:` section (lr-f9a01b followup
@@ -918,7 +919,7 @@ def post_merge_steps_key_declared(
     )
     merge_section = read_repo_merge_section(config_path)
 
-    return CONFIG_KEY_POST_MERGE_STEPS in merge_section
+    return steps_key in merge_section
 
 
 #: Key within the USER-LEVEL `merge:` section (the deployment tier, read
@@ -964,6 +965,8 @@ def resolve_foreign_config_globs(
 def find_foreign_config_files_declaring_post_merge_steps(
     repo_root: str | Path | None,
     foreign_config_globs: Sequence[str],
+    *,
+    steps_key: str = CONFIG_KEY_POST_MERGE_STEPS,
 ) -> list[str]:
     """Return the sorted, stringified paths of every file under *repo_root*
     matching one of *foreign_config_globs* that mentions a
@@ -981,6 +984,8 @@ def find_foreign_config_files_declaring_post_merge_steps(
     run doctor -- see that module's docstring, "DEAD FOREIGN-CONFIG
     post_merge_steps CROSS-CHECK") call this SAME function, so the two
     surfaces can never diverge on what counts as an offending file.
+    *steps_key* names the step list looked for; doctor also asks for
+    restore_steps, which no merge runs, so the merge warning does not.
 
     Returns `[]` when *repo_root* is None, *foreign_config_globs* is empty
     (the default deployment: cross-check off), no glob matches a file, or
@@ -1022,10 +1027,10 @@ def find_foreign_config_files_declaring_post_merge_steps(
             continue
         if not isinstance(raw, dict):
             continue
-        declares_top_level = CONFIG_KEY_POST_MERGE_STEPS in raw
+        declares_top_level = steps_key in raw
         merge_section = raw.get(CONFIG_SECTION_MERGE)
         declares_nested = (
-            isinstance(merge_section, dict) and CONFIG_KEY_POST_MERGE_STEPS in merge_section
+            isinstance(merge_section, dict) and steps_key in merge_section
         )
         if declares_top_level or declares_nested:
             offending_files.append(str(config_path))
