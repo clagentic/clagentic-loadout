@@ -4040,6 +4040,54 @@ verb's own invocation.
 Exit codes: `0` OK, `1` usage error, `2` token-fetch failed, `4` wrong
 platform, `20` namespace denied, `21` authority denied, `26` close failed.
 
+### `loadout-tag-release` — create one release tag
+
+`clagentic_loadout.merge.tag_release_verb`. Creates a single
+`vMAJOR.MINOR.PATCH[-prerelease]` tag at a full-sha commit on the repository's
+default branch, under the merger role's own credential. It does not bump
+versions, write changelogs, publish artifacts or dispatch a workflow.
+
+```
+loadout-tag-release --role merger --platform github \
+    --repo some-owner/some-repo --tag v0.1.0 \
+    --commit 0123456789abcdef0123456789abcdef01234567 \
+    --authorized-role merger
+```
+
+**Guard chain**, in this order: the namespace guard, then the merge-authority
+check (the same `AuthorityProvider` seam `loadout-merge` uses; a tag has no pull
+request, so it is asked about pull request 0), then the tag name and commit
+shape checks, then the platform guard (both directions) and the credential.
+Before any write the host-backed checks run: the default branch is read from the
+API (never assumed), the commit must be on its history, and the tag must not
+already exist. Every refusal names the value it refused.
+
+**Creation.** GitHub: an annotated tag is `POST git/tags` followed by `POST
+git/refs`; a lightweight tag is `POST git/refs` alone. Forgejo: `POST tags` with
+`tag_name`, `target` and, for an annotated tag, `message`. A Forgejo-family host
+that does not expose that endpoint is refused, naming the host. After creation
+the tag is read back and must resolve to the commit.
+
+**Flags:** `--platform` (`github` | `forgejo`, required), `--repo`
+(`owner/repo`, required), `--tag` (required), `--commit` (required, 40
+lowercase hex characters), `--annotated` with `--message` (otherwise the tag is
+lightweight), `--dry-run` (run every check, print the plan, write nothing),
+`--role`, `--authorized-role` (repeatable), `--allowed-namespace` (repeatable),
+`--git-host-base-url` (Forgejo API base URL; ignored for GitHub).
+
+**Result.** One JSON object on stdout: `repo`, `tag`, `commit`, `annotated`,
+`default_branch`, `platform`, `readback_sha`, `platform_response_id`, the shared
+`readback` object and `dry_run`. A dry run carries the plan fields and
+`dry_run: true` only.
+
+Exit codes: `0` OK, `1` usage error, `2` token-fetch failed, `4` wrong
+platform, `20` namespace denied, `21` authority denied, `40` tag name is not
+v-prefixed semver, `41` commit is not a full sha, `42` tag already exists, `43`
+commit is not on the default branch, `44` host exposes no tag-creation API, `45`
+a host fact could not be read, `46` the create call failed, `47` the readback
+did not resolve to the commit, `48` `--role` does not match the attested
+identity.
+
 ### `clagentic-loadout ci` — re-run or cancel one CI run
 
 `clagentic_loadout.ci`. Recovers a pull request stuck at the merge gate by a CI

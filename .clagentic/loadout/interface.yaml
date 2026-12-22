@@ -56,6 +56,8 @@ verbs:
     exit_codes: {ok: 0, usage: 1, store_unusable: 3, not_found: 50, stored_invalid: 51, draft_invalid: 52, refused: 53, profile_invalid: 54, io_failed: 55}
   - name: loadout-stage-body
     exit_codes: {ok: 0, usage: 1, body_stdin_empty: 2, body_file_unreadable: 3, stage_verify_failed: 4, caller_invoker_mismatch: 5, body_draft_unreadable: 6}
+  - name: loadout-tag-release
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, namespace_denied: 20, authority_denied: 21, tag_name_invalid: 40, commit_not_full_sha: 41, tag_exists: 42, commit_off_default_branch: 43, host_unsupported: 44, host_fact_unavailable: 45, tag_create_failed: 46, tag_readback_failed: 47, caller_invoker_mismatch: 48}
   - name: loadout-transcript
     exit_codes: {ok: 0, usage: 1, unreadable_input: 118}
 

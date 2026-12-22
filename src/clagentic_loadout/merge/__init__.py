@@ -59,6 +59,12 @@ inventory.
                        docstring for why this is a dedicated verb rather
                        than a relaxed transport.git_host_api --body-stdin
                        validator.
+    tag_release_verb — loadout-tag-release: creates one v-prefixed semver tag
+                       at a full-sha commit on the default branch, behind the
+                       same namespace + merge-authority + platform guard
+                       chain as close_verb, then reads the tag back.
+    tag_backend     — the GitHub and Forgejo calls tag_release_verb needs,
+                       bound into one TagHost per repo and credential.
 """
 
 from __future__ import annotations
