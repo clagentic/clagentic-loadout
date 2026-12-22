@@ -371,6 +371,33 @@ def parse_cache_env(value: object, where: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(value))
 
 
+#: Subdirectory of the writable directory that is the child's HOME under an isolated-home run.
+ISOLATED_HOME_SUBDIR = "home"
+
+
+def parse_env_override(text: str) -> tuple[str, str]:
+    """One per-run ``NAME=VALUE`` override, split at the first '='. Raises ValueError
+    for text with no '=', a name that is not upper-case letters, digits and '_', a
+    reserved name (``TMPDIR``, ``PATH``, ``HOME`` or any ``LD_*``: the launcher owns
+    them, or they load code) or a value holding a NUL. The message names the
+    name or the text read, never the value: a value may be a secret."""
+    name, sep, value = text.partition("=")
+    if not sep:
+        raise ValueError(f"environment override {text!r} is not NAME=VALUE")
+    if _CACHE_ENV_NAME_RE.match(name) is None:
+        raise ValueError(
+            f"environment override name {name!r} is not valid: use upper-case letters, digits and '_', "
+            "not starting with a digit"
+        )
+    if name == "HOME":
+        raise ValueError("environment override name 'HOME' is reserved: use --isolated-home for an empty HOME")
+    if name in _CACHE_ENV_RESERVED or name.startswith("LD_"):
+        raise ValueError(f"environment override name {name!r} is reserved: the launcher sets it, or it loads code")
+    if "\0" in value:
+        raise ValueError(f"the value of environment override {name!r} contains a NUL character")
+    return name, value
+
+
 #: Environment variables a sandboxed child inherits from the calling process when its
 #: block restricts the environment. Everything else (tokens, API keys, cloud
 #: credentials) is dropped unless the block names it in ``env_passthrough``.
@@ -430,6 +457,20 @@ def _cache_env_setup(out: OutputDir, names: Sequence[str]) -> dict[str, str]:
     for name in names:
         paths[name] = str(cache / name)
     return paths
+
+
+def _isolated_home_setup(out: OutputDir) -> str:
+    """Create the empty HOME directory of an isolated-home run inside the one writable
+    directory and return its path."""
+    home = out.work / ISOLATED_HOME_SUBDIR
+    try:
+        home.mkdir()
+        home.chmod(WORK_DIR_MODE)
+    except OSError as exc:
+        raise SandboxUnavailable(
+            f"cannot create the isolated home directory {str(home)!r}: {exc}; nothing was run or recorded"
+        ) from exc
+    return str(home)
 
 
 def _base_flags(network: bool) -> list[str]:
@@ -579,6 +620,8 @@ def sandboxed_argv(
     config_root: str | Path | None = None,
     child_env: Mapping[str, str] | None = None,
     cache_env: Sequence[str] = (),
+    env_overrides: Mapping[str, str] | None = None,
+    isolated_home: bool = False,
 ) -> SandboxArgv:
     """*argv* wrapped to run inside the sandbox: read-only filesystem (the host
     /tmp included, nothing hidden, no bind over it), ``out.work`` as the one
@@ -599,6 +642,11 @@ def sandboxed_argv(
     caller: a toolchain cache that lives outside TMPDIR stays inside the one
     writable directory and is cold on every run.
 
+    *env_overrides* (names validated by ``parse_env_override``) are set on top of the
+    child's environment, before the cache variables, so a declared cache directory
+    still wins. With *isolated_home* HOME is a fresh empty directory under
+    ``out.work``, removed with it.
+
     The caller MUST start the returned command with ``start_new_session=True`` and
     stdin on ``/dev/null``: the flags no longer carry ``--new-session``, so the
     protection against a child injecting input into the caller's terminal rests on
@@ -608,6 +656,9 @@ def sandboxed_argv(
     environment = dict(os.environ if child_env is None else child_env)
     host_work = str(out.work)
     environment["TMPDIR"] = host_work
+    environment.update(env_overrides or {})
+    if isolated_home:
+        environment["HOME"] = _isolated_home_setup(out)
     environment.update(_cache_env_setup(out, parse_cache_env(list(cache_env), "cache_env")))
     setenv: list[str] = ["--clearenv"]
     for key, value in environment.items():
@@ -665,6 +716,7 @@ __all__ = [
     "others_can_traverse",
     "output_root",
     "parse_cache_env",
+    "parse_env_override",
     "parse_env_passthrough",
     "preflight",
     "require_available",

@@ -517,14 +517,36 @@ def _failing_scope_command(tmp_path: Path) -> str:
     return str(script)
 
 
+def _passthrough_scope_command(tmp_path: Path) -> str:
+    # Runs what follows "--", as a scope command does, on a host that cannot make a scope.
+    script = tmp_path / "passthrough-scope"
+    script.write_text('#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n')
+    script.chmod(0o755)
+    return str(script)
+
+
+def _command_lines() -> dict[int, bytes]:
+    """The argument list of every process that can be read now."""
+    lines = {}
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdigit():
+            try:
+                lines[int(entry.name)] = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+    return lines
+
+
 # (setting, scope command, outcome): the supervisor's recorded placement for a detached run,
 # read while it runs and after it ends. The outcome is judged from the recorded cgroup, never
 # from a claim: "off" (no detach_scope record, the caller's cgroup), "scope" (a .scope other
-# than the caller's), "not-installed" (the reason recorded, the caller's cgroup) and
+# than the caller's), "wrapped" (started through the scope command, which here makes no
+# scope), "not-installed" (the reason recorded, the caller's cgroup) and
 # "unrunnable" (the scope command failed to start the supervisor). Every row spawns exactly once.
 _PLACEMENT_ROWS = [
     pytest.param(None, "real", "off", id="no-setting-is-as-before"),
     pytest.param("true", "real", "scope", id="on-and-available"),
+    pytest.param("true", "passthrough", "wrapped", id="on-through-a-scope-command"),
     pytest.param("true", "missing", "not-installed", id="on-and-missing"),
     pytest.param("true", "failing", "unrunnable", id="on-and-failing"),
 ]
@@ -548,8 +570,12 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
         monkeypatch.setattr(detach, "_SCOPE_COMMAND", "no-such-scope-command")
     elif command == "failing":
         monkeypatch.setattr(detach, "_SCOPE_COMMAND", _failing_scope_command(tmp_path))
+    elif command == "passthrough":
+        monkeypatch.setattr(detach, "_SCOPE_COMMAND", _passthrough_scope_command(tmp_path))
     elif outcome == "scope" and not _scope_command_works():
         pytest.skip("this host cannot start a transient scope with systemd-run")
+    # Unique to this test run, so a hit in the process table can only be this run's.
+    value = f"override-value-{tmp_path.parent.name}-{tmp_path.name}-{os.getpid()}"
     spawns: list[list[str]] = []
     real_spawn = detach._spawn
 
@@ -560,8 +586,11 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
     monkeypatch.setattr(detach, "_spawn", counting_spawn)
     own_cgroup, _ = liveness.cgroup_of(os.getpid())
     repo, go = _gated_repo(tmp_path)
-    code, started, err = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
+    code, started, err = _call(
+        capsys, "run", "full", "--detach", "--repo-root", str(repo), "--env", f"EXAMPLE_ONE={value}"
+    )
     assert len(spawns) == 1
+    assert not any(value in part for part in spawns[0]), "the override value is in the spawned command line"
     if outcome == "unrunnable":
         # A scope command that fails to start the supervisor ends the run: nothing is retried.
         (run_dir,) = list(reports.iterdir())
@@ -572,6 +601,13 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
         return
     run_id = started["run_id"]
     try:
+        run_dir = reports / run_id
+        _until(lambda: (run_dir / store.COMMAND_FILE).is_file(), "the command started")
+        # Supervisor, sandbox launcher and command are all alive while the command is gated.
+        command_lines = _command_lines()
+        assert started["pid"] in command_lines
+        assert json.loads((run_dir / store.COMMAND_FILE).read_text())["pid"] in command_lines
+        assert not [pid for pid, line in command_lines.items() if value.encode() in line]
         _, running, _ = _call(capsys, "report", run_id, "--summary")
     finally:
         go.write_text("")
@@ -579,6 +615,8 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
 
     placement = running["supervisor_placement"]
     assert (code, done["state"]) == (exits.EXIT_OK, "complete")
+    # The supervisor writes the result, so the names show the handoff reached it.
+    assert done["env_overrides"] == ["EXAMPLE_ONE"]
     assert done["supervisor_placement"] == placement
     assert placement["parent_pid"] == os.getpid() and placement["cgroup_unavailable"] is None
     if outcome == "off":
@@ -587,6 +625,9 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
     elif outcome == "scope":
         assert placement["detach_scope"] == {"requested": True, "source": "environment", "via": "systemd-run"}
         assert placement["cgroup"] != own_cgroup and placement["cgroup"].endswith(".scope")
+    elif outcome == "wrapped":
+        assert spawns[0][0] == detach._SCOPE_COMMAND and "--scope" in spawns[0]
+        assert placement["detach_scope"] == {"requested": True, "source": "environment", "via": detach._SCOPE_COMMAND}
     else:
         assert placement["detach_scope"] == {
             "requested": True,

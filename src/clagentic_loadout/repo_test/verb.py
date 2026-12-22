@@ -2,8 +2,11 @@
 and read the results by run id.
 
   clagentic-loadout test run full|impacted [--repo-root DIR] [--base REV] [--timeout S] [--detach]
+                                           [--isolated-home] [--env NAME=VALUE]...
   clagentic-loadout test run files PATH... [--repo-root DIR] [--timeout S] [--detach]
+                                           [--isolated-home] [--env NAME=VALUE]...
   clagentic-loadout test run tier NAME [--repo-root DIR] [--timeout S] [--detach]
+                                       [--isolated-home] [--env NAME=VALUE]...
   clagentic-loadout test report [RUN_ID|latest] [--repo R] [--sha S] [--wait SECONDS]
                                 [--summary | --failing-ids | --failures | --collected-ids
                                  | --diff BASE_RUN_ID [--collected]]
@@ -33,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from clagentic_loadout._version import get_version
+from clagentic_loadout.child_sandbox import parse_env_override
 from clagentic_loadout.process_tree import raise_on_termination
 from clagentic_loadout.repo_test import exits, report_cmd, store
 from clagentic_loadout.repo_test.report_cmd import LATEST, ReportRefused
@@ -66,8 +70,11 @@ _TOP_HELP = f"""{_PROG} -- run the tests a repository declares, and read the res
 
 Usage: {_PROG} run full|impacted [--repo-root DIR] [--base REV] [--timeout SECONDS]
                                     [--expect-repo R] [--expect-head SHA] [--detach]
+                                    [--isolated-home] [--env NAME=VALUE]...
        {_PROG} run files PATH... [--repo-root DIR] [--timeout SECONDS] [--detach]
+                                    [--isolated-home] [--env NAME=VALUE]...
        {_PROG} run tier NAME [--repo-root DIR] [--timeout SECONDS] [--detach]
+                                    [--isolated-home] [--env NAME=VALUE]...
        {_PROG} report [RUN_ID|latest] [--repo R] [--sha S] [--wait SECONDS]
                                     [--summary | --failing-ids | --failures | --collected-ids
                                      | --diff BASE_RUN_ID [--collected]]
@@ -146,6 +153,25 @@ def _run_parser() -> argparse.ArgumentParser:
         help="Check the arguments and the tree as usual, then start the run in a separate "
         "session that outlives this command, print its run id as JSON and exit 0. Read it "
         "with `report RUN_ID`, optionally with --wait.",
+    )
+    run.add_argument(
+        "--isolated-home",
+        action="store_true",
+        help="Run the test command with HOME set to a fresh, empty directory inside the run's own "
+        "scratch, removed with it, so a test that reads state under the real HOME fails here as it "
+        "would on a clean runner. Off by default; recorded in the run as isolated_home.",
+    )
+    run.add_argument(
+        "--env",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        type=_env_override,
+        help="Set NAME to VALUE for the test command; repeatable. NAME is upper-case letters, digits "
+        "and '_'; PATH, TMPDIR, HOME (use --isolated-home) and LD_* are refused. The run records "
+        "the names only, never the values. The values are not put in the arguments of any process the "
+        "run starts, but they are in this command's own arguments while it runs, so do not use it for "
+        "secrets.",
     )
     return run
 
@@ -259,6 +285,13 @@ def _timeout_seconds(text: str) -> float:
     return value
 
 
+def _env_override(text: str) -> tuple[str, str]:
+    try:
+        return parse_env_override(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
 def _positive_int(text: str) -> int:
     try:
         value = int(text)
@@ -307,8 +340,14 @@ def _run(args: argparse.Namespace) -> int:
             print(f"{_PROG}: `tier` takes exactly one tier name, got {len(paths)}", file=sys.stderr)
             return exits.EXIT_USAGE
         tier, paths = paths[0], []
+    env_overrides = dict(args.env)
+    if len(env_overrides) != len(args.env):
+        names = [name for name, _ in args.env]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        print(f"{_PROG}: --env names given more than once: {', '.join(repeated)}", file=sys.stderr)
+        return exits.EXIT_USAGE
     if args.detach:
-        return _run_detached(args, paths, tier)
+        return _run_detached(args, paths, tier, env_overrides)
     started: list[tuple[str, Mapping[str, Any]]] = []
 
     def announce(run_id: str, recorded: Mapping[str, Any]) -> None:
@@ -328,6 +367,8 @@ def _run(args: argparse.Namespace) -> int:
                 expect_repo=args.expect_repo,
                 expect_head=args.expect_head,
                 on_start=announce,
+                isolated_home=args.isolated_home,
+                env_overrides=env_overrides,
             )
     except SystemExit:
         # A termination signal: the run is already recorded as interrupted, and the
@@ -358,7 +399,7 @@ def _run(args: argparse.Namespace) -> int:
     return outcome.exit_code
 
 
-def _run_detached(args: argparse.Namespace, paths: list[str], tier: str | None) -> int:
+def _run_detached(args: argparse.Namespace, paths: list[str], tier: str | None, env_overrides: dict[str, str]) -> int:
     try:
         # Before the run is recorded, so a setting that is not a switch leaves nothing behind.
         scope = resolve_scope_setting()
@@ -371,6 +412,8 @@ def _run_detached(args: argparse.Namespace, paths: list[str], tier: str | None) 
             tier=tier,
             expect_repo=args.expect_repo,
             expect_head=args.expect_head,
+            isolated_home=args.isolated_home,
+            env_overrides=env_overrides,
         )
         summary = start_detached(prepared, scope)
     except RunRefused as exc:

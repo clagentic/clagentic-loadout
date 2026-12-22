@@ -24,6 +24,7 @@ from clagentic_loadout.child_sandbox import (
     build_child_env,
     close_args,
     launcher_env,
+    parse_env_override,
     require_available,
     sandboxed_argv,
     spawn_fds,
@@ -203,6 +204,22 @@ class PreparedRun:
     repo_name: str = ""
     # The head the caller expects the checkout to still be at once the run has its locks.
     expect_head: str | None = None
+    # Per-run options of the caller (--isolated-home, --env). The records carry the
+    # override names, never the values.
+    isolated_home: bool = False
+    env_overrides: tuple[tuple[str, str], ...] = ()
+
+
+def _checked_env_overrides(overrides: Mapping[str, str] | None) -> tuple[tuple[str, str], ...]:
+    """*overrides* validated the way the verb's option is, so a caller of the API is
+    held to the same reserved names. Raises RunRefused (usage), never echoing a value."""
+    checked: list[tuple[str, str]] = []
+    for name, value in (overrides or {}).items():
+        try:
+            checked.append(parse_env_override(f"{name}={value}"))
+        except ValueError as exc:
+            raise RunRefused(str(exc), exits.EXIT_USAGE) from exc
+    return tuple(checked)
 
 
 def prepare_run(
@@ -217,10 +234,13 @@ def prepare_run(
     expect_repo: str | None = None,
     expect_head: str | None = None,
     config_root: str | Path | None = None,
+    isolated_home: bool = False,
+    env_overrides: Mapping[str, str] | None = None,
 ) -> PreparedRun:
     """Every check that happens before a run starts, then the run's directory and
     provenance. Raises RunRefused (usage, profile, expectation mismatch, a host that
     cannot build the sandbox, store setup)."""
+    overrides = _checked_env_overrides(env_overrides)
     root = Path(repo_root).resolve()
     if not root.is_dir():
         raise RunRefused(f"repo root {str(repo_root)!r} (resolved {str(root)!r}) is not a directory", exits.EXIT_USAGE)
@@ -278,7 +298,12 @@ def prepare_run(
         raise RunRefused(str(exc), exits.EXIT_USAGE) from exc
 
     timeout = resolve_timeout(timeout_seconds, declared.timeout_seconds)
-    recorded = {**provenance.collect(root, base_sha), "timeout": timeout.as_record()}
+    recorded = {
+        **provenance.collect(root, base_sha),
+        "timeout": timeout.as_record(),
+        "isolated_home": isolated_home,
+        "env_overrides": [name for name, _ in overrides],
+    }
     recorded_repo = recorded.get("repo")
     repo_name = (recorded_repo.get("name") if isinstance(recorded_repo, dict) else None) or root.name
     check_expectation(recorded, expect_repo, expect_head)
@@ -320,6 +345,8 @@ def prepare_run(
         lock_wait_source=lock_wait_source,
         repo_name=str(repo_name),
         expect_head=expect_head,
+        isolated_home=isolated_home,
+        env_overrides=overrides,
     )
 
 
@@ -499,6 +526,8 @@ def finish_run(
             config_root=config_root,
             child_env=child_env,
             cache_env=prepared.cache_env,
+            env_overrides=dict(prepared.env_overrides),
+            isolated_home=prepared.isolated_home,
         )
     except SandboxUnavailable as exc:
         out.remove()
@@ -751,6 +780,9 @@ def finish_run(
         "waited_seconds": round(waited_seconds, 3),
         # What the sandbox allowed the command; a widening is named, never silent.
         "sandbox": sandbox_record,
+        # The caller's per-run options: names only, never an override's value.
+        "isolated_home": prepared.isolated_home,
+        "env_overrides": [name for name, _ in prepared.env_overrides],
         "counts": _result_counts(junit),
         "id_scheme": ID_SCHEME,
         "failing_ids": list(junit.failing_ids) if junit else [],
@@ -807,6 +839,8 @@ def execute_run(
     expect_head: str | None = None,
     on_start: Callable[[str, Mapping[str, Any]], None] | None = None,
     config_root: str | Path | None = None,
+    isolated_home: bool = False,
+    env_overrides: Mapping[str, str] | None = None,
 ) -> RunOutcome:
     """Run the declared tests for *mode* and record the run. Mode ``tier`` runs
     the tier named by *tier*. *expect_repo* and *expect_head* refuse the run when the
@@ -826,6 +860,8 @@ def execute_run(
         expect_repo=expect_repo,
         expect_head=expect_head,
         config_root=config_root,
+        isolated_home=isolated_home,
+        env_overrides=env_overrides,
     )
     record_process(prepared, os.getpid())
     with store.heartbeat(prepared.run_dir):

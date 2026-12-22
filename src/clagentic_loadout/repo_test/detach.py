@@ -115,6 +115,12 @@ def resolve_scope_setting(
     return ScopeSetting()
 
 
+# The supervisor's own environment carries the values of --env overrides, not its
+# command line, which also holds the job; the supervisor removes the variable from its
+# environment before it starts anything, so no child inherits it.
+_OVERRIDES_ENV_VAR = "CLAGENTIC_LOADOUT_TEST_ENV_OVERRIDES"
+
+
 def _job_of(prepared: PreparedRun) -> str:
     return json.dumps(
         {
@@ -139,11 +145,12 @@ def _job_of(prepared: PreparedRun) -> str:
             "lock_wait_source": prepared.lock_wait_source,
             "repo_name": prepared.repo_name,
             "expect_head": prepared.expect_head,
+            "isolated_home": prepared.isolated_home,
         }
     )
 
 
-def _prepared_of(job: str) -> PreparedRun:
+def _prepared_of(job: str, env_overrides: dict[str, str] | None = None) -> PreparedRun:
     data = json.loads(job)
     return PreparedRun(
         run_id=data["run_id"],
@@ -167,6 +174,8 @@ def _prepared_of(job: str) -> PreparedRun:
         lock_wait_source=data.get("lock_wait_source") or "default",
         repo_name=data.get("repo_name") or "",
         expect_head=data.get("expect_head"),
+        isolated_home=bool(data.get("isolated_home")),
+        env_overrides=tuple((env_overrides or {}).items()),
         # The supervisor prints no summary, so it has no use for the provenance.
         recorded={},
     )
@@ -193,6 +202,11 @@ def _spawn(argv: list[str], prepared: PreparedRun) -> subprocess.Popen[bytes]:
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env=(
+                {**os.environ, _OVERRIDES_ENV_VAR: json.dumps(dict(prepared.env_overrides))}
+                if prepared.env_overrides
+                else None
+            ),
         )
 
 
@@ -291,6 +305,8 @@ def start_detached(prepared: PreparedRun, scope: ScopeSetting | None = None) -> 
         "started_at": started_at,
         "run_dir": str(prepared.run_dir),
         "timeout": recorded.get("timeout"),
+        "isolated_home": prepared.isolated_home,
+        "env_overrides": [name for name, _ in prepared.env_overrides],
     }
 
 
@@ -300,8 +316,9 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) != 1:
         print("repo_test.detach: expects one job argument", file=sys.stderr)
         return exits.EXIT_USAGE
+    overrides = json.loads(os.environ.pop(_OVERRIDES_ENV_VAR, "{}"))
     try:
-        prepared = _prepared_of(args[0])
+        prepared = _prepared_of(args[0], overrides)
         with raise_on_termination(), store.heartbeat(prepared.run_dir):
             finish_run(prepared, on_command=command_recorder(prepared.run_dir))
     except RunRefused as exc:
