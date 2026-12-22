@@ -152,6 +152,9 @@ class RunRecord:
 
     @property
     def dirty(self) -> bool | None:
+        # The result says dirty when a tree prepared clean changed before the run ended.
+        if self.result.get("dirty") is True:
+            return True
         value = self.provenance.get("dirty")
         return value if isinstance(value, bool) else None
 

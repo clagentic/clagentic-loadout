@@ -65,6 +65,9 @@ def _job_of(prepared: PreparedRun) -> str:
             "lock_wait_source": prepared.lock_wait_source,
             "repo_name": prepared.repo_name,
             "expect_head": prepared.expect_head,
+            # What the tree is compared with once the supervisor has its locks. Carried
+            # here: the caller may still be rewriting the provenance file.
+            "recorded": {key: prepared.recorded.get(key) for key in ("head_sha", "dirty")},
         }
     )
 
@@ -93,8 +96,8 @@ def _prepared_of(job: str) -> PreparedRun:
         lock_wait_source=data.get("lock_wait_source") or "default",
         repo_name=data.get("repo_name") or "",
         expect_head=data.get("expect_head"),
-        # The supervisor prints no summary, so it has no use for the provenance.
-        recorded={},
+        # The supervisor prints no summary, so it has the head and tree state only.
+        recorded=data.get("recorded") or {},
     )
 
 

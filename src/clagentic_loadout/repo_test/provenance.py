@@ -88,6 +88,14 @@ def current_head(root: Path) -> str | None:
     return head if head and FULL_SHA_RE.match(head) else None
 
 
+def tree_state(root: Path) -> tuple[str | None, bool | None]:
+    """(head, dirty) of the work tree at *root*: the full SHA of HEAD and whether it
+    has uncommitted changes or untracked, unignored files. None for what cannot be
+    read."""
+    status = _git(root, "status", "--porcelain")
+    return current_head(root), None if status is None else status != ""
+
+
 def toplevel(root: Path) -> str | None:
     """The resolved top-level path of the git work tree holding *root*, or None
     when *root* is not inside one."""
@@ -99,8 +107,7 @@ def collect(root: Path, base_sha: str | None = None) -> dict[str, Any]:
     """The provenance record for a run in the directory *root*."""
     top = _git(root, "rev-parse", "--show-toplevel")
     repo_path = Path(top).resolve() if top else root.resolve()
-    head = _git(root, "rev-parse", "HEAD") if top else None
-    status = _git(root, "status", "--porcelain") if top else None
+    head, dirty = tree_state(root) if top else (None, None)
     remote = _git(root, "remote", "get-url", "origin") if top else None
     return {
         "schema": PROVENANCE_SCHEMA,
@@ -110,10 +117,18 @@ def collect(root: Path, base_sha: str | None = None) -> dict[str, Any]:
             "remote": remote_parts(remote),
             "is_git": bool(top),
         },
-        "head_sha": head if head and FULL_SHA_RE.match(head) else None,
-        "dirty": (status != "") if status is not None else None,
+        "head_sha": head,
+        "dirty": dirty,
         "base_sha": base_sha,
     }
 
 
-__all__ = ["PROVENANCE_SCHEMA", "collect", "current_head", "remote_parts", "resolve_commit", "toplevel"]
+__all__ = [
+    "PROVENANCE_SCHEMA",
+    "collect",
+    "current_head",
+    "remote_parts",
+    "resolve_commit",
+    "toplevel",
+    "tree_state",
+]
