@@ -56,6 +56,7 @@ Exit codes (the reserved range; no child-process code is passed through):
   3   the rulings configuration is invalid
   4   --platform does not match the backend that can serve it
   7   --role does not match the attested invoking identity
+  8   the Forgejo address is not the configured git host
   21  the attested role holds no ruling authority
   27  the host could not be read (pull request, comments or repository gate)
   32  the comment is not an acceptable fence: not found, not posted by a required
@@ -140,6 +141,7 @@ from clagentic_loadout.transport.credential_provider import (
     CredentialProviderError,
     TokenProvider,
 )
+from clagentic_loadout.transport.destination_rule import DestinationRefusedError
 from clagentic_loadout.transport.git_host_api import resolve_git_host_base
 
 EXIT_OK = 0
@@ -148,6 +150,9 @@ EXIT_TOKEN_FETCH_FAILED = 2
 EXIT_CONFIG_INVALID = 3
 EXIT_WRONG_PLATFORM = 4
 EXIT_CALLER_INVOKER_MISMATCH = 7
+#: The Forgejo address is not the configured git host; refused before any token
+#: is minted.
+EXIT_HOST_DENIED = 8
 EXIT_AUTHORITY_DENIED = 21
 EXIT_HOST_UNAVAILABLE = 27
 EXIT_FENCE_INVALID = 32
@@ -193,7 +198,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "  loadout-ruling list --repo some-owner/some-repo --pr 42\n"
             "\n"
             "Exit codes: 0 ok, 1 usage, 2 no credential, 3 configuration, 4 wrong platform, "
-            "7 identity mismatch, 21 not authorized, 27 host unreadable, 32 fence not "
+            "7 identity mismatch, 8 not the configured git host, 21 not authorized, 27 host unreadable, 32 fence not "
             "acceptable, 50 floor finding, 51 finding not in the fence, 52 untrusted "
             "registry or role mapping, 53 no registry, 54 duplicate, 55 write failed."
         ),
@@ -344,7 +349,10 @@ def _fence_finding(
             ),
             opener=opener,
             required_reviewers=required_reviewers,
+            config_root=config_root,
         )
+    except DestinationRefusedError as exc:
+        raise RulingVerbError(str(exc), EXIT_HOST_DENIED) from exc
     except MergeUsageError as exc:
         raise RulingVerbError(str(exc), EXIT_USAGE) from exc
     except PlatformMismatchError as exc:

@@ -48,6 +48,7 @@ from clagentic_loadout.ci.backend import (
 from clagentic_loadout.ci.exits import (
     EXIT_CALLER_INVOKER_MISMATCH,
     EXIT_FORBIDDEN,
+    EXIT_HOST_DENIED,
     EXIT_HOST_ERROR,
     EXIT_NOT_SUPPORTED,
     EXIT_OK,
@@ -77,6 +78,10 @@ from clagentic_loadout.transport.credential_provider import (
     TokenProvider,
 )
 from clagentic_loadout.transport.credential_provider import resolve_token as _resolve_token
+from clagentic_loadout.transport.destination_rule import (
+    DestinationRefusedError,
+    require_configured_git_host,
+)
 from clagentic_loadout.transport.git_host_api import (
     DEFAULT_GIT_HOST_BASE_URL,
     GIT_HOST_BASE_URL_ENV_VAR,
@@ -301,10 +306,20 @@ def _run(
     caller = args.caller if args.caller is not None else attested.subject
     bind_caller(caller, caller_explicit=True, identity=attested)
 
+    git_host_base = _resolve_git_host_base(args.git_host_base_url)
+    # Before the mint, and only for an operation the platform offers: an
+    # unsupported one mints nothing and reports that instead.
+    if args.platform == PLATFORM_FORGEJO and operation in _SUPPORTED[args.platform]:
+        try:
+            require_configured_git_host(git_host_base)
+        except DestinationRefusedError as exc:
+            print(f"ci: {exc}", file=sys.stderr)
+            return EXIT_HOST_DENIED
+
     outcome = _execute(
         operation=operation, platform=args.platform, owner=owner, repo=repo,
         run_id=args.run_id, caller=caller,
-        git_host_base=_resolve_git_host_base(args.git_host_base_url),
+        git_host_base=git_host_base,
         token_provider=token_provider, opener=opener,
     )
     _record(

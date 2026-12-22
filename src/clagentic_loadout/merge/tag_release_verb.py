@@ -71,6 +71,10 @@ from clagentic_loadout.transport.credential_provider import (
     TokenProvider,
     resolve_token as _resolve_token,
 )
+from clagentic_loadout.transport.destination_rule import (
+    DestinationRefusedError,
+    require_configured_git_host,
+)
 from clagentic_loadout.transport.git_host_api import (
     DEFAULT_GIT_HOST_BASE_URL,
     GIT_HOST_BASE_URL_ENV_VAR,
@@ -118,6 +122,9 @@ EXIT_TAG_READBACK_FAILED = 47
 #: An explicit --role does not match the attested invoking identity; refused
 #: before any I/O (transport.caller_binding.bind_caller).
 EXIT_CALLER_INVOKER_MISMATCH = 48
+#: The Forgejo address is not the configured git host; refused before any token
+#: is minted.
+EXIT_HOST_DENIED = 49
 
 #: v-prefixed semantic version with an optional dot-separated prerelease. Numeric
 #: parts carry no leading zero. Build metadata is not accepted: a tag name with
@@ -170,7 +177,8 @@ def _resolve_tag_host(
     opener,
 ) -> tag_backend.TagHost:
     """Platform guard (always before token resolution, both platforms), then
-    the credential, then the host calls bound to both."""
+    for Forgejo the configured-git-host rule, then the credential, then the host
+    calls bound to both."""
     if platform == PLATFORM_GITHUB:
         github_backend.assert_platform_is_github(owner, repo, explicit_platform=platform)
     elif platform == PLATFORM_FORGEJO:
@@ -181,6 +189,12 @@ def _resolve_tag_host(
             f"{PLATFORM_GITHUB!r} or {PLATFORM_FORGEJO!r}.",
             EXIT_USAGE,
         )
+
+    if platform == PLATFORM_FORGEJO:
+        try:
+            require_configured_git_host(git_host_base)
+        except DestinationRefusedError as exc:
+            _fail(str(exc), EXIT_HOST_DENIED)
 
     print(f"tag-release: resolving token for role={role!r}", file=sys.stderr)
     active_provider = (

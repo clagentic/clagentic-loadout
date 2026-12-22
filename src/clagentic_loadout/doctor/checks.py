@@ -208,6 +208,10 @@ from clagentic_loadout.transport.credential_provider import (
     TokenProvider,
     resolve_token,
 )
+from clagentic_loadout.transport.destination_rule import (
+    DestinationRefusedError,
+    require_configured_git_host,
+)
 from clagentic_loadout.transport.git_host_api import _resolve_git_host_base
 from clagentic_loadout.transport.github_app_config import (
     CONFIG_KEY_SLUGS,
@@ -584,6 +588,24 @@ def check_credential_validity(
                 )
                 continue
 
+        git_host_base = ""
+        if platform == PLATFORM_FORGEJO:
+            git_host_base = _resolve_git_host_base(
+                None, env=active_env, config_root=config_root
+            )
+            try:
+                require_configured_git_host(git_host_base, config_root=config_root)
+            except DestinationRefusedError as exc:
+                results.append(
+                    CheckResult(
+                        name=f"credential_validity:{platform}",
+                        ok=False,
+                        summary=f"{platform}: not probed, no credential resolved -- {exc}",
+                        resolved={"platform": platform, "caller": caller, "error": str(exc)},
+                    )
+                )
+                continue
+
         try:
             token = resolve_token(caller, provider)
         except CredentialProviderError as exc:
@@ -598,9 +620,6 @@ def check_credential_validity(
             continue
 
         if platform == PLATFORM_FORGEJO:
-            git_host_base = _resolve_git_host_base(
-                None, env=active_env, config_root=config_root
-            )
             probe = probe_forgejo_credential(git_host_base, token, opener=opener)
         else:
             probe = probe_github_credential(token, opener=opener)

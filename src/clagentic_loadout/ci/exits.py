@@ -14,6 +14,8 @@ The range 100-109 is this verb's own. No child-process code is passed through.
        operation (a stuck run is cancelled first, then re-run)
   106  any other host answer, or none (network failure, redirect, 5xx, an
        unexpected success status)
+  107  the Forgejo address is not the configured git host; no token was minted
+       and no request was made
 """
 
 EXIT_OK = 0
@@ -25,3 +27,4 @@ EXIT_RUN_NOT_FOUND = 103
 EXIT_FORBIDDEN = 104
 EXIT_STATE_REFUSED = 105
 EXIT_HOST_ERROR = 106
+EXIT_HOST_DENIED = 107

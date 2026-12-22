@@ -261,9 +261,10 @@ class TestReviewAgainstASpec:
     ):
         monkeypatch.setenv(spec_store.SPECS_DIR_ENV_VAR, str(env.repo / "specs-here"))
         sealed = _seal_spec()
-        code, _ = _post(env, tmp_path, capsys, [], *_spec_args(sealed, tmp_path), status="clean")
+        # `run` names the checkout; `post` takes none.
+        env.configure()
+        code, _ = env.run("--spec-hash", sealed.spec_hash, capsys=capsys)
         assert code == review_cli.EXIT_SPEC_UNAVAILABLE
-        assert env.opener_state["posted_body"] is None
 
 
 def _post_raw(env, tmp_path, capsys, *extra, status="clean"):

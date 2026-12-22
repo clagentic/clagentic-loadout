@@ -287,6 +287,16 @@ from clagentic_loadout.transport.credential_provider import (
     TokenProvider,
     resolve_token as _resolve_token,
 )
+from clagentic_loadout.transport.destination_rule import (
+    GIT_HOST_CONFIG_KEY_BASE_URL,
+    GIT_HOST_CONFIG_SECTION,
+    LEGACY_GIT_HOST_CONFIG_SECTION,
+    DestinationRefusedError,
+    is_readable_address,
+    require_configured_git_host,
+    require_credentialed_destination,
+    require_credentialed_url,
+)
 from clagentic_loadout.transport.host_match import host_matches
 from clagentic_loadout.transport.note_compose import build_composed_body
 from clagentic_loadout.transport.provider_config import (
@@ -599,23 +609,11 @@ DEFAULT_GIT_HOST_BASE_URL_COMPAT_ALIAS = "FORGEJO_BASE_URL"
 #: scorched-earth `FORGE_BASE_URL` removal this repo already regrets doing
 #: once. Renaming a RELEASED env var/flag a second time is a bigger blast
 #: radius than the naming mismatch it would fix.
-GIT_HOST_CONFIG_SECTION = "forgejo"
-
-#: The PRE-rename section name (lr-08b451). `_resolve_git_host_base`'s
-#: config-file tier reads `GIT_HOST_CONFIG_SECTION` (`forgejo`) FIRST; when
-#: that section has no `base_url` value, it falls back to reading this
-#: legacy section name -- so an existing install that has only ever seeded
-#: `git_host:` (e.g. via a not-yet-upgraded `scripts/install.sh`, or a
-#: hand-edited config file predating this rename) keeps resolving exactly
-#: as before, with no forced re-seed. New name wins whenever BOTH sections
-#: carry a value (see `_resolve_git_host_base`'s config-file tier for the
-#: exact precedence and its own test coverage).
-LEGACY_GIT_HOST_CONFIG_SECTION = "git_host"
-
-#: Key within the config section carrying the base URL -- unchanged by the
-#: lr-08b451 section rename; only the top-level section name moved.
-GIT_HOST_CONFIG_KEY_BASE_URL = "base_url"
-
+#:
+#: The section names and the key are defined in transport.destination_rule,
+#: which reads them too. `_resolve_git_host_base` reads `forgejo:` first and
+#: falls back to the pre-rename `git_host:` section.
+#:
 #: Secret-key disposition of `forgejo:` and `git_host:` for `config show`. A base
 #: URL with embedded credentials is masked by the shared push redaction pass.
 CONFIG_SECRET_KEYS = (
@@ -877,7 +875,14 @@ def build_request(
     ):
         headers["Content-Type"] = "application/json"
     url = f"{git_host_base}{path}"
-    return urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+    req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+    if token is not None:
+        # The rule reads the URL exactly as it will be sent.
+        try:
+            require_credentialed_destination(req)
+        except DestinationRefusedError as exc:
+            _fail(str(exc), code=EXIT_HOST_DENIED)
+    return req
 
 
 def _redirect_refused(method: str, path: str, status: int, reason: str) -> None:
@@ -1759,7 +1764,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         f"back to the legacy {LEGACY_GIT_HOST_CONFIG_SECTION!r} section name "
         f"there for an existing install that has not migrated), or "
         f"{DEFAULT_GIT_HOST_BASE_URL!r} if none is set). This value is "
-        f"Forgejo-only plumbing: it is unused on a GitHub-targeted call.",
+        f"Forgejo-only plumbing: it is unused on a GitHub-targeted call. "
+        f"Credentialed requests go to the configured git host (exit "
+        f"{EXIT_HOST_DENIED} otherwise).",
     )
     parser.add_argument(
         "--allowed-host",
@@ -2157,9 +2164,10 @@ def _paginate_comments(
 
 
 def _anonymous_get(
-    url: str, repo: str | None, mint_failure: str, *, opener
+    url: str, repo: str | None, mint_failure: str, *, opener, minted: bool = True
 ) -> tuple[int, bytes]:
-    """Read a GitHub URL with no credential after the mint failed.
+    """Read a GitHub URL with no credential: the mint failed, or (*minted*
+    False) none was attempted and *mint_failure* says why.
 
     The request is built with token None, so it carries no Authorization
     header, and the only way a credential could ride along is a header this
@@ -2169,9 +2177,12 @@ def _anonymous_get(
     """
     host = urllib.parse.urlsplit(url).netloc
     scope = repo if repo is not None else "(no owner/repo in PATH)"
+    cause = f"token resolution failed ({mint_failure})" if minted else mint_failure
+    earlier = (
+        f"Token resolution had failed first: {mint_failure}" if minted else mint_failure
+    )
     print(
-        f"git-host-api: anonymous read of {scope} on {host}, no credential sent: "
-        f"token resolution failed ({mint_failure})",
+        f"git-host-api: anonymous read of {scope} on {host}, no credential sent: {cause}",
         file=sys.stderr,
     )
     try:
@@ -2179,13 +2190,13 @@ def _anonymous_get(
     except GitHostApiError as exc:
         _fail(
             f"anonymous read of {scope} on {host} FAILED -- {exc}. "
-            f"Token resolution had failed first: {mint_failure}",
+            f"{earlier}",
             code=exc.code,
         )
     if not 200 <= status < 300:
         _fail(
             f"anonymous read of {scope} on {host} FAILED with HTTP {status}. "
-            f"Token resolution had failed first: {mint_failure}",
+            f"{earlier}",
             code=EXIT_CURL_FAILED,
         )
     return status, raw
@@ -2318,6 +2329,13 @@ def _run(
     # credentialed request -- see --git-host-base-url's own --help
     # ("unused on a GitHub-targeted call").
     if resolved_git_host_base is not None:
+        # A base that cannot be read is refused here, before any later message
+        # could quote it.
+        if not is_readable_address(resolved_git_host_base):
+            try:
+                require_configured_git_host(resolved_git_host_base)
+            except DestinationRefusedError as exc:
+                _fail(str(exc), code=EXIT_HOST_DENIED)
         # ONE config read (lr-57573e fold-in #1, F2): resolve_host_ceiling
         # returns both allowed_hosts and config_is_set from a single
         # load_configured_hosts call, rather than resolve_allowed_hosts and
@@ -2697,39 +2715,6 @@ def _run(
             git_host_base=resolved_git_host_base if resolved_git_host_base is not None else "",
         )
 
-    print(
-        f"git-host-api: resolving token for caller={caller!r} platform={target_platform!r}",
-        file=sys.stderr,
-    )
-    active_provider = (
-        token_provider
-        if token_provider is not None
-        else resolve_platform_provider(target_platform)
-    )
-    # The seam reports every mint failure as one CredentialProviderError whose
-    # only distinguishing detail is provider-specific text, so a retry keyed
-    # on "not accessible" would mean parsing that text. The anonymous read is
-    # therefore an explicit opt-in (--anonymous-fallback), and the failure
-    # message names it for a GitHub GET.
-    anonymous_eligible = (
-        method == "GET" and target_platform == PLATFORM_GITHUB and not args.paginate
-    )
-    mint_failure: str | None = None
-    token: str | None = None
-    try:
-        token = _resolve_token(caller, active_provider, repo=call_repo)
-    except CredentialProviderError as exc:
-        if anonymous_eligible and args.anonymous_fallback:
-            mint_failure = " ".join(str(exc).split())
-        else:
-            hint = (
-                " For a public repository outside the credential provider's "
-                "reach, add --anonymous-fallback to read it without a credential."
-                if anonymous_eligible
-                else ""
-            )
-            _fail(f"token resolution FAILED -- {exc}{hint}", code=EXIT_TOKEN_FETCH_FAILED)
-
     # A GitHub target's path_arg IS the full URL -- git_host_base is empty so
     # request()'s f"{git_host_base}{path}" join reduces to the URL itself,
     # rather than prepending the Forgejo/git-host base in front of an
@@ -2796,6 +2781,67 @@ def _run(
             )
     else:
         git_host_base = resolved_git_host_base
+
+    # Before the mint: every URL this call will send the token to may receive
+    # it. The URL is the joined one the sender builds.
+    outgoing = [f"{git_host_base}{path_arg}"]
+    if paginate_target is not None and target_platform == PLATFORM_FORGEJO:
+        outgoing.append(resolved_git_host_base)
+    require = (
+        require_configured_git_host
+        if target_platform == PLATFORM_FORGEJO
+        else require_credentialed_url
+    )
+    # An http GitHub read asked to fall back to no credential mints none.
+    credential_refused: str | None = None
+    try:
+        for url in outgoing:
+            require(url)
+    except DestinationRefusedError as exc:
+        if not (
+            args.anonymous_fallback
+            and method == "GET"
+            and not args.paginate
+            and target_platform == PLATFORM_GITHUB
+            and urllib.parse.urlsplit(path_arg).scheme == "http"
+            and is_readable_address(path_arg)
+        ):
+            _fail(str(exc), code=EXIT_HOST_DENIED)
+        credential_refused = str(exc)
+
+    print(
+        f"git-host-api: resolving token for caller={caller!r} platform={target_platform!r}",
+        file=sys.stderr,
+    )
+    active_provider = (
+        token_provider
+        if token_provider is not None
+        else resolve_platform_provider(target_platform)
+    )
+    # The seam reports every mint failure as one CredentialProviderError whose
+    # only distinguishing detail is provider-specific text, so a retry keyed
+    # on "not accessible" would mean parsing that text. The anonymous read is
+    # therefore an explicit opt-in (--anonymous-fallback), and the failure
+    # message names it for a GitHub GET.
+    anonymous_eligible = (
+        method == "GET" and target_platform == PLATFORM_GITHUB and not args.paginate
+    )
+    mint_failure: str | None = credential_refused
+    token: str | None = None
+    try:
+        if credential_refused is None:
+            token = _resolve_token(caller, active_provider, repo=call_repo)
+    except CredentialProviderError as exc:
+        if anonymous_eligible and args.anonymous_fallback:
+            mint_failure = " ".join(str(exc).split())
+        else:
+            hint = (
+                " For a public repository outside the credential provider's "
+                "reach, add --anonymous-fallback to read it without a credential."
+                if anonymous_eligible
+                else ""
+            )
+            _fail(f"token resolution FAILED -- {exc}{hint}", code=EXIT_TOKEN_FETCH_FAILED)
 
     # --delete-own-comment (lr-e2ce66): dispatches to the dedicated
     # belt-and-suspenders helper and returns immediately -- this is a
@@ -2889,7 +2935,10 @@ def _run(
     pre_post_utc = datetime.now(timezone.utc) if is_comment_post and args.verify_comment else None
 
     if mint_failure is not None:
-        status, raw = _anonymous_get(path_arg, call_repo, mint_failure, opener=opener)
+        status, raw = _anonymous_get(
+            path_arg, call_repo, mint_failure, opener=opener,
+            minted=credential_refused is None,
+        )
     else:
         status, raw = request(
             git_host_base, method, path_arg, token,

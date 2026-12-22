@@ -126,7 +126,7 @@ class World:
     def post(self, capsys, *extra: str):
         return self._main(
             ["post", "--caller", "reviewer", "--repo", REPO, *self.host.platform_args(),
-             "--repo-path", str(self.env.repo), "--spec-hash", self.spec_hash, *extra],
+             *self.host.repo_path_args("post", self.env.repo), "--spec-hash", self.spec_hash, *extra],
             capsys,
         )
 

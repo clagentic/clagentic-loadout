@@ -148,6 +148,7 @@ from clagentic_loadout.push import verb as push_verb
 from clagentic_loadout.review import verb as review_verb
 from clagentic_loadout.transport import (
     attestation,
+    destination_rule,
     git_host_api,
     github_app_config,
     provider_config,
@@ -260,6 +261,55 @@ def _default_identity_matches_parsed_caller(request, monkeypatch):
         monkeypatch.setattr(
             module, "main", _wrap_main_with_identity_autofill(module, flag=flag)
         )
+
+
+#: The Forgejo authorities tests invent. Each stands for "the git host this
+#: deployment configured".
+_SUITE_GIT_HOSTS: tuple[str, ...] = (
+    "127.0.0.1:1",
+    "127.0.0.1:3000",
+    "example.com",
+    "example.invalid",
+    "forge.example",
+    "forgejo.example",
+    "forgejo.example.com",
+    "forgejo.example.com:3000",
+    "forgejo.example.invalid:3000",
+    # The origin of the checkout the suite runs in, for a test that runs push
+    # there.
+    "github.com",
+    "git-host.example.com",
+    "git-host.example.com:3000",
+    "git-host.example.invalid:3000",
+    "git-host.example.test",
+    "git-host.example.test:3000",
+    "git.example.com",
+    "git.example.test",
+    "h",
+    "h.example.test",
+    "h.test",
+    "some-self-hosted-forgejo.example.org:3000",
+    "x",
+)
+
+
+@pytest.fixture(autouse=True)
+def _accept_the_suite_git_hosts(request, monkeypatch):
+    """Autouse repo-wide: the authorities in `_SUITE_GIT_HOSTS` are accepted in
+    addition to whatever a test's own user-level config names, so a test about
+    something else need not write that config. A test about the destination rule
+    itself opts out with `@pytest.mark.real_destination_rule`."""
+    if "real_destination_rule" in request.node.keywords:
+        return
+    real = destination_rule.accepted_destinations
+
+    def with_suite_hosts(config_root=None):
+        suite = (
+            destination_rule.AcceptedDestination(host, "test-suite") for host in _SUITE_GIT_HOSTS
+        )
+        return (*real(config_root), *suite)
+
+    monkeypatch.setattr(destination_rule, "accepted_destinations", with_suite_hosts)
 
 
 #: The file flags `loadout-review post` takes no path for: `stage-inputs` does.
@@ -774,6 +824,11 @@ def pytest_configure(config: "pytest.Config") -> None:
         "markers",
         "no_post_input_autostage: call `loadout-review post` and `stage-inputs` as given, "
         "without staging the input files a `post` argv names first.",
+    )
+    config.addinivalue_line(
+        "markers",
+        "real_destination_rule: opt this test out of the accepted git hosts the "
+        "suite adds, so only the user-level config decides.",
     )
     config.addinivalue_line(
         "markers",

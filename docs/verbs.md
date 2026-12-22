@@ -22,7 +22,12 @@ succeeded. Token is always resolved through the credential-provider seam
 (see "Credentials" below) — never read from an inherited environment
 variable. Base URL resolution (the `--git-host-base-url` flag, its env
 vars, and the config-file tier) is the runtime contract documented in
-[docs/integration.md](integration.md). The resolved base can be restricted
+[docs/integration.md](integration.md). Credentialed requests go to the
+configured git host: see
+[that section](integration.md#credentialed-requests-go-to-the-configured-git-host)
+for the accepted set, the refusal and each verb's exit code. Credentialed GitHub
+requests use `https`: an `http` GitHub address is refused before a token is
+minted (exit 20). The resolved base can be restricted
 to a configured allowlist via `--allowed-host`/`CLAGENTIC_LOADOUT_READ_ALLOWED_HOSTS`
 (permissive by default) — see integration.md's "Host restriction
 (git-host-api read verb)" section for the full contract and the reasoning
@@ -98,7 +103,9 @@ before. The flag is ignored for `POST`/`PATCH`/`PUT`/`DELETE`, for a Forgejo
 target and with `--paginate`; those fail on a mint failure as without the
 flag, and the failure message for a GitHub `GET` names the flag. If the
 anonymous read also fails, exit `10` with the resolved host, the owner/repo,
-the mint failure and the anonymous HTTP status.
+the mint failure and the anonymous HTTP status. For an `http` GitHub address no
+token is minted, because credentialed requests use `https`: with the flag, a
+`GET` is read anonymously and stderr says why.
 
 ```
 loadout-git-host-api --caller <role> --anonymous-fallback GET https://api.github.com/repos/<owner>/<repo>/contents/<path>
@@ -767,7 +774,7 @@ loadout-review stage-inputs --caller <role> --repo <owner/repo> --pr <n> --findi
                     [--resolved-findings <path>]
 loadout-review post --caller <role> --repo <owner/repo> --pr <n>
                     [--status clean|blocking] [--head-sha <sha>] [--base-sha <sha>]
-                    [--platform ...] [--repo-path <dir>] [--profile <name>]
+                    [--platform ...] [--profile <name>]
 loadout-review churn --caller <role> --repo <owner/repo> --pr <n> [--platform ...]
                     [--repo-path <dir>] [--profile <name>] [--spec-hash <sha256>]
 loadout-review open --caller <role> --repo <owner/repo> --pr <n> [--platform ...]
@@ -782,9 +789,10 @@ every other verb, and is accepted before or after the subcommand. `--platform`
 is detected from the origin remote of `--repo-path` (default: the current
 directory) when omitted. That directory is never used for the diff; it is used
 for config and platform detection. Policy is read from the PR's base revision
-through the host API unless `--repo-path` is given explicitly, in which case the
-base commit must be present in that repository (see
-[Computed verdict](#computed-verdict)).
+through the host API. On `run`, an explicit `--repo-path` reads it from that
+repository instead, and the base commit must be present there (see
+[Computed verdict](#computed-verdict)). `post` reads policy through the host
+API only: `--repo-path` is a usage error on `post`.
 
 **`run`** does everything between "a PR exists" and "findings are in hand":
 
@@ -907,7 +915,7 @@ unknown, unrecognised or unverifiable value resolves to the worst case.
 - **Policy** (dispositions, the repo profile and its posture, CODEOWNERS and the file list) is read at the
   PR's base revision from the host API (the tree and contents endpoints, under the
   same reader credential as the diff), so no local checkout is needed and the
-  working directory may be any directory. When `--repo-path` is given explicitly,
+  working directory may be any directory. When `--repo-path` is given to `run`,
   it is read with `git show <base>:<path>` from that repository instead. It is
   never read from a working tree or the head. In a delta run the base is still the
   PR's own base, not the last reviewed head. A failed or truncated read, a
@@ -4125,7 +4133,9 @@ v-prefixed semver, `41` commit is not a full sha, `42` tag already exists, `43`
 commit is not on the default branch, `44` host exposes no tag-creation API, `45`
 a host fact could not be read, `46` the create call failed, `47` the readback
 did not resolve to the commit, `48` `--role` does not match the attested
-identity.
+identity, `49` the Forgejo address is not the
+[configured git host](integration.md#credentialed-requests-go-to-the-configured-git-host)
+(no token was minted).
 
 ### `clagentic-loadout ci` — re-run or cancel one CI run
 

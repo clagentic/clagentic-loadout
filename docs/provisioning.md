@@ -210,6 +210,15 @@ consuming dispatch/lead layer calls directly (see this repo's CLAUDE.md
 "Task boundary" section: agent-contract/cast-registry wiring that consumes
 this stays in the deploying project, not here).
 
+## The configured git host
+
+A role that runs credentialed Forgejo verbs needs `forgejo.base_url` in the
+user-level config file under its own home directory
+(`~/.config/clagentic/loadout/config.yaml`). Provision it for every such home:
+a role with its own home reads its own file, and without the key its calls are
+refused before a token is minted. The rule and the migration are in
+[integration.md](integration.md#credentialed-requests-go-to-the-configured-git-host).
+
 ## Merge-gate config homes
 
 A repo migrating onto loadout-native config also needs its **working merge

@@ -76,7 +76,7 @@ class World:
     def review(self, command, *extra, capsys, caller="reviewer"):
         argv = [
             command, "--caller", caller, "--repo", "some-owner/some-repo",
-            *self.host.platform_args(), "--repo-path", str(self.env.repo), *extra,
+            *self.host.platform_args(), *self.host.repo_path_args(command, self.env.repo), *extra,
         ]
         capsys.readouterr()
         code = review_cli.main(

@@ -43,11 +43,13 @@ def _post(root: Path, capsys, dropped: list, *, repo: str = "some-owner/some-rep
     code = review_cli.main(
         [
             "post", "--caller", "reviewer", "--repo", repo, "--pr", "42", "--platform", "github",
-            "--repo-path", str(env.repo), "--findings", str(findings), "--head-sha", HEAD_SHA,
+            "--findings", str(findings), "--head-sha", HEAD_SHA,
             "--base-sha", env.base_sha, "--status", "clean", "--dropped", str(drops),
         ],
         token_provider=env.token_provider,
-        opener=github_opener(diff=env.diff, state=env.opener_state, base_sha=env.base_sha),
+        opener=github_opener(
+            diff=env.diff, state=env.opener_state, base_sha=env.base_sha, base_repo=env.repo
+        ),
         identity_provider=identity_provider("reviewer"),
         config_root=env.cfg,
         run_root=env.runs,
