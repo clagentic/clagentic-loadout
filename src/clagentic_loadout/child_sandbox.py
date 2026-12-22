@@ -47,6 +47,7 @@ import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 from clagentic_loadout.review.atomic_io import ensure_private_dir
 from clagentic_loadout.session.config import SessionConfigError, load_session_profile
@@ -451,30 +452,92 @@ def _base_flags(network: bool) -> list[str]:
     return flags
 
 
-def preflight(primitive: str, out: OutputDir, *, network: bool) -> None:
-    """Start a sandbox with the real flags and check it bounds writes. Raises
-    SandboxUnavailable naming *primitive* and the check that failed."""
-    argv = [
-        primitive,
-        *_base_flags(network),
-        "--bind", str(out.work), str(out.work),
-        "--",
-        sys.executable, "-I", "-c", _PROBE_SOURCE, str(out.path.parent), str(out.work),
-    ]
-    try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=_PROBE_TIMEOUT_SECONDS,
-            stdin=subprocess.DEVNULL,
-            env=tool_env(),
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+ARGS_FLAG = "--args"
+
+
+def _args_file(out: OutputDir, args: Sequence[str]) -> IO[bytes]:
+    """An unlinked file under ``out.work`` holding *args* NUL-terminated, rewound,
+    for the primitive's ``--args FD``. It has no name, so nothing else can open it,
+    and the child's filesystem never lists it. Raises SandboxUnavailable when it
+    cannot be made or an argument holds a NUL (it could not be passed intact)."""
+    if any("\0" in arg for arg in args):
         raise SandboxUnavailable(
-            f"check start probe failed: {primitive!r} could not be run ({type(exc).__name__}: {exc}); "
-            "nothing was run or recorded"
+            "an environment name or value for the sandboxed child contains a NUL byte, "
+            "which cannot be passed intact; nothing was run or recorded"
+        )
+    try:
+        handle = tempfile.TemporaryFile(dir=out.work)
+    except OSError as exc:
+        raise SandboxUnavailable(
+            f"cannot create the argument file under {str(out.work)!r}: {exc}; nothing was run or recorded"
         ) from exc
+    try:
+        handle.write(b"".join(os.fsencode(arg) + b"\0" for arg in args))
+        handle.flush()
+        handle.seek(0)
+    except OSError as exc:
+        handle.close()
+        raise SandboxUnavailable(
+            f"cannot write the argument file under {str(out.work)!r}: {exc}; nothing was run or recorded"
+        ) from exc
+    return handle
+
+
+class SandboxArgv(list):
+    """The command ``sandboxed_argv`` returns: a plain argument list plus the open
+    file the primitive reads its environment arguments from (``--args FD``). The
+    spawner passes ``spawn_fds(argv)`` as ``pass_fds`` and calls ``close_args``
+    once the command has been started (or will not be)."""
+
+    args_file: IO[bytes] | None = None
+
+
+def spawn_fds(argv: Sequence[str]) -> tuple[int, ...]:
+    """The descriptors the spawner of *argv* must pass to the child (``pass_fds``):
+    the argument file of a ``sandboxed_argv`` command, none for any other command."""
+    handle = getattr(argv, "args_file", None)
+    return () if handle is None or handle.closed else (handle.fileno(),)
+
+
+def close_args(argv: Sequence[str]) -> None:
+    """Close the argument file of a ``sandboxed_argv`` command; safe to repeat and
+    a no-op for any other command."""
+    handle = getattr(argv, "args_file", None)
+    if handle is not None:
+        handle.close()
+
+
+def preflight(primitive: str, out: OutputDir, *, network: bool) -> None:
+    """Start a sandbox with the real flags and check it bounds writes and reads
+    its arguments from a descriptor. Raises SandboxUnavailable naming *primitive*
+    and the check that failed."""
+    args = _args_file(out, ["--clearenv"])
+    try:
+        argv = [
+            primitive,
+            *_base_flags(network),
+            "--bind", str(out.work), str(out.work),
+            ARGS_FLAG, str(args.fileno()),
+            "--",
+            sys.executable, "-I", "-c", _PROBE_SOURCE, str(out.path.parent), str(out.work),
+        ]
+        try:
+            proc = subprocess.run(
+                argv,
+                capture_output=True,
+                text=True,
+                timeout=_PROBE_TIMEOUT_SECONDS,
+                stdin=subprocess.DEVNULL,
+                env=tool_env(),
+                pass_fds=(args.fileno(),),
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SandboxUnavailable(
+                f"check start probe failed: {primitive!r} could not be run ({type(exc).__name__}: {exc}); "
+                "nothing was run or recorded"
+            ) from exc
+    finally:
+        args.close()
     if proc.returncode == _PROBE_NOT_READ_ONLY:
         raise SandboxUnavailable(
             f"check read-only probe failed: {primitive!r} started but the child could still write "
@@ -482,6 +545,12 @@ def preflight(primitive: str, out: OutputDir, *, network: bool) -> None:
         )
     if proc.returncode != 0:
         detail = " ".join(proc.stderr.split())[-300:] or f"exit {proc.returncode}"
+        if ARGS_FLAG in proc.stderr:
+            raise SandboxUnavailable(
+                f"check arguments-from-descriptor failed: {primitive!r} does not support {ARGS_FLAG} FD, "
+                f"which keeps environment values out of the process arguments: {detail}; "
+                "nothing was run or recorded"
+            )
         raise SandboxUnavailable(
             f"check start probe failed: {primitive!r} could not start a sandbox here "
             f"(user namespaces may be unavailable to this user, or the primitive is not permitted "
@@ -510,16 +579,20 @@ def sandboxed_argv(
     config_root: str | Path | None = None,
     child_env: Mapping[str, str] | None = None,
     cache_env: Sequence[str] = (),
-) -> list[str]:
+) -> SandboxArgv:
     """*argv* wrapped to run inside the sandbox: read-only filesystem (the host
     /tmp included, nothing hidden, no bind over it), ``out.work`` as the one
     writable directory, bound at its own host path and set as TMPDIR (so a command
     that drops to another uid can write its temp files and report; a write to any
     other absolute /tmp path fails read-only), credential paths masked, network off
     unless *network*. The child's environment is *child_env* (default: the
-    caller's), handed over with ``--clearenv`` and ``--setenv`` so it exists only
-    inside the sandbox; the sandbox executable itself must be started with
-    ``launcher_env(argv)``. Raises SandboxUnavailable (see the module docstring).
+    caller's), handed over as ``--clearenv`` and ``--setenv`` arguments read from
+    an unlinked file (``--args FD``), so no value appears in the process arguments,
+    which other local users can read, and the environment exists only inside the
+    sandbox. The sandbox executable itself must be started with
+    ``launcher_env(argv)`` and ``pass_fds=spawn_fds(argv)``, and the file closed
+    with ``close_args(argv)`` afterwards. A primitive without ``--args`` raises
+    SandboxUnavailable (see the module docstring); there is no argument fallback.
 
     Each name in *cache_env* (validated by ``parse_cache_env``) is set to a fresh
     directory under ``out.work``, overriding any value from *child_env* or the
@@ -539,24 +612,33 @@ def sandboxed_argv(
     setenv: list[str] = ["--clearenv"]
     for key, value in environment.items():
         setenv += ["--setenv", key, value]
-    return [
-        primitive,
-        *_base_flags(network),
-        *credential_masks(config_root),
-        "--bind", host_work, host_work,
-        *setenv,
-        "--chdir", str(cwd),
-        "--",
-        *argv,
-    ]
+    masks = credential_masks(config_root)
+    args = _args_file(out, setenv)
+    result = SandboxArgv(
+        [
+            primitive,
+            *_base_flags(network),
+            *masks,
+            "--bind", host_work, host_work,
+            ARGS_FLAG, str(args.fileno()),
+            "--chdir", str(cwd),
+            "--",
+            *argv,
+        ]
+    )
+    result.args_file = args
+    return result
 
 
 def launcher_env(argv: Sequence[str]) -> dict[str, str] | None:
     """The environment to start *argv* with: the tool allow list when *argv* is a
     sandbox invocation built by ``sandboxed_argv`` (the sandbox executable is
     unsandboxed code and must not load anything from the caller's environment),
-    else None, meaning the caller's own."""
-    return tool_env() if "--clearenv" in argv else None
+    else None, meaning the caller's own. A sandbox invocation is recognised by its
+    ``--args`` flag before the ``--`` that ends the sandbox's own flags, together
+    with ``--die-with-parent``, so a wrapped command's own words never match."""
+    head = list(argv[: argv.index("--")] if "--" in argv else argv)
+    return tool_env() if ARGS_FLAG in head and "--die-with-parent" in head else None
 
 
 __all__ = [
@@ -565,6 +647,7 @@ __all__ = [
     "KEY_OUTPUT_ROOT",
     "KEY_TOOL_DIRS",
     "PRIMITIVE_NAME",
+    "ARGS_FLAG",
     "TOOL_SEARCH_DIRS",
     "WORK_DIR_MODE",
     "WORK_DIR_PREFIX",
@@ -573,8 +656,10 @@ __all__ = [
     "ENV_NAME_RE",
     "OutputDir",
     "OutputRejected",
+    "SandboxArgv",
     "SandboxUnavailable",
     "build_child_env",
+    "close_args",
     "credential_masks",
     "launcher_env",
     "others_can_traverse",
@@ -587,5 +672,6 @@ __all__ = [
     "resolve_tool",
     "sandboxed_argv",
     "scratch_base",
+    "spawn_fds",
     "tool_env",
 ]

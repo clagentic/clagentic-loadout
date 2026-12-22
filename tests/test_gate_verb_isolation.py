@@ -80,8 +80,7 @@ def test_the_sandbox_launcher_gets_the_tool_environment_and_the_child_gets_the_c
     launcher = child_sandbox.launcher_env(argv)
     assert launcher is not None and "LD_PRELOAD" not in launcher and "PYTHONPATH" not in launcher
     assert child_sandbox.launcher_env(["true"]) is None
-    assert argv[argv.index("--clearenv") + 1 :].count("--setenv") >= 1
-    assert ["--setenv", "PYTHONPATH", "/p"] == argv[argv.index("PYTHONPATH") - 1 : argv.index("PYTHONPATH") + 2]
+    assert not {"--clearenv", "--setenv", "PYTHONPATH", "/p"} & set(argv), "an environment value is on the command line"
 
 
 def test_git_for_provenance_does_not_run_the_repositorys_fsmonitor_command(tmp_path: Path) -> None:
