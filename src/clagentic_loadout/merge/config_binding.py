@@ -32,6 +32,7 @@ from clagentic_loadout.merge.config_root import (
 from clagentic_loadout.merge.errors import MergeUsageError
 from clagentic_loadout.merge.post_merge_config import (
     CONFIG_KEY_GIT_WORKING_TREE,
+    CONFIG_KEY_POST_MERGE_STEPS,
     PostMergeConfigError,
     load_post_merge_steps,
     read_repo_merge_section,
@@ -122,22 +123,28 @@ def require_resolvable_config_root(repo_path: str) -> None:
         raise MergeUsageError(f"--repo-path {repo_path!r} is refused: {exc}") from exc
 
 
-def require_confirmed_tree_for_steps(binding: ConfigTreeBinding, repo_path: str) -> None:
+def require_confirmed_tree_for_steps(
+    binding: ConfigTreeBinding,
+    repo_path: str,
+    *,
+    steps_keys: tuple[str, ...] = (CONFIG_KEY_POST_MERGE_STEPS,),
+) -> None:
     """Refuse, before anything is merged or checked out, a *repo_path* whose
-    config cannot be accepted, or that declares ``post_merge_steps`` but is not
-    a confirmed clone.
+    config cannot be accepted, or that declares steps under any of *steps_keys*
+    but is not a confirmed clone.
 
     A tree that declares no steps runs nothing, so it is not asked to prove
     where it came from. A declaration this cannot read is left to the loader
     that reports it with its own exit code."""
     require_resolvable_config_root(repo_path)
-    try:
-        steps = load_post_merge_steps(repo_path)
-    except PostMergeConfigError:
-        return
-    if not steps:
-        return
-    require_confirmed_tree(binding, repo_path, reading="post_merge_steps")
+    for key in steps_keys:
+        try:
+            steps = load_post_merge_steps(repo_path, steps_key=key)
+        except PostMergeConfigError:
+            continue
+        if steps:
+            require_confirmed_tree(binding, repo_path, reading=key)
+            return
 
 
 __all__ = [

@@ -239,6 +239,10 @@ CONFIG_SECTION_MERGE = "merge"
 #: Key within the `merge:` section holding the ordered post-merge step list.
 CONFIG_KEY_POST_MERGE_STEPS = "post_merge_steps"
 
+#: Key within the `merge:` section holding the steps `loadout-post-merge --restore`
+#: runs in place of post_merge_steps. Same step shape, loader and config file.
+CONFIG_KEY_RESTORE_STEPS = "restore_steps"
+
 #: Key within the `merge:` section holding an OPTIONAL path, relative to the
 #: resolved config root, naming the git working tree `merge.tree_sync.
 #: advance_repo_to_merged_sha` should target (lr-93d718 — see module
@@ -383,6 +387,7 @@ CONFIG_SECRET_KEYS = (
         "section": CONFIG_SECTION_MERGE,
         "argv_paths": (
             f"{CONFIG_KEY_POST_MERGE_STEPS}.**.cmd",
+            f"{CONFIG_KEY_RESTORE_STEPS}.**.cmd",
             "pre_checks.**.cmd",
             "pre_merge_canary.cmd",
         ),
@@ -438,8 +443,10 @@ def load_post_merge_steps(
     repo_root: str | Path | None,
     *,
     config_relative_path: str = DEFAULT_CONFIG_RELATIVE_PATH,
+    steps_key: str = CONFIG_KEY_POST_MERGE_STEPS,
 ) -> list[dict]:
-    """Resolve the post_merge_steps list for a repo.
+    """Resolve the post_merge_steps list for a repo. *steps_key* names another
+    `merge:` key of the same shape (CONFIG_KEY_RESTORE_STEPS), read the same way.
 
     The file is found by `merge.config_root.resolve_merge_config_path`: at the
     git tree of *repo_root*, or in the directory holding the tree when that
@@ -475,11 +482,11 @@ def load_post_merge_steps(
     )
     merge_section = read_repo_merge_section(config_path)
 
-    steps = merge_section.get(CONFIG_KEY_POST_MERGE_STEPS)
+    steps = merge_section.get(steps_key)
     if steps is None:
         return []
 
-    validate_post_merge_steps(steps)
+    validate_post_merge_steps(steps, key=steps_key)
     return steps
 
 
@@ -567,6 +574,7 @@ def load_post_merge_steps_from_git_sha(
     *,
     config_relative_path: str | None = DEFAULT_CONFIG_RELATIVE_PATH,
     legacy_relative_path: str | None = LEGACY_CONFIG_RELATIVE_PATH,
+    steps_key: str = CONFIG_KEY_POST_MERGE_STEPS,
 ) -> list[dict] | None:
     """Resolve the post_merge_steps list AS COMMITTED at *merged_sha* --
     read directly from the git object database via `git show
@@ -745,16 +753,20 @@ def load_post_merge_steps_from_git_sha(
             f"mapping, got {type(merge_section).__name__}."
         )
 
-    steps = merge_section.get(CONFIG_KEY_POST_MERGE_STEPS)
+    steps = merge_section.get(steps_key)
     if steps is None:
         return []
 
-    validate_post_merge_steps(steps)
+    validate_post_merge_steps(steps, key=steps_key)
     return steps
 
 
 def load_post_merge_steps_at_sha(
-    config_root: str | Path, git_tree_path: str | Path, sha: str
+    config_root: str | Path,
+    git_tree_path: str | Path,
+    sha: str,
+    *,
+    steps_key: str = CONFIG_KEY_POST_MERGE_STEPS,
 ) -> list[dict] | None:
     """The post_merge_steps *config_root*'s config file declares as committed at
     *sha*, for a caller that runs the steps at *sha* in a tree other than its own
@@ -765,7 +777,8 @@ def load_post_merge_steps_at_sha(
     git_read_tree = find_git_top_level(git_tree_path) or Path(git_tree_path)
     relative, legacy = resolve_git_tree_relative_config_paths(config_root, git_read_tree)
     return load_post_merge_steps_from_git_sha(
-        git_read_tree, sha, config_relative_path=relative, legacy_relative_path=legacy
+        git_read_tree, sha, config_relative_path=relative, legacy_relative_path=legacy,
+        steps_key=steps_key,
     )
 
 
@@ -1497,6 +1510,7 @@ __all__ = [
     "CONFIG_KEY_POST_MERGE_STEP_TIMEOUT_SECONDS",
     "CONFIG_KEY_POST_MERGE_STEPS",
     "CONFIG_KEY_REQUIRE_MODEL_ATTESTATION",
+    "CONFIG_KEY_RESTORE_STEPS",
     "CONFIG_KEY_SYNC_TREE_AFTER_MERGE",
     "CONFIG_SECTION_MERGE",
     "CONFIG_SECTION_POST_MERGE_ENV",

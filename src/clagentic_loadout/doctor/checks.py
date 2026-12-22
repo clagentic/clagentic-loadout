@@ -166,6 +166,7 @@ from clagentic_loadout.merge.pre_checks_sandbox import (
 from clagentic_loadout.merge.tracked_file import git_tracks_path
 from clagentic_loadout.merge.post_merge_config import (
     CONFIG_KEY_POST_MERGE_STEPS,
+    CONFIG_KEY_RESTORE_STEPS,
     CONFIG_SECTION_MERGE,
     CONFIG_KEY_FOREIGN_CONFIG_GLOBS,
     find_foreign_config_files_declaring_post_merge_steps,
@@ -1113,10 +1114,16 @@ def check_repo_loadout_schema(
     except InvalidRoleConfigError as exc:
         errors.append(f"roles: {exc}")
 
-    try:
-        load_post_merge_steps(repo_root, config_relative_path=config_relative_path)
-    except PostMergeConfigError as exc:
-        errors.append(f"merge: {exc}")
+    for steps_key in (CONFIG_KEY_POST_MERGE_STEPS, CONFIG_KEY_RESTORE_STEPS):
+        try:
+            load_post_merge_steps(
+                repo_root, config_relative_path=config_relative_path, steps_key=steps_key
+            )
+        except PostMergeConfigError as exc:
+            message = f"merge: {exc}"
+            # An unreadable file fails both keys alike; report it once.
+            if message not in errors:
+                errors.append(message)
 
     errors.extend(gate_findings.errors)
     required_reviewer_roles = gate_findings.declared_roles

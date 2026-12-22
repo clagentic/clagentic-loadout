@@ -69,6 +69,14 @@ ref repoint (`git checkout -B`) onto the SAME `landed_sha` step 5 already
 verified, never a merge/rebase, so it cannot diverge from what the server
 already decided.
 
+--restore is the way back after a merge installed a release that turned out to
+be broken. It keeps every check above, in the same order, and runs
+merge.restore_steps in place of post_merge_steps, with {merged_sha} set to the
+pull request's own merge commit (the release that merge installed, not the base
+branch tip) while the steps still run in the tree at the tip. A repository that
+declares none is told so before --repo-path is moved. The base branch still
+holds the merged change afterwards, and the result says so.
+
 GATED TO A MERGE-AUTHORITY ROLE (task's explicit requirement): the SAME
 `merge.authority.check_authority` / `AuthorityProvider` seam and
 `--authorized-role` flag `merge.verb` and `merge.close_verb` both already
@@ -124,6 +132,8 @@ from clagentic_loadout.merge.post_merge import (
     run_post_merge_steps,
 )
 from clagentic_loadout.merge.post_merge_config import (
+    CONFIG_KEY_POST_MERGE_STEPS,
+    CONFIG_KEY_RESTORE_STEPS,
     DEFAULT_CONFIG_RELATIVE_PATH as DEFAULT_POST_MERGE_CONFIG_RELATIVE_PATH,
     load_post_merge_steps,
     load_post_merge_steps_at_sha,
@@ -160,6 +170,7 @@ from clagentic_loadout.platform_detect import DEFAULT_GITHUB_HOSTNAME, PLATFORM_
 from clagentic_loadout.update.channel import ChannelError, resolve_channel
 from clagentic_loadout.push.errors import NamespaceDeniedError, RemoteResolutionError
 from clagentic_loadout.push.git_coords import parse_owner_repo
+from clagentic_loadout.sha import FULL_SHA_RE
 from clagentic_loadout.push.namespace_guard import (
     ALLOWED_NAMESPACES_ENV_VAR,
     check_namespace_allowed,
@@ -219,6 +230,9 @@ EXIT_PR_NOT_MERGED = 31
 #: transport.caller_binding's own module docstring for the full behavior
 #: change.
 EXIT_CALLER_INVOKER_MISMATCH = 32
+#: --restore for a repository that declares no merge.restore_steps: nothing ran
+#: and nothing was moved.
+EXIT_NO_RESTORE_STEPS = 33
 
 
 class PostMergeVerbError(Exception):
@@ -307,7 +321,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "or a --repo-path-less bare API-only merge). Refuses unless the "
             "target PR is POSITIVELY confirmed merged, read fresh from the "
             "resolved platform's own API -- never re-merges, never lands a "
-            "diff."
+            "diff. With --restore it runs the repository's merge.restore_steps "
+            "in place of post_merge_steps, with {merged_sha} set to the pull "
+            f"request's own merge commit, and exits {EXIT_NO_RESTORE_STEPS} when "
+            "none are declared. The base branch keeps the merged change."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
@@ -400,6 +417,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "SOLELY to run post_merge_steps against a local tree -- there is no "
         "'skip' shape for it, since skipping is simply not invoking this "
         "verb at all.",
+    )
+    parser.add_argument(
+        "--restore",
+        action="store_true",
+        help="Run merge.restore_steps in place of post_merge_steps, to return the "
+        "deployment to what was live before this pull request's merge.",
     )
     return parser
 
@@ -604,8 +627,20 @@ def _run(
     # tree is checked out next. Confirm before either that the tree is a clone
     # of --repo on the configured host; an unconfirmable tree is refused.
     require_confirmed_tree_for_steps(
-        config_binding_for(args.platform, git_host_base, args.repo), args.repo_path
+        config_binding_for(args.platform, git_host_base, args.repo),
+        args.repo_path,
+        # --restore keeps the refusal a plain run makes for the same tree.
+        steps_keys=(CONFIG_KEY_POST_MERGE_STEPS, CONFIG_KEY_RESTORE_STEPS)
+        if args.restore
+        else (CONFIG_KEY_POST_MERGE_STEPS,),
     )
+    if args.restore and not (known_merged_sha and FULL_SHA_RE.match(known_merged_sha)):
+        _fail(
+            f"the host reports no full merge commit for PR #{args.pr_number} in "
+            f"{owner}/{repo} (got {known_merged_sha!r}), so --restore cannot name "
+            "the release that merge installed",
+            code=EXIT_GATE_FACT_UNAVAILABLE,
+        )
 
     # 5. Advance --repo-path to the merged SHA -- the SAME tree_sync call
     # merge.verb's own step 10 makes, so a re-run step sees exactly what
@@ -647,6 +682,11 @@ def _run(
             fetch_auth=fetch_auth,
         )
         landed_sha = steps_target.sha
+        restore_steps: list[dict] = []
+        if args.restore:
+            # Read before --repo-path is moved: a repository with no
+            # restore_steps must be left as it was found.
+            restore_steps = _load_restore_steps(args.repo_path, git_tree_path, landed_sha)
         isolate_reason = unsafe_tree_reason(git_tree_path, base_branch, landed_sha)
         if isolate_reason is None:
             landed_sha = advance_repo_to_merged_sha(
@@ -707,8 +747,8 @@ def _run(
     original_exc: BaseException | None = None
     try:
         try:
-            steps = load_post_merge_steps(args.repo_path)
-            if isolate_reason is not None:
+            steps = restore_steps if args.restore else load_post_merge_steps(args.repo_path)
+            if isolate_reason is not None and not args.restore:
                 # --repo-path was not moved, so its file is not the config at the
                 # SHA the steps run at; take the steps committed there (an
                 # untracked config has none and stays as read).
@@ -723,6 +763,9 @@ def _run(
                 code=EXIT_POST_MERGE_FAILED,
             )
 
+        # The commit the steps are told about. A restore names the release this
+        # pull request's merge installed; the steps still run at the tip.
+        step_sha = merged_fetched_sha if args.restore else landed_sha
         if not steps:
             print(
                 f"post-merge: no post_merge_steps configured for {args.repo_path} "
@@ -731,7 +774,8 @@ def _run(
             )
         else:
             print(
-                f"post-merge: running {len(steps)} post-merge step(s) in {args.repo_path}",
+                f"post-merge: running {len(steps)} "
+                f"{'restore' if args.restore else 'post-merge'} step(s) in {args.repo_path}",
                 file=sys.stderr,
             )
             deployment_env_overrides = resolve_env_overrides()
@@ -751,10 +795,10 @@ def _run(
                         steps,
                         args.repo_path,
                         deployment_env_overrides=merge_tree_env(
-                            deployment_env_overrides, git_tree_path, landed_sha, channel.name
+                            deployment_env_overrides, git_tree_path, step_sha, channel.name
                         ),
                         default_timeout_seconds=default_step_timeout,
-                        placeholders=step_placeholders(git_tree_path, landed_sha, channel.name),
+                        placeholders=step_placeholders(git_tree_path, step_sha, channel.name),
                         temp_parent=temp_parent,
                     )
                 else:
@@ -775,10 +819,10 @@ def _run(
                                 steps,
                                 tool_steps_dir,
                                 deployment_env_overrides=merge_tree_env(
-                                    deployment_env_overrides, tool_tree, landed_sha, channel.name
+                                    deployment_env_overrides, tool_tree, step_sha, channel.name
                                 ),
                                 default_timeout_seconds=default_step_timeout,
-                                placeholders=step_placeholders(tool_tree, landed_sha, channel.name),
+                                placeholders=step_placeholders(tool_tree, step_sha, channel.name),
                                 temp_parent=temp_parent,
                             )
                         except (
@@ -802,7 +846,16 @@ def _run(
             ) as exc:
                 _fail(str(exc), code=EXIT_POST_MERGE_FAILED)
             steps_run = len(steps)
-            print(f"post-merge: PR #{args.pr_number} in {owner}/{repo} post-merge steps completed")
+            print(
+                f"post-merge: PR #{args.pr_number} in {owner}/{repo} "
+                f"{'restore' if args.restore else 'post-merge'} steps completed"
+            )
+            if args.restore:
+                print(
+                    f"post-merge: {base_branch!r} still holds the merged change of PR "
+                    f"#{args.pr_number}: revert or fix it before the next install",
+                    file=sys.stderr,
+                )
     except PostMergeVerbError as exc:
         original_exc = exc
         raise
@@ -880,6 +933,16 @@ def _run(
                 "owner": owner,
                 "repo": repo,
                 "steps_run": steps_run,
+                **(
+                    {
+                        "restore": True,
+                        "restored_merged_sha": merged_fetched_sha,
+                        "base_branch": base_branch,
+                        "base_branch_holds_merged_change": True,
+                    }
+                    if args.restore
+                    else {}
+                ),
                 "install_channel": channel.name,
                 "install_channel_source": channel.source,
                 **({"install_channel_forced": True} if channel.forced else {}),
@@ -894,6 +957,26 @@ def _run(
         )
     )
     return EXIT_OK
+
+
+def _load_restore_steps(repo_path: str, git_tree_path: str, sha: str) -> list[dict]:
+    """merge.restore_steps as committed at *sha*, or as --repo-path's file reads
+    when the file is not tracked there. Ends the run when none are declared."""
+    try:
+        steps = load_post_merge_steps_at_sha(
+            repo_path, git_tree_path, sha, steps_key=CONFIG_KEY_RESTORE_STEPS
+        )
+        if steps is None:
+            steps = load_post_merge_steps(repo_path, steps_key=CONFIG_KEY_RESTORE_STEPS)
+    except PostMergeConfigError as exc:
+        _fail(f"post-merge config FAILED to load -- {exc}", code=EXIT_POST_MERGE_FAILED)
+    if not steps:
+        _fail(
+            f"no merge.{CONFIG_KEY_RESTORE_STEPS} declared for {repo_path} -- nothing "
+            "was run and nothing was changed",
+            code=EXIT_NO_RESTORE_STEPS,
+        )
+    return steps
 
 
 if __name__ == "__main__":

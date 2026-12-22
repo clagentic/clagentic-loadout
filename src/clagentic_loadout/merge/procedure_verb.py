@@ -6,8 +6,9 @@ live from the host under a bound caller, pins its head, resolves the reviewer ro
 through merge's own loader) and the roles that hold the ``merge`` verb (the trusted
 user-level role mapping), and prints one JSON object whose ordered ``lines`` are the
 finished command lines of the release step: the head re-read, the merge check
-(``--report-only``), the merge, the post-merge run, the close and one ruling per entry
-of an optional rulings file. It runs none of them.
+(``--report-only``), the merge, the post-merge run, the restore that returns the
+deployment to what was live before it, the close and one ruling per entry of an
+optional rulings file. It runs none of them.
 
 Every line is one physical line naming an installed command and runs as written: no
 placeholder, shell variable, heredoc, pipe or redirect, every value shell-quoted.
@@ -20,7 +21,7 @@ one command line, a malformed rulings file, an unreadable role mapping.
 AUTHORITY. No input of this verb decides who may merge. The ``--authorized-role``
 values it prints are the roles holding the ``merge`` verb label in the effective
 mapping (review.ruling_authority), read through its trust check. The same label is used
-for the close and the post-merge lines, because their ``--role`` help says they share
+for the close, post-merge and restore lines, because their ``--role`` help says they share
 one authority seam. The merge method is the caller's choice, printed explicitly on
 every merge line even at the default: no repository setting names one.
 
@@ -108,6 +109,7 @@ STEP_HEAD = "head"
 STEP_MERGE_CHECK = "merge_check"
 STEP_MERGE = "merge"
 STEP_POST_MERGE = "post_merge"
+STEP_RESTORE = "restore"
 STEP_CLOSE = "close"
 STEP_RULING = "ruling"
 
@@ -156,8 +158,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "tracked gate at the base commit) and the roles that hold the merge verb "
             "(the trusted user-level role mapping), and prints one JSON object: the "
             "pinned head and an ordered list of {step, line} for the head re-read, the "
-            "merge check, the merge, the post-merge run, the close and one ruling per "
-            "entry of --rulings. Nothing is run and no rule is applied; the only refusals "
+            "merge check, the merge, the post-merge run, the restore, the close and one "
+            "ruling per entry of --rulings. Nothing is run and no rule is applied; the only refusals "
             "are of an unusable input."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -199,7 +201,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--repo-path",
         required=True,
         help="Checkout of the repository. The gate is read from it at the pull request's "
-        "base commit, and it is printed into the merge, post-merge and ruling lines.",
+        "base commit, and it is printed into the merge, post-merge, restore and ruling lines.",
     )
     parser.add_argument(
         "--git-host-base-url",
@@ -320,16 +322,15 @@ def build_lines(plan: Plan) -> list[dict[str, str]]:
     if plan.delete_branch:
         close.append("--delete-branch")
     close += base
+    post_merge = [
+        "loadout-post-merge", *common, *authorized, "--repo-path", plan.repo_path, *base,
+    ]
     lines = [
         (STEP_HEAD, _head_line(plan)),
         (STEP_MERGE_CHECK, command_line(*merge, "--report-only")),
         (STEP_MERGE, command_line(*merge)),
-        (
-            STEP_POST_MERGE,
-            command_line(
-                "loadout-post-merge", *common, *authorized, "--repo-path", plan.repo_path, *base
-            ),
-        ),
+        (STEP_POST_MERGE, command_line(*post_merge)),
+        (STEP_RESTORE, command_line(*post_merge, "--restore")),
         (STEP_CLOSE, command_line(*close)),
     ]
     for entry in plan.rulings:
@@ -459,7 +460,7 @@ def _notes(
     if role not in roles:
         notes.append(
             f"role {role!r} does not hold the {AUTHORIZING_VERB!r} verb (holders: "
-            f"{sorted(roles)}); the printed merge, close and post-merge lines would be refused "
+            f"{sorted(roles)}); the printed merge, close, post-merge and restore lines would be refused "
             "by their authority check"
         )
     if state != "open":
