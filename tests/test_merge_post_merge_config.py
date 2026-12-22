@@ -129,6 +129,11 @@ class TestMalformedConfigRaisesAtLoadTime:
         with pytest.raises(PostMergeConfigError):
             load_post_merge_steps(tmp_path)
 
+    def test_restore_steps_not_a_list_raises_naming_the_key(self, tmp_path):
+        _write_config(tmp_path, {"merge": {"restore_steps": "run-it"}})
+        with pytest.raises(PostMergeConfigError, match="restore_steps must be a list"):
+            load_post_merge_steps(tmp_path, steps_key="restore_steps")
+
     def test_shell_operator_in_configured_step_raises(self, tmp_path):
         _write_config(
             tmp_path,

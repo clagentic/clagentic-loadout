@@ -597,6 +597,12 @@ class TestCheckRepoLoadoutSchema:
         assert result.ok is False
         assert any("merge:" in err for err in result.resolved["errors"])
 
+    def test_malformed_restore_steps_fails(self, tmp_path):
+        _write_loadout_config(tmp_path, "merge:\n  restore_steps:\n    - {}\n")
+        result = check_repo_loadout_schema(tmp_path)
+        assert result.ok is False
+        assert any("restore_steps[0]" in err for err in result.resolved["errors"])
+
     def test_repo_local_credentials_section_flagged(self, tmp_path):
         _write_loadout_config(
             tmp_path, "credentials:\n  token_provider_forgejo: command\n"

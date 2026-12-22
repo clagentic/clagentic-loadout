@@ -754,3 +754,83 @@ def test_install_channel_reaches_the_step_and_the_result(
     assert result["install_channel_source"] == source
     assert result.get("install_channel_forced", False) is forced
     assert f"install channel {channel!r} (from {source})" in out.err
+
+
+_WRITE_ARG = "import sys; open(sys.argv[1], 'w').write(sys.argv[2])"
+
+
+def _write_both_step_lists(repo_root, post_marker, restore_marker) -> None:
+    config_dir = repo_root / ".clagentic" / "loadout"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    merge = {
+        "post_merge_steps": [{"cmd": [_PY, "-c", _WRITE_ARG, str(post_marker), "ran"]}],
+    }
+    if restore_marker is not None:
+        merge["restore_steps"] = [
+            {"cmd": [_PY, "-c", _WRITE_ARG, str(restore_marker), "{merged_sha}"]}
+        ]
+    (config_dir / "config.yaml").write_text(yaml.safe_dump({"merge": merge}), encoding="utf-8")
+
+
+def _restore(tmp_path, *, opener, authority=None) -> int:
+    return post_merge_verb.main(
+        [*_base_args(str(tmp_path)), "--restore"],
+        token_provider=_RecordingTokenProvider(),
+        authority_provider=authority or _AllowingAuthorityProvider(),
+        opener=opener,
+    )
+
+
+def test_restore_runs_restore_steps_with_the_pr_merge_commit(tmp_path, capsys):
+    merged_sha = _init_repo_with_origin(tmp_path)
+    tip = _push_origin_commit(tmp_path, branch=_BASE_BRANCH)
+    post, restored = tmp_path / "post.txt", tmp_path / "restored.txt"
+    _write_both_step_lists(tmp_path, post, restored)
+
+    code = _restore(tmp_path, opener=_make_opener(merge_commit_sha=merged_sha))
+
+    out = capsys.readouterr()
+    assert code == post_merge_verb.EXIT_OK, out.err
+    assert restored.read_text() == merged_sha != tip
+    assert not post.exists()
+    assert _head_sha(tmp_path) == tip
+    result = json.loads(next(ln for ln in out.out.splitlines() if ln.startswith("{")))
+    assert result["restore"] is True and result["restored_merged_sha"] == merged_sha
+    assert result["base_branch_holds_merged_change"] is True
+    assert "still holds the merged change" in out.err
+
+
+def test_restore_without_restore_steps_changes_nothing(tmp_path, capsys):
+    merged_sha = _init_repo_with_origin(tmp_path)
+    _push_origin_commit(tmp_path, branch=_BASE_BRANCH)
+    post = tmp_path / "post.txt"
+    _write_both_step_lists(tmp_path, post, None)
+    head_before = _head_sha(tmp_path)
+
+    code = _restore(tmp_path, opener=_make_opener(merge_commit_sha=merged_sha))
+
+    assert code == post_merge_verb.EXIT_NO_RESTORE_STEPS
+    assert "no merge.restore_steps declared" in capsys.readouterr().err
+    assert not post.exists()
+    assert _head_sha(tmp_path) == head_before
+
+
+@pytest.mark.parametrize(
+    "authority, merged, code",
+    [
+        (_DenyingAuthorityProvider, True, post_merge_verb.EXIT_AUTHORITY_DENIED),
+        (_AllowingAuthorityProvider, False, post_merge_verb.EXIT_PR_NOT_MERGED),
+        # A tree with no origin cannot be confirmed as a clone of --repo.
+        (_AllowingAuthorityProvider, True, post_merge_verb.EXIT_USAGE),
+    ],
+    ids=["no-authority", "not-merged", "unconfirmed-repo-path"],
+)
+def test_restore_keeps_the_post_merge_refusals(tmp_path, authority, merged, code):
+    _bare_git_tree(tmp_path)
+    marker = tmp_path / "restored.txt"
+    _write_both_step_lists(tmp_path, tmp_path / "post.txt", marker)
+
+    got = _restore(tmp_path, opener=_make_opener(merged=merged), authority=authority())
+
+    assert got == code
+    assert not marker.exists()

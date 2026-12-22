@@ -4163,6 +4163,31 @@ naming the resolved tree, its `origin` and the host. The steps are read through 
 resolver (the tree's own config, or its direct parent's when that config declares the tree via
 `merge.git_working_tree`); any other config above the tree that holds steps is refused.
 
+**`--restore`.** For a merge that installed a release that turns out to be broken:
+
+```
+loadout-post-merge --role merger --platform forgejo \
+    --repo some-owner/some-repo --pr 42 \
+    --repo-path /path/to/checkout --authorized-role merger --restore
+```
+
+Every check above is made, in the same order, with the same exit codes. Then
+`merge.restore_steps` runs in place of `post_merge_steps`: a list in the shape of
+`post_merge_steps`, read by the same loader from the same file under the same
+`--repo-path` rules, with the same timeouts, environment, `verify` command and tree.
+`{merged_sha}` (and `CLAGENTIC_LOADOUT_MERGED_SHA`) is **that pull request's own merge
+commit**, the one whose release the merge installed, while the steps run in the tree at
+the base branch tip. A repository that declares no `restore_steps` exits **33** saying so,
+with nothing run and `--repo-path` not moved. A host that reports no full merge commit
+exits **27**. Give a restore step `on_failure: fail`: a failed `warn` step still exits 0.
+The result adds `restore: true`, `restored_merged_sha`, `base_branch` and
+`base_branch_holds_merged_change: true`. **The base branch still holds the merged change**,
+so a revert or a fix has to follow before the next install. For a repository that installs
+this package, the step is
+`clagentic-loadout update --previous --replacing {merged_sha}` (see "Returning to the
+previous release"). When the merge verbs of the live release are broken too, use the
+direct form described there.
+
 Never calls a merge or comment endpoint — only a PR-info read, then local
 git/subprocess operations. Mirrors `loadout-close-pr`'s own precedent for a
 PR-terminal-adjacent action that intentionally runs a narrower gate subset
@@ -4197,6 +4222,7 @@ and `lines`, an ordered list of `{step, line}`:
 | `merge_check` | `loadout-merge ... --report-only`: the merge line, run through the whole gate without merging |
 | `merge` | `loadout-merge --role --platform --repo --pr --expected-head-sha <head_sha>`, one `--required-reviewer` per role, one `--authorized-role` per role, `--merge-method`, one `--merge-message=<line>` per line of the message when given, `--max-changed-files <n>` only when this verb was given it, `--repo-path` |
 | `post_merge` | `loadout-post-merge --role --platform --repo --pr`, each `--authorized-role`, `--repo-path` |
+| `restore` | the `post_merge` line with `--restore`: run only to return to what was live before this merge |
 | `close` | `loadout-close-pr --role --platform --repo --pr`, each `--authorized-role`, `--delete-branch` only when this verb was given it |
 | `ruling` | one per `--rulings` entry, in file order: `loadout-ruling record --role --platform --repo --pr`, the entry's values, one `--required-reviewer` per role, `--repo-path`, `--head <head_sha>` |
 
@@ -4609,11 +4635,13 @@ clagentic-loadout update --promote <channel> --build <text> [--source <checkout>
 - **Dirs.** Resolved by the installer exactly as it resolves them:
   `--data-dir`/`--bin-dir`, `CLAGENTIC_LOADOUT_HOME`/`CLAGENTIC_LOADOUT_BIN_DIR`,
   then HOME-derived defaults, with the same empty-HOME fail-fast.
-- **One implementation.** The verb drives `scripts/install.sh --installer venv`
+- **One implementation.** For an install, the verb drives `scripts/install.sh --installer venv`
   from the source rather than reimplementing the switch, so release ids,
   verification, switching and pruning cannot diverge. It adds
   `--no-seed-config`, so it never writes the user config file; the installer's
-  skill copy still runs (`CLAGENTIC_LOADOUT_SKILLS_DIR` redirects it).
+  skill copy still runs (`CLAGENTIC_LOADOUT_SKILLS_DIR` redirects it). `--previous`
+  alone switches the link itself, over the same layout (see "Returning to the previous
+  release").
 - **`--dry-run`** prints the resolved plan and changes nothing. A git checkout
   is built from a clean export of its HEAD commit, so its release id is the
   12-character sha whether or not the checkout has uncommitted changes (those
@@ -4625,7 +4653,8 @@ clagentic-loadout update --promote <channel> --build <text> [--source <checkout>
 - **Result** (JSON on stdout): `previous_release`, `live_release`, `verified`
   (`null` when nothing was built), `switched`, plus `target_release`,
   `source`, `data_dir`, `bin_dir`, `dry_run`, `channel` and `channel_source`
-  (`flag`, `env`, `config` or `default`). A channel install adds
+  (`flag`, `env`, `config` or `default`), and for a live install or promotion
+  `restore_command` (see "Returning to the previous release"). A channel install adds
   `channel_release` (its new release) and `channel_previous_release`, and leaves
   `live_release` and `switched: false` describing the untouched live release. A
   promotion reports `channel` as the promoted channel and adds `promotion`,
@@ -4637,14 +4666,49 @@ clagentic-loadout update --promote <channel> --build <text> [--source <checkout>
 
 | Exit | Meaning |
 |------|---------|
-| 0 | switched, nothing to switch, or dry-run |
+| 0 | switched, nothing to switch, or dry-run; with `--previous`, only after the live link was read back at the restored release (or dry-run) |
 | 1 | usage error |
 | 2 | no usable source (none given or configured, missing path, no installer) |
 | 3 | build, verification or switch failed; live release untouched |
-| 4 | the installer refused or died for another reason |
+| 4 | the installer refused or died for another reason, or no data dir can be resolved |
+| 5 | `--previous`: the live release is not the one `--replacing` names; nothing changed |
+| 6 | `--previous`: no live link, or no recorded previous release that is on disk and usable; nothing changed |
 
 The installer's own exit codes are never passed through; they are remapped
 onto 3 and 4.
+
+#### Returning to the previous release
+
+```
+clagentic-loadout update --previous --replacing <release id or full commit> [--dry-run] [--data-dir <dir>]
+<data dir>/venvs/<previous id>/bin/clagentic-loadout update --previous --replacing <release> --data-dir <data dir>
+```
+
+`--previous` repoints `<data dir>/venv` at the release the installer recorded in
+`<data dir>/previous-live`, with one atomic rename, records the replaced release there, and
+reads the live link back. It needs no source, checkout, build, token, network or identity,
+and deletes no release. The first form runs the live release; **the second runs from the
+kept release's own folder**, for when the live one is broken. The result of every live
+install and promotion holds that exact command as `restore_command`, or `null` with
+`restore_command_reason`. A release that predates `--previous` has no command to give, so the
+direct form is available from the second install of a release that has it.
+
+`--replacing` names the release to take away, so a repeated call is harmless: it exits 5 and
+changes nothing. It is required, and `--previous` cannot be combined with `--source`,
+`--channel` or `--promote`. The result holds `previous_release` (the replaced one),
+`live_release` (the restored one), `target_release`, `data_dir`, `switched` and `dry_run`.
+
+Which release counts as previous:
+
+- after an install or promotion: the release that was live just before it;
+- after a second install: the one live before the second; the release before that is pruned;
+- after a restore: the release the restore replaced, so `--replacing <restored id>` returns to it;
+- after a restore and then a new install: the restored release.
+
+**Only one release back can be reached**, no older one. The merged change stays on the base
+branch, so a revert or a fix has to follow before the next install. Installed skills and
+seeded config are **not** restored. The pipx, uv and pip tiers keep no previous release:
+`--previous` says so and changes nothing.
 
 #### Reading the installed source commit: `clagentic-loadout --source-commit`
 
