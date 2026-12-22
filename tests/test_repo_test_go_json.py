@@ -4,6 +4,7 @@ the report verbs over it."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 from _go_test2json_fixtures import ATTR, BENCHFAIL, ISSUE23920, PANIC, TIMEOUT
 from _repo_test_support import make_repo, profile_text, write_run
 
-from clagentic_loadout.repo_test import exits, go_test_json, report_cmd, store
+from clagentic_loadout.repo_test import exits, failures, go_test_json, report_cmd, store
 from clagentic_loadout.repo_test.detach import _job_of, _prepared_of
 from clagentic_loadout.repo_test.go_test_json import (
     NO_PACKAGE_ID,
@@ -231,25 +232,108 @@ def test_a_line_exactly_at_the_cap_is_read(tmp_path: Path, monkeypatch: pytest.M
     assert parse_go_stream(_stream(tmp_path, line)).passed == 1
 
 
-def test_failure_text_is_cut_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 30)
-    text = _events(_ev("output", "X", Output="a" * 25 + "\n"), _ev("output", "X", Output="b" * 25), _ev("fail", "X"))
+def _outputs(test: str, *pieces: str) -> list[dict[str, str]]:
+    return [_ev("output", test, Output=piece) for piece in pieces]
 
-    (case,) = parse_failed_cases(_stream(tmp_path, text))
 
-    assert case.text.startswith("a" * 25) and "[output cut while the stream was read]" in case.text
-    assert len(case.text.split("\n[output cut")[0]) == 30
+# (case cap, total cap, output pieces of case X, expected text of X). Both cuts are
+# line-aligned: the partial line a cut falls in is dropped and counted.
+CUT_ROWS = [
+    (
+        30,
+        1000,
+        ["a" * 25 + "\n", "b" * 25 + "\n", "c" * 5 + "\n", "panic: boom\n"],
+        "...[truncated: 58 characters dropped]..." + "panic: boom\n",
+    ),
+    (
+        30,
+        1000,
+        ["aaaa\n", "bbbb\n", "ccc", "cccc\n", "dd\n", "panic: boom\n"],
+        "aaaa\nbbbb\n...[truncated: 8 characters dropped]..." + "dd\npanic: boom\n",
+    ),
+    (30, 1000, ["a" * 10, "b" * 10], "a" * 10 + "b" * 10),
+    (30, 1000, ["a" * 30], "a" * 30),
+    (30, 1000, ["a" * 31], "...[truncated: 31 characters dropped]..."),
+    (30, 5, ["a" * 40 + "\n", "zz\n"], "...[truncated: 41 characters dropped]..." + "zz\n"),
+]
+
+
+@pytest.mark.parametrize(("case_cap", "total", "pieces", "expected"), CUT_ROWS)
+def test_failure_text_keeps_head_and_tail_and_says_what_was_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case_cap: int, total: int, pieces: list[str], expected: str
+) -> None:
+    monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", case_cap)
+    monkeypatch.setattr(go_test_json, "TOTAL_TEXT_CAP_CHARS", total)
+
+    (case,) = parse_failed_cases(_stream(tmp_path, _events(*_outputs("X", *pieces), _ev("fail", "X"))))
+
+    assert case.text == expected
+
+
+def test_a_panic_at_the_end_of_a_long_case_survives_at_the_real_cap(tmp_path: Path) -> None:
+    cap = go_test_json.CASE_TEXT_CAP_CHARS
+    lines = [f"line {n:05d} " + "x" * 80 + "\n" for n in range(cap // 50)]
+    stream = _events(*_outputs("X", *lines, "panic: the cause\n"), _ev("fail", "X"))
+
+    (case,) = parse_failed_cases(_stream(tmp_path, stream))
+
+    assert case.text.startswith("line 00000") and case.text.endswith("panic: the cause\n")
+    assert "...[truncated: " in case.text and len(case.text) < cap + 60
+
+
+def test_a_build_output_is_cut_in_the_same_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 20)
+    stream = _events(
+        {"Action": "build-output", "ImportPath": "p", "Output": "hhhh\n" + "m" * 20 + "\n" + "t" * 9 + "\n"},
+        _ev("fail", "", FailedBuild="p"),
+    )
+
+    (case,) = parse_failed_cases(_stream(tmp_path, stream))
+
+    assert case.text == "hhhh\n...[truncated: 21 characters dropped]..." + "t" * 9 + "\n"
 
 
 def test_the_total_failure_text_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(go_test_json, "TOTAL_TEXT_CAP_CHARS", 10)
-    text = _events(
-        _ev("output", "X", Output="x" * 8), _ev("fail", "X"), _ev("output", "Y", Output="y" * 8), _ev("fail", "Y")
+    monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 8)
+    stream = _events(
+        *_outputs("X", "ab\n", "cd\n"),
+        _ev("fail", "X"),
+        *_outputs("Y", "efg\n"),
+        _ev("fail", "Y"),
+        *_outputs("Z", "zzzz\n"),
+        _ev("fail", "Z"),
     )
 
-    cases = parse_failed_cases(_stream(tmp_path, text))
+    cases = parse_failed_cases(_stream(tmp_path, stream))
 
-    assert sum(len(case.text.split("\n[output cut")[0]) for case in cases) == 10
+    held = [re.sub(r"\.\.\.\[truncated: \d+ characters dropped\]\.\.\.", "", case.text) for case in cases]
+    assert sum(len(text) for text in held) == 10
+
+
+URL = "https://user:CANARYPASS12345@host/x\n"
+# (name, output pieces of one case at a case cap of 60, canary that must not survive). The
+# cut falls inside the secret line: on the tail side for the first two rows, on the head
+# side for the others.
+SECRET_ROWS = [
+    ("authorization-tail", ["h" * 29 + "\n", "Authorization: Bearer CANARYTOKEN12345678\n", "end\n"], "CANARY"),
+    ("url-userinfo-tail", ["h" * 29 + "\n", URL, "end\n"], "CANARY"),
+    ("url-userinfo-head", ["h" * 10 + "\n", URL, "z" * 20 + "\n"], "CANARY"),
+    ("token-head", ["f" * 16 + "\n", "token=CANARY1234567890\n", "z" * 25 + "\n"], "CANARY"),
+]
+
+
+@pytest.mark.parametrize(("pieces", "canary"), [row[1:] for row in SECRET_ROWS], ids=[row[0] for row in SECRET_ROWS])
+def test_a_secret_line_straddling_a_cut_leaves_no_fragment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pieces: list[str], canary: str
+) -> None:
+    monkeypatch.setattr(go_test_json, "CASE_TEXT_CAP_CHARS", 60)
+    stream = _events(*_outputs("X", *pieces), _ev("fail", "X"))
+
+    (record,) = failures.bound_failures(parse_failed_cases(_stream(tmp_path, stream)))
+
+    assert canary not in record["excerpt"] and "...[truncated: " in record["excerpt"]
+    assert record["excerpt"].endswith(pieces[-1])
 
 
 # (block, key named in the refusal or None)
