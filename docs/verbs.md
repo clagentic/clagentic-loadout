@@ -25,7 +25,9 @@ vars, and the config-file tier) is the runtime contract documented in
 [docs/integration.md](integration.md). Credentialed requests go to the
 configured git host: see
 [that section](integration.md#credentialed-requests-go-to-the-configured-git-host)
-for the accepted set, the refusal and each verb's exit code. The resolved base can be restricted
+for the accepted set, the refusal and each verb's exit code. Credentialed GitHub
+requests use `https`: an `http` GitHub address is refused before a token is
+minted (exit 20). The resolved base can be restricted
 to a configured allowlist via `--allowed-host`/`CLAGENTIC_LOADOUT_READ_ALLOWED_HOSTS`
 (permissive by default) — see integration.md's "Host restriction
 (git-host-api read verb)" section for the full contract and the reasoning
@@ -101,7 +103,9 @@ before. The flag is ignored for `POST`/`PATCH`/`PUT`/`DELETE`, for a Forgejo
 target and with `--paginate`; those fail on a mint failure as without the
 flag, and the failure message for a GitHub `GET` names the flag. If the
 anonymous read also fails, exit `10` with the resolved host, the owner/repo,
-the mint failure and the anonymous HTTP status.
+the mint failure and the anonymous HTTP status. For an `http` GitHub address no
+token is minted, because credentialed requests use `https`: with the flag, a
+`GET` is read anonymously and stderr says why.
 
 ```
 loadout-git-host-api --caller <role> --anonymous-fallback GET https://api.github.com/repos/<owner>/<repo>/contents/<path>

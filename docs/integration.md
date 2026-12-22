@@ -50,6 +50,13 @@ default port is the same written or not: `https://git.example.com` accepts
 written without a scheme (`git.example.com:3000`) accepts `http` and `https`
 and matches the port exactly as written.
 
+**Addresses are read strictly.** The authority of an address is a host name, an
+IPv4 address or a bracketed IPv6 address, with an optional numeric port, after
+percent-decoding, which is how the HTTP client dials it. Any other address is
+refused. A host name outside ASCII is written in its punycode form. A
+configured value that cannot be read this way names no host: it accepts
+nothing, and a refusal and `loadout-doctor` name its key without printing it.
+
 ```yaml
 forgejo:
   base_url: https://git.example.com
@@ -91,8 +98,11 @@ checks again before it sends a token.
 | `loadout-tag-release` | 49 |
 | `clagentic-loadout ci` | 107 |
 
-GitHub calls go to GitHub's fixed API host, never consult these keys, and need
-no configuration for this rule. Anonymous requests are unaffected.
+GitHub calls never consult these keys and need no configuration for this rule.
+A request with a credential to a GitHub host is sent over `https` only:
+`loadout-git-host-api` refuses an `http` GitHub address before a token is minted
+(exit 20), and the shared sender refuses it too. Anonymous requests are
+unaffected.
 `loadout-doctor` reports the accepted hosts with the key that names each, and
 warns when a Forgejo address or origin remote in use is outside them.
 

@@ -292,8 +292,10 @@ from clagentic_loadout.transport.destination_rule import (
     GIT_HOST_CONFIG_SECTION,
     LEGACY_GIT_HOST_CONFIG_SECTION,
     DestinationRefusedError,
+    is_readable_address,
     require_configured_git_host,
     require_credentialed_destination,
+    require_credentialed_url,
 )
 from clagentic_loadout.transport.host_match import host_matches
 from clagentic_loadout.transport.note_compose import build_composed_body
@@ -2162,9 +2164,10 @@ def _paginate_comments(
 
 
 def _anonymous_get(
-    url: str, repo: str | None, mint_failure: str, *, opener
+    url: str, repo: str | None, mint_failure: str, *, opener, minted: bool = True
 ) -> tuple[int, bytes]:
-    """Read a GitHub URL with no credential after the mint failed.
+    """Read a GitHub URL with no credential: the mint failed, or (*minted*
+    False) none was attempted and *mint_failure* says why.
 
     The request is built with token None, so it carries no Authorization
     header, and the only way a credential could ride along is a header this
@@ -2174,9 +2177,12 @@ def _anonymous_get(
     """
     host = urllib.parse.urlsplit(url).netloc
     scope = repo if repo is not None else "(no owner/repo in PATH)"
+    cause = f"token resolution failed ({mint_failure})" if minted else mint_failure
+    earlier = (
+        f"Token resolution had failed first: {mint_failure}" if minted else mint_failure
+    )
     print(
-        f"git-host-api: anonymous read of {scope} on {host}, no credential sent: "
-        f"token resolution failed ({mint_failure})",
+        f"git-host-api: anonymous read of {scope} on {host}, no credential sent: {cause}",
         file=sys.stderr,
     )
     try:
@@ -2184,13 +2190,13 @@ def _anonymous_get(
     except GitHostApiError as exc:
         _fail(
             f"anonymous read of {scope} on {host} FAILED -- {exc}. "
-            f"Token resolution had failed first: {mint_failure}",
+            f"{earlier}",
             code=exc.code,
         )
     if not 200 <= status < 300:
         _fail(
             f"anonymous read of {scope} on {host} FAILED with HTTP {status}. "
-            f"Token resolution had failed first: {mint_failure}",
+            f"{earlier}",
             code=EXIT_CURL_FAILED,
         )
     return status, raw
@@ -2323,6 +2329,13 @@ def _run(
     # credentialed request -- see --git-host-base-url's own --help
     # ("unused on a GitHub-targeted call").
     if resolved_git_host_base is not None:
+        # A base that cannot be read is refused here, before any later message
+        # could quote it.
+        if not is_readable_address(resolved_git_host_base):
+            try:
+                require_configured_git_host(resolved_git_host_base)
+            except DestinationRefusedError as exc:
+                _fail(str(exc), code=EXIT_HOST_DENIED)
         # ONE config read (lr-57573e fold-in #1, F2): resolve_host_ceiling
         # returns both allowed_hosts and config_is_set from a single
         # load_configured_hosts call, rather than resolve_allowed_hosts and
@@ -2769,17 +2782,32 @@ def _run(
     else:
         git_host_base = resolved_git_host_base
 
-    # Before the mint: every Forgejo URL this call will send the token to is on
-    # an accepted destination. The URL is the joined one the sender builds.
-    if target_platform == PLATFORM_FORGEJO:
-        outgoing = [f"{git_host_base}{path_arg}"]
-        if paginate_target is not None:
-            outgoing.append(resolved_git_host_base)
-        try:
-            for url in outgoing:
-                require_configured_git_host(url)
-        except DestinationRefusedError as exc:
+    # Before the mint: every URL this call will send the token to may receive
+    # it. The URL is the joined one the sender builds.
+    outgoing = [f"{git_host_base}{path_arg}"]
+    if paginate_target is not None and target_platform == PLATFORM_FORGEJO:
+        outgoing.append(resolved_git_host_base)
+    require = (
+        require_configured_git_host
+        if target_platform == PLATFORM_FORGEJO
+        else require_credentialed_url
+    )
+    # An http GitHub read asked to fall back to no credential mints none.
+    credential_refused: str | None = None
+    try:
+        for url in outgoing:
+            require(url)
+    except DestinationRefusedError as exc:
+        if not (
+            args.anonymous_fallback
+            and method == "GET"
+            and not args.paginate
+            and target_platform == PLATFORM_GITHUB
+            and urllib.parse.urlsplit(path_arg).scheme == "http"
+            and is_readable_address(path_arg)
+        ):
             _fail(str(exc), code=EXIT_HOST_DENIED)
+        credential_refused = str(exc)
 
     print(
         f"git-host-api: resolving token for caller={caller!r} platform={target_platform!r}",
@@ -2798,10 +2826,11 @@ def _run(
     anonymous_eligible = (
         method == "GET" and target_platform == PLATFORM_GITHUB and not args.paginate
     )
-    mint_failure: str | None = None
+    mint_failure: str | None = credential_refused
     token: str | None = None
     try:
-        token = _resolve_token(caller, active_provider, repo=call_repo)
+        if credential_refused is None:
+            token = _resolve_token(caller, active_provider, repo=call_repo)
     except CredentialProviderError as exc:
         if anonymous_eligible and args.anonymous_fallback:
             mint_failure = " ".join(str(exc).split())
@@ -2906,7 +2935,10 @@ def _run(
     pre_post_utc = datetime.now(timezone.utc) if is_comment_post and args.verify_comment else None
 
     if mint_failure is not None:
-        status, raw = _anonymous_get(path_arg, call_repo, mint_failure, opener=opener)
+        status, raw = _anonymous_get(
+            path_arg, call_repo, mint_failure, opener=opener,
+            minted=credential_refused is None,
+        )
     else:
         status, raw = request(
             git_host_base, method, path_arg, token,

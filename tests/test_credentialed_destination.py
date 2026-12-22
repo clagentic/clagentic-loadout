@@ -44,6 +44,9 @@ pytestmark = pytest.mark.real_destination_rule
 CONFIGURED = "https://git.example.com"
 HEAD = "a" * 40
 BASE_URL_ENV = "CLAGENTIC_LOADOUT_GIT_HOST_BASE_URL"
+#: A value whose credentials part holds an unencoded "/", and the parts of it.
+UNREADABLE = "http://someone:40917/hidden-part@git.example.com"
+UNREADABLE_PARTS = ("someone", "40917", "hidden-part")
 
 
 class _Recorder(BaseHTTPRequestHandler):
@@ -379,8 +382,12 @@ def test_a_host_the_config_names_receives_the_request(key, ctx, server, capsys):
         ({}, "it names no git host"),
         ({"forgejo": {"base_url": "http://127.0.0.1:9"}}, "127.0.0.1:9 (forgejo.base_url)"),
         ({"forgejo": {"base_url": CONFIGURED}}, f"{CONFIGURED} (forgejo.base_url)"),
+        ({"forgejo": {"base_url": UNREADABLE}}, "the value of forgejo.base_url cannot be read"),
     ],
-    ids=["no config file", "no git host", "same host, another port", "names the scheme"],
+    ids=[
+        "no config file", "no git host", "same host, another port", "names the scheme",
+        "unreadable value",
+    ],
 )
 def test_a_refusal_names_the_file_the_key_and_an_example(sections, says, ctx, server, capsys):
     path = ctx.cfg / "config.yaml"
@@ -395,7 +402,7 @@ def test_a_refusal_names_the_file_the_key_and_an_example(sections, says, ctx, se
     err = capsys.readouterr().err
     for expected in (str(path), says, "forgejo.base_url", "base_url: https://git.example.com"):
         assert expected in err
-    assert "hidden-part" not in err
+    assert not [part for part in UNREADABLE_PARTS if part in err]
     assert server.seen == [] and ctx.provider.resolved_for == []
 
 
@@ -430,6 +437,23 @@ H = "git.example.com"
         (_listed(f"https://{H}"), f"http://{H}", False),
         (_listed(f"https://{H}:443"), f"https://{H}", True),
         (_listed(H), f"http://{H}", True),
+        (_base_url(f"http://{H}"), f"http://{H}%23.other.test", False),
+        (_base_url(f"http://{H}"), f"http://{H}%3F.other.test", False),
+        (_base_url(f"http://{H}"), f"http://{H}%5C.other.test", False),
+        (_base_url(f"http://{H}"), f"http://{H}%20.other.test", False),
+        (_base_url(f"http://{H}"), f"http://{H}%01.other.test", False),
+        (_base_url(f"http://{H}"), f"http://{H}\\.other.test", False),
+        (_base_url(f"http://{H}"), f"http://{H} .other.test", False),
+        (_base_url(f"http://{H}"), f"http://{H}\x01.other.test", False),
+        (_base_url(f"http://{H}"), f"http://someone@{H}", False),
+        (_base_url(f"http://{H}"), f"http://someone%40{H}", False),
+        (_base_url(f"http://{H}"), "http://:80", False),
+        (_base_url(f"http://{H}"), f"http://{H}:port", False),
+        # The client ends the authority at a plain "#" or "?".
+        (_base_url(f"http://{H}"), f"http://{H}#.other.test", True),
+        (_base_url(f"http://{H}"), f"http://{H}?.other.test", True),
+        (_base_url(UNREADABLE), f"http://{H}", False),
+        (_listed(UNREADABLE), "http://someone:40917", False),
     ],
 )
 def test_a_configured_entry_accepts_its_scheme_and_port(configured, address, accepted, ctx):
@@ -451,24 +475,63 @@ def test_a_configured_entry_accepts_its_scheme_and_port(configured, address, acc
     assert bool(ctx.provider.resolved_for) == accepted
 
 
-def test_doctor_reports_the_scheme_of_a_configured_entry(ctx):
+@pytest.mark.parametrize(
+    "entry, says, accepted",
+    [
+        (
+            CONFIGURED,
+            f"{CONFIGURED} (forgejo.base_url)",
+            [{"host": "git.example.com", "scheme": "https", "key": "forgejo.base_url"}],
+        ),
+        (UNREADABLE, "the value of forgejo.base_url cannot be read", []),
+    ],
+    ids=["names the scheme", "unreadable value"],
+)
+def test_doctor_reports_the_configured_git_host(entry, says, accepted, ctx):
+    ctx.configure(forgejo={"base_url": entry})
+
     result = check_git_host_destination(config_root=ctx.cfg, env={})
 
-    assert f"{CONFIGURED} (forgejo.base_url)" in result.summary
-    assert result.resolved["accepted"] == [
-        {"host": "git.example.com", "scheme": "https", "key": "forgejo.base_url"}
-    ]
+    assert says in result.summary
+    assert result.resolved["accepted"] == accepted
+    said = f"{result.summary} {result.resolved}"
+    assert not [part for part in UNREADABLE_PARTS if part in said]
 
 
-def test_the_shared_sender_refuses_a_caller_that_skipped_the_rule(ctx, server):
+@pytest.mark.parametrize(
+    "address",
+    [None, f"http://{H}%23.other.test", f"https://{H}%3F.other.test", "http://api.github.com"],
+    ids=["another host", "not a plain host", "not a plain host, https", "GitHub over http"],
+)
+def test_the_shared_sender_refuses_a_caller_that_skipped_the_rule(address, ctx, server):
+    ctx.configure(forgejo={"base_url": H})
+    sent = []
+
+    def opener(req, timeout=15):
+        sent.append(req.full_url)
+        return json_resp(200, {})
+
     with pytest.raises(git_host_api.GitHostApiError) as refused:
-        git_host_api.request(ctx.url, "GET", "/api/v1/user", "dummy-token")
+        git_host_api.request(
+            address or ctx.url, "GET", "/api/v1/user", "dummy-token", opener=opener
+        )
 
     assert refused.value.code == git_host_api.EXIT_HOST_DENIED
-    assert server.seen == []
+    assert sent == [] and server.seen == []
 
 
-def test_a_github_call_needs_no_git_host_in_the_config(ctx, capsys):
+@pytest.mark.parametrize(
+    "scheme, flags, code, header, mints",
+    [
+        ("https", [], 0, "token dummy-token", 1),
+        ("http", [], git_host_api.EXIT_HOST_DENIED, None, 0),
+        ("http", ["--anonymous-fallback"], 0, None, 0),
+    ],
+    ids=["https", "http", "http, read without a credential"],
+)
+def test_a_github_call_needs_https_and_no_git_host_in_the_config(
+    scheme, flags, code, header, mints, ctx, capsys
+):
     (ctx.cfg / "config.yaml").unlink()
     sent = []
 
@@ -476,15 +539,20 @@ def test_a_github_call_needs_no_git_host_in_the_config(ctx, capsys):
         sent.append((req.full_url, req.get_header("Authorization")))
         return json_resp(200, {"login": "someone"})
 
-    code = git_host_api.main(
-        ["--caller", "builder", "GET", "https://api.github.com/user"],
+    url = f"{scheme}://api.github.com/user"
+    result = git_host_api.main(
+        ["--caller", "builder", *flags, "GET", url],
         token_provider=ctx.provider,
         opener=opener,
     )
 
-    assert code == 0
-    assert sent == [("https://api.github.com/user", "token dummy-token")]
-    assert json.loads(capsys.readouterr().out) == {"login": "someone"}
+    captured = capsys.readouterr()
+    assert result == code
+    assert sent == ([(url, header)] if code == 0 else [])
+    assert len(ctx.provider.resolved_for) == mints
+    assert ("use https" in captured.err) == (scheme == "http")
+    if code == 0:
+        assert json.loads(captured.out) == {"login": "someone"}
 
 
 # --- post reads policy through the host API ----------------------------------

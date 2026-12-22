@@ -19,6 +19,7 @@ from clagentic_loadout.push.git_coords import parse_forgejo_coords, read_remote_
 from clagentic_loadout.transport.destination_rule import (
     accepted_destinations,
     is_accepted_destination,
+    unreadable_keys,
 )
 from clagentic_loadout.transport.git_host_api import (
     DEFAULT_GIT_HOST_BASE_URL,
@@ -68,6 +69,9 @@ def check_git_host_destination(
         if accepted
         else "none, so credentialed Forgejo calls are refused"
     )
+    unreadable = unreadable_keys(config_root)
+    for key in unreadable:
+        named += f"; the value of {key} cannot be read, so it names no host"
     summary = f"configured git host: {named}; config file {path}"
     if outside:
         summary = (
@@ -85,6 +89,7 @@ def check_git_host_destination(
                 for entry in accepted
             ],
             "outside": outside,
+            "unreadable": list(unreadable),
         },
     )
 
