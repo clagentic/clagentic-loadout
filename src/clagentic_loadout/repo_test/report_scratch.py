@@ -32,14 +32,17 @@ nothing is stored; the stored run record carries what was verified.
 Residual risk: a stranger who learns the path from the process list can still
 create the report name before the command does. That is caught by the owner check
 unless the stranger runs as the same user as the caller or as a user the command
-itself switched to. A user that a descendant of the command switched to, and
-exited under, between two samples is not seen, which refuses a genuine report
-rather than trusting a forged one. The command's own leader process is sampled
-once more after it exits and before it is reaped, so a leader that drops user and
-exits is seen; on a platform that cannot wait without reaping, that final sample
-is skipped and the leader falls under the same residual. Group-writable reports are accepted, because a default umask of 002 is
-common; members of the report's group could rewrite it in place. Nothing here
-needs root or knows a user name.
+itself switched to. The command's user ids are sampled while it runs, most closely
+when the report appears or changes (see ``process_uids`` for the intervals). A
+descendant that creates the report under another user and exits before the sample
+that follows it is not seen, which refuses a genuine report rather than trusting a
+forged one; so does handing the report, by changing its owner, to a user the
+command was not seen running as. The command's own leader process is sampled once
+more after it exits and before it is reaped, so a leader that drops user and exits
+is seen; on a platform that cannot wait without reaping, that final sample
+is skipped and the leader falls under the same residual. Group-writable reports
+are accepted, because a default umask of 002 is common; members of the report's
+group could rewrite it in place. Nothing here needs root or knows a user name.
 
 Trade-off against the alternatives: a report path inside the repository's own
 tree would touch the consumer's working tree and show up in its status; widening

@@ -628,6 +628,7 @@ def finish_run(
                     run_dir / store.PREPARE_LOG_FILE,
                     timeout_seconds,
                     on_spawn=on_spawn,
+                    watch_uids=False,
                 )
                 prepare_record = {"command": list(prepared.prepare), "exit_code": prepare_outcome.exit_code}
                 problem = _prepare_problem(prepared.prepare, prepare_outcome)
@@ -653,6 +654,10 @@ def finish_run(
                     on_spawn=on_spawn,
                     env=launcher_env(bounded_argv),
                     pass_fds=spawn_fds(bounded_argv),
+                    # A go stream is the runner's own capture: there is no report
+                    # file whose owner is checked.
+                    watch_uids=not go_stream,
+                    report_path=None if go_stream else scratch.junit_path,
                 )
             finally:
                 held.release()

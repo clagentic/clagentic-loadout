@@ -12,13 +12,25 @@ exit without reaping it and takes one final sample from the zombie's /proc entry
 so the user id a leader exits with is always seen. Where the platform cannot wait
 without reaping, the leader is sampled on the ticks only.
 
-The host-wide scan for new session members is the expensive part, so its interval
-backs off while the session is stable: every scan that finds nothing new doubles
-the wait up to a ceiling, and any new process or user id resets it. Processes
-already known are re-checked every fast tick, so a user switch by a known process
-is seen at the fast interval. What can still be missed is a non-leader descendant
-that changes user id and exits between ticks, or that is born and switches user
-within one backed-off interval, with nothing else changing.
+Only the report's owner check depends on the sampling, so the closest look is
+taken when the report is written. The watcher is told the report's path and makes
+one lstat of it about every 4 ms. When the file appears, or its owner, size or
+modification time changes, it takes a full sample at once, the host-wide search
+included, and keeps sampling at the fast intervals until the file's owner is a
+user id it has seen (or the caller's), or it is stopped. The file is never
+followed or opened, and its owner is only compared: it is never added to the user
+ids seen.
+
+Otherwise both passes back off while the session is stable: every pass that finds
+nothing new doubles its wait up to a ceiling, and a new process, a new user id or
+a change of the report file resets both. The re-check of processes already known
+goes from 1 ms to 100 ms, and the host-wide search for new session members from
+4 ms to 100 ms. What can still be missed is a non-leader descendant that creates
+the report under another user and exits before the next tick and the sample that
+follows it; a process that switches user and exits without touching the report,
+on which no check depends; and a process that wrote nothing under its new user
+but handed a file over by changing its owner, which is refused unless that user
+was seen.
 """
 
 from __future__ import annotations
@@ -29,12 +41,17 @@ import time
 from pathlib import Path
 
 _PROC = Path("/proc")
+# The report is looked at this often: one lstat costs little enough to keep up for
+# a whole run, and a writer that stays alive for tens of milliseconds is seen.
+_TICK = 0.004
+# Fast intervals, used while something is changing.
 _INTERVAL = 0.001
 _FULL_SCAN_MIN = 0.004
+# Ceilings of the backed-off intervals. A known process costs two /proc reads a
+# pass and the host-wide search one system call per process on the host, so at
+# these a stable session costs a few percent of a core at most.
+_INTERVAL_MAX = 0.1
 _FULL_SCAN_MAX = 0.1
-# Fields of /proc/<pid>/stat after the parenthesised command name: state, ppid,
-# pgrp, session.
-_SESSION_FIELD = 3
 
 
 def _uids_of(pid: int) -> set[int]:
@@ -54,16 +71,11 @@ def _uids_of(pid: int) -> set[int]:
 
 
 def _session_of(pid: int) -> int | None:
+    # The system call, not /proc/<pid>/stat: the search asks this of every process
+    # on the host, and reading a file for each costs about ten times as much.
     try:
-        stat = (_PROC / str(pid) / "stat").read_text()
+        return os.getsid(pid)
     except OSError:
-        return None
-    # The command name may contain spaces and parentheses; the rest starts after
-    # the last closing parenthesis.
-    fields = stat.rpartition(")")[2].split()
-    try:
-        return int(fields[_SESSION_FIELD])
-    except (IndexError, ValueError):
         return None
 
 
@@ -77,12 +89,18 @@ def _session_members(session: int) -> list[int]:
 
 class UidWatcher:
     """Collects the user ids of the processes in the session led by *leader_pid*
-    until stopped."""
+    until stopped. *report_path*, when given, is where the command is expected to
+    write its report."""
 
-    def __init__(self, leader_pid: int) -> None:
+    def __init__(self, leader_pid: int, report_path: Path | None = None) -> None:
         self._leader = leader_pid
         self._uids: set[int] = set()
         self._known: set[int] = {leader_pid}
+        self._report = report_path
+        self._report_state: tuple[int, int, int] | None = None
+        self._own_uids = frozenset({os.getuid(), os.geteuid()})
+        self._known_wait = _INTERVAL
+        self._next_known = 0.0
         self._scan_wait = _FULL_SCAN_MIN
         self._next_scan = 0.0
         self._stop = threading.Event()
@@ -115,7 +133,30 @@ class UidWatcher:
         self._uids |= found
         return new
 
+    def _awaiting_owner(self) -> bool:
+        """True while the report belongs to a user id that has not been seen."""
+        state = self._report_state
+        return state is not None and state[0] not in self._uids and state[0] not in self._own_uids
+
+    def _look_at_report(self) -> None:
+        """One lstat of the report path; a report that appeared or changed makes a
+        full sample due at once."""
+        if self._report is None:
+            return
+        try:
+            info = os.lstat(self._report)
+        except OSError:
+            self._report_state = None
+            return
+        state = (info.st_uid, info.st_size, info.st_mtime_ns)
+        if state != self._report_state:
+            self._report_state = state
+            self._known_wait, self._next_known = _INTERVAL, 0.0
+            self._scan_wait, self._next_scan = _FULL_SCAN_MIN, 0.0
+
     def _sample(self) -> None:
+        """Re-check the known processes, and search the host for new ones when
+        that search is due; then set when each is due next."""
         changed = False
         for pid in list(self._known):
             # A pid can be reused by an unrelated process after its child exits;
@@ -130,20 +171,26 @@ class UidWatcher:
             # stable, so scan for new members on this tick.
             self._scan_wait = _FULL_SCAN_MIN
             self._next_scan = now
-        if now < self._next_scan:
-            return
-        for pid in _session_members(self._leader):
-            if pid not in self._known:
-                self._known.add(pid)
-                self._record(pid)
-                changed = True
-        self._scan_wait = _FULL_SCAN_MIN if changed else min(self._scan_wait * 2, _FULL_SCAN_MAX)
-        self._next_scan = now + self._scan_wait
+        if now >= self._next_scan:
+            for pid in _session_members(self._leader):
+                if pid not in self._known:
+                    self._known.add(pid)
+                    self._record(pid)
+                    changed = True
+            fast = changed or self._awaiting_owner()
+            self._scan_wait = _FULL_SCAN_MIN if fast else min(self._scan_wait * 2, _FULL_SCAN_MAX)
+            self._next_scan = now + self._scan_wait
+        fast = changed or self._awaiting_owner()
+        self._known_wait = _INTERVAL if fast else min(self._known_wait * 2, _INTERVAL_MAX)
+        self._next_known = now + self._known_wait
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            self._sample()
-            time.sleep(_INTERVAL)
+            self._look_at_report()
+            if time.monotonic() >= min(self._next_known, self._next_scan):
+                self._sample()
+            due = min(self._next_known, self._next_scan) - time.monotonic()
+            time.sleep(min(max(due, _INTERVAL), _TICK))
 
 
 __all__ = ["UidWatcher"]

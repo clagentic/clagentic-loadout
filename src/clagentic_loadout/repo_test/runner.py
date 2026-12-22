@@ -8,7 +8,9 @@ code.
 
 from __future__ import annotations
 
+import math
 import os
+import select
 import signal
 import subprocess
 import time
@@ -35,7 +37,11 @@ class CommandOutcome:
     timed_out: bool = False
 
 
+# How often the exit is polled for where it cannot be waited on through a pidfd.
 _EXIT_POLL = 0.002
+# The longest single block on a pidfd, so a signal handler that did not interrupt
+# it still runs soon.
+_EXIT_BLOCK_MAX = 0.5
 
 
 def _plain_wait(proc: subprocess.Popen[bytes], timeout_seconds: float | None) -> tuple[bool, bool, int | None]:
@@ -45,29 +51,58 @@ def _plain_wait(proc: subprocess.Popen[bytes], timeout_seconds: float | None) ->
         return False, False, None
 
 
+def _exit_poller(pid: int) -> tuple[int, select.poll] | None:
+    """A pidfd of *pid* and a poll object that wakes when it exits, or None where
+    the platform or this process cannot have one."""
+    if not (hasattr(os, "pidfd_open") and hasattr(select, "poll")):
+        return None
+    try:
+        fd = os.pidfd_open(pid)
+    except OSError:
+        return None
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    return fd, poller
+
+
 def _await_exit(proc: subprocess.Popen[bytes], timeout_seconds: float | None) -> tuple[bool, bool, int | None]:
     """Wait for *proc* to exit. Returns (exited, held, code): *held* is True when
     the leader has exited but is not yet reaped, so its pid cannot belong to any
     other process and its /proc entry still shows its final user ids.
 
-    Where the platform lacks waitid or WNOWAIT, or the child cannot be waited on
-    without reaping it, this falls back to a plain wait and *held* is False."""
+    The wait blocks on a pidfd where there is one and polls otherwise. Where the
+    platform lacks waitid or WNOWAIT, or the child cannot be waited on without
+    reaping it, this falls back to a plain wait and *held* is False."""
     if not (hasattr(os, "waitid") and hasattr(os, "WNOWAIT") and hasattr(os, "WNOHANG")):
         return _plain_wait(proc, timeout_seconds)
     flags = os.WEXITED | os.WNOWAIT | os.WNOHANG
     deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
-    while True:
-        try:
-            if os.waitid(os.P_PID, proc.pid, flags) is not None:
-                return True, True, None
-        except OSError:
-            # ECHILD (child not waitable) or ENOSYS/EINVAL (WNOWAIT unsupported):
-            # either way the plain wait gets only the time not already spent.
-            remaining = None if deadline is None else max(deadline - time.monotonic(), 0)
-            return _plain_wait(proc, remaining)
-        if deadline is not None and time.monotonic() >= deadline:
-            return False, False, None
-        time.sleep(_EXIT_POLL)
+    exit_poller = _exit_poller(proc.pid)
+    woken = False
+    try:
+        while True:
+            try:
+                if os.waitid(os.P_PID, proc.pid, flags) is not None:
+                    return True, True, None
+            except OSError:
+                # ECHILD (child not waitable) or ENOSYS/EINVAL (WNOWAIT unsupported):
+                # either way the plain wait gets only the time not already spent.
+                remaining = None if deadline is None else max(deadline - time.monotonic(), 0)
+                return _plain_wait(proc, remaining)
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return False, False, None
+            if exit_poller is None or woken:
+                # A pidfd that reads as exited while the child cannot be waited on
+                # yet would otherwise spin.
+                time.sleep(_EXIT_POLL)
+                woken = False
+            else:
+                block = _EXIT_BLOCK_MAX if remaining is None else min(remaining, _EXIT_BLOCK_MAX)
+                woken = bool(exit_poller[1].poll(math.ceil(block * 1000)))
+    finally:
+        if exit_poller is not None:
+            os.close(exit_poller[0])
 
 
 def run_command(
@@ -79,12 +114,16 @@ def run_command(
     on_spawn: Callable[[int], None] | None = None,
     env: Mapping[str, str] | None = None,
     pass_fds: Sequence[int] = (),
+    watch_uids: bool = True,
+    report_path: Path | None = None,
 ) -> CommandOutcome:
     """Run *argv*. Its combined output goes to *log_path*; when *stdout_path* is
     given, its standard output goes there instead and only its standard error is
     left in the log. *on_spawn* is called with the command's pid (also its process
     group and session id) once it has started. *env* is the process environment
-    (default: the caller's); *pass_fds* are the descriptors the command inherits."""
+    (default: the caller's); *pass_fds* are the descriptors the command inherits.
+    *watch_uids* False samples no user ids, for a command whose output has no owner
+    to check; *report_path* is where the command is expected to write its report."""
     try:
         with open(log_path, "wb") as log, (
             open(stdout_path, "wb") if stdout_path is not None else nullcontext(None)
@@ -99,8 +138,9 @@ def run_command(
                 start_new_session=True,
                 pass_fds=tuple(pass_fds),
             )
-            watcher = UidWatcher(proc.pid)
-            watcher.start()
+            watcher = UidWatcher(proc.pid, report_path) if watch_uids else None
+            if watcher is not None:
+                watcher.start()
             stopped = False
             try:
                 if on_spawn is not None:
@@ -113,11 +153,12 @@ def run_command(
                     problem = f"timed out after {timeout_seconds} seconds"
                     if not tree_ended:
                         problem += "; part of the command's process tree could not be ended"
-                    return CommandOutcome(None, problem, watcher.stop(), timed_out=True)
+                    seen = frozenset() if watcher is None else watcher.stop()
+                    return CommandOutcome(None, problem, seen, timed_out=True)
                 # The leader is still a zombie here, so this last sample reads only
                 # its own pid before it can be reused.
                 stopped = True
-                uids = watcher.stop(sample_leader_last=held)
+                uids = frozenset() if watcher is None else watcher.stop(sample_leader_last=held)
                 code = proc.wait()
             except BaseException:
                 # A termination signal, an interrupt or a failure while waiting:
@@ -127,7 +168,7 @@ def run_command(
                     proc.wait()
                 raise
             finally:
-                if not stopped:
+                if not stopped and watcher is not None:
                     watcher.stop()
     except FileNotFoundError:
         # Popen raises this for a missing working directory as well as a missing
