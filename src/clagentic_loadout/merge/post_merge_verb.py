@@ -641,7 +641,7 @@ def _run(
         _fail(
             f"the host reports no full merge commit for PR #{args.pr_number} in "
             f"{owner}/{repo} (got {known_merged_sha!r}), so --restore has no "
-            "commit to give the restore steps as {{merged_sha}}",
+            "commit to give the restore steps as {merged_sha}",
             code=EXIT_GATE_FACT_UNAVAILABLE,
         )
 
