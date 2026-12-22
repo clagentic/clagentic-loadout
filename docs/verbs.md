@@ -2772,10 +2772,22 @@ entry's name and argv (each checkout has its own), and is kept under
 key's `.lock` file beside the pointer while it reads, starts and retires, so concurrent calls
 start one run; the kernel releases it when the call ends or dies, and the run does not hold it.
 A call that cannot take the lock within 135 seconds exits `38` and says so. The lock file is left
-in place. A call at another head, tree or entry starts a fresh run. A dirty checkout
-starts no run, exit `38`: a run of it would record a dirty tree and never be accepted.
-The test run's store is read with the entry's child environment (`env_passthrough` applies), so
-name `CLAGENTIC_LOADOUT_TEST_REPORTS_DIR` there when it is overridden.
+in place. A call at another head, tree or entry starts a fresh run.
+
+A dirty checkout starts no run, because a run of it would record a dirty tree and never be
+accepted. What the call does depends on its path:
+
+- **Create path.** With a bot identity resolved, unstaged changes to tracked files stop the push
+  before any check, exit `36`. Otherwise an entry with no run recorded for the key exits `38`. An
+  entry that has one reads it as below: that run is of the head being pushed.
+- **`--update-pr`.** Every `push.verify` check is skipped on a dirty checkout, detached entries
+  included; no run is started or read, the skip is stated, and the update goes on.
+
+The run is started, and its store read, with the entry's child environment (`env_passthrough`
+applies), so name `CLAGENTIC_LOADOUT_TEST_REPORTS_DIR` there when it is overridden. The start also
+gets `CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`, each
+only when set, so that the run is [placed](repo-test.md#starting-a-detached-supervisor-in-its-own-scope)
+as for any other `--detach`.
 
 The next call reads the run through the test store:
 

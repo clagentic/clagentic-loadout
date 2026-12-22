@@ -77,6 +77,7 @@ from clagentic_loadout.push.push_redaction import redact_then_bound
 from clagentic_loadout.push.verify_config import VerifyEntry
 from clagentic_loadout.push.verify_run import VerificationFailedError, VerifyResult
 from clagentic_loadout.repo_test import store as test_store
+from clagentic_loadout.repo_test.detach import PLACEMENT_ENV_VARS
 from clagentic_loadout.repo_test.exits import EXIT_TESTS_FAILED
 from clagentic_loadout.repo_test.spec import MODE_FILES, MODE_TIER, RUN_MODES
 from clagentic_loadout.review.atomic_io import (
@@ -464,7 +465,7 @@ def _obtain_pointer(
     ctx: DetachedContext,
     path: Path,
     digest: str,
-    child_env: Mapping[str, str],
+    start_env: Mapping[str, str],
 ) -> tuple[dict[str, Any] | str | None, str | None]:
     """(pointer, started run id): the key's pointer, or the run started and recorded
     when it has none. Exactly one of the two is set; a pointer that cannot be read is
@@ -479,7 +480,7 @@ def _obtain_pointer(
             "head; commit or remove them",
             retired=False,
         )
-    run_id = _start(entry, ctx, child_env)
+    run_id = _start(entry, ctx, start_env)
     try:
         _write_pointer(path, ctx, entry, digest, run_id)
     except OSError as exc:
@@ -520,8 +521,10 @@ def resolve_entry(
         raise _refuse(entry, ctx, None, "not started", str(exc), retired=False) from exc
     digest = entry_digest(entry)
     path = _pointer_path(root, ctx, digest)
+    # Only the start gets these: they decide where the run is placed.
+    start_env = {**child_env, **{name: source[name] for name in PLACEMENT_ENV_VARS if name in source}}
     with _key_lock(path, entry, ctx):
-        return _resolve_locked(entry, ctx, path, digest, reports, child_env)
+        return _resolve_locked(entry, ctx, path, digest, reports, start_env)
 
 
 def _resolve_locked(
@@ -530,10 +533,10 @@ def _resolve_locked(
     path: Path,
     digest: str,
     reports: Path,
-    child_env: Mapping[str, str],
+    start_env: Mapping[str, str],
 ) -> VerifyResult:
     """`resolve_entry` for the key of *path*, under its lock."""
-    pointer, started = _obtain_pointer(entry, ctx, path, digest, child_env)
+    pointer, started = _obtain_pointer(entry, ctx, path, digest, start_env)
     if started is not None:
         raise DetachedVerifyPendingError(
             _pending_message([(entry, started, True)], ctx),

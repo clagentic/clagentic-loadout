@@ -1644,6 +1644,7 @@ def _run_verification_outcome(
     reuse: _ReuseRequest | None = None,
     reused_out: list[VerdictRecord] | None = None,
     repo: str | None = None,
+    head_sha: str | None = None,
 ) -> tuple[str | None, str, str | None]:
     """Run the repo's declared `push.verify` commands (push.verify_run) in
     *project_root* and return (body, outcome, tested sha): *body* with a
@@ -1683,7 +1684,8 @@ def _run_verification_outcome(
 
     An entry declared `detached_recorded` is not waited for: it is started as a
     recorded detached run, or its run is read back (push.detached_verify), before
-    any other check runs. *repo* is the `owner/repo` the run is keyed by.
+    any other check runs. *repo* is the `owner/repo` the run is keyed by, and
+    *head_sha* the head the caller resolved for this call, which the run must be of.
 
     Raises push.verify_config.InvalidVerifyConfigError for malformed config,
     push.verify_run.VerificationFailedError on the first failing check, and
@@ -1731,7 +1733,7 @@ def _run_verification_outcome(
             reuse.head_sha,
         )
     try:
-        precomputed = _resolve_detached_entries(entries, project_root, repo)
+        precomputed = _resolve_detached_entries(entries, project_root, repo, head_sha)
         print(
             f"push: running {len(entries) - len(precomputed)} verification check(s) in {project_root}",
             file=sys.stderr,
@@ -1751,7 +1753,7 @@ def _run_verification_outcome(
 
 
 def _resolve_detached_entries(
-    entries: Sequence[VerifyEntry], project_root: Path, repo: str | None
+    entries: Sequence[VerifyEntry], project_root: Path, repo: str | None, head_sha: str | None
 ) -> dict[str, VerifyResult]:
     """The passed result of every `detached_recorded` entry, read from its recorded
     run (started first when none exists); empty when no entry is detached. Raises
@@ -1759,7 +1761,6 @@ def _resolve_detached_entries(
     or cannot stand."""
     if not any(entry.detached_recorded for entry in entries):
         return {}
-    head_sha = _checkout_head_sha(project_root)
     tree_sha = _tree_sha_of(project_root, head_sha) if head_sha else None
     if head_sha is None or tree_sha is None:
         _fail(
@@ -2821,7 +2822,7 @@ def _run_update_pr(
                         args.base,
                     ),
                     reuse=reuse, reused_out=reused_records,
-                    repo=f"{owner}/{repo}",
+                    repo=f"{owner}/{repo}", head_sha=tested_head,
                 )
             except VerificationFailedError:
                 # The checkout is the PR head, so a failing run is a measurement
@@ -3259,7 +3260,7 @@ def _run_create_pr(
                 token=token, temp_parent=temp_parent,
             ),
             reused_out=reused_records,
-            repo=f"{owner}/{repo}",
+            repo=f"{owner}/{repo}", head_sha=verified_head,
         )
 
     # The push never forces (no --force, no --force-with-lease): a branch that

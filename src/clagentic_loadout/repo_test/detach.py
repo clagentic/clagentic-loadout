@@ -64,6 +64,10 @@ _SUPERVISOR_MODULE = "clagentic_loadout.repo_test.detach"
 DETACH_SCOPE_ENV_VAR = "CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE"
 CONFIG_KEY_DETACH_SCOPE = "detach_scope"
 _SCOPE_COMMAND = "systemd-run"
+#: The variables of a caller that decide where its detached supervisor is placed: the
+#: scope switch, and what a user-level scope command needs to reach its manager. A caller
+#: that starts a detached run under a restricted environment passes these on.
+PLACEMENT_ENV_VARS = (DETACH_SCOPE_ENV_VAR, "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 # How long to watch a scope command for a failure to start the supervisor.
 _SCOPE_START_SECONDS = 10.0
 _STDERR_TAIL_LINES = 5

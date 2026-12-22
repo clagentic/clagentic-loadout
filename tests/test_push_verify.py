@@ -1526,6 +1526,12 @@ if hang.exists():
 # Widens the start so concurrent callers overlap.
 if (root.parent / "stand-in-delay").exists():
     time.sleep(1.5)
+(root.parent / "stand-in-env.json").write_text(json.dumps({
+    name: os.environ[name] for name in (
+        "CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE", "XDG_RUNTIME_DIR",
+        "DBUS_SESSION_BUS_ADDRESS", "LOADOUT_UNRELATED_VARIABLE",
+    ) if name in os.environ
+}))
 run_pid = os.getppid()
 # A run that outlives the push, keeping every descriptor it was handed.
 if (root.parent / "stand-in-supervisor").exists():
@@ -1698,6 +1704,17 @@ def _lock_is_a_symlink(test, monkeypatch) -> None:
     lock = test._lock_file()
     lock.parent.mkdir(parents=True)
     lock.symlink_to(test.repo.parent / "elsewhere")
+
+
+#: What the pushing process has set of the variables that place a detached run.
+_PLACEMENT_ENV = {
+    "all-set": {
+        "CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE": "true",
+        "XDG_RUNTIME_DIR": "/run/user/1000",
+        "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+    },
+    "none-set": {},
+}
 
 
 #: What makes a first call start no run: (the setup, text the refusal carries).
@@ -1893,13 +1910,33 @@ class TestDetachedRecorded:
     def test_concurrent_first_calls_start_one_run(self, monkeypatch):
         self._declare()
         (self.reports.parent / "stand-in-delay").touch()
+        # The run's process is its own, so it stays alive whichever caller exits first.
+        (self.reports.parent / "stand-in-supervisor").touch()
 
-        callers = [self._caller(monkeypatch) for _ in range(2)]
-        outputs = [caller.communicate(timeout=60) for caller in callers]
+        try:
+            callers = [self._caller(monkeypatch) for _ in range(2)]
+            outputs = [caller.communicate(timeout=60) for caller in callers]
 
-        assert len(self._starts()) == 1, outputs
-        (run_dir,) = self.reports.iterdir()
-        assert [out.strip() for out, _err in outputs] == [run_dir.name] * 2, outputs
+            assert len(self._starts()) == 1, outputs
+            (run_dir,) = self.reports.iterdir()
+            assert [out.strip() for out, _err in outputs] == [run_dir.name] * 2, outputs
+        finally:
+            for record in self.reports.glob("*/provenance.json"):
+                os.kill(json.loads(record.read_text())["process"]["pid"], signal.SIGKILL)
+
+    @pytest.mark.parametrize("name", list(_PLACEMENT_ENV))
+    def test_a_started_run_gets_the_placement_variables_that_are_set(self, monkeypatch, name):
+        for variable in _PLACEMENT_ENV["all-set"]:
+            monkeypatch.delenv(variable, raising=False)
+        for variable, value in _PLACEMENT_ENV[name].items():
+            monkeypatch.setenv(variable, value)
+        monkeypatch.setenv("LOADOUT_UNRELATED_VARIABLE", "kept-out")
+        self._declare()
+
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+
+        started = json.loads((self.reports.parent / "stand-in-env.json").read_text())
+        assert started == _PLACEMENT_ENV[name]
 
     def test_a_holder_killed_before_its_pointer_does_not_block(self, monkeypatch):
         self._declare()
@@ -1997,6 +2034,16 @@ def _restore_tracked(repo) -> None:
     (repo / "feature.txt").write_text("work\n")
 
 
+def _add_hidden_untracked(repo) -> None:
+    _git_out(repo, "config", "status.showUntrackedFiles", "no")
+    (repo / "added.txt").write_text("new\n")
+
+
+def _remove_hidden_untracked(repo) -> None:
+    (repo / "added.txt").unlink()
+    _git_out(repo, "config", "--unset", "status.showUntrackedFiles")
+
+
 #: What changes in the checkout under a real recorded run, and is put back before the
 #: second call: (when, the change, the undo, what the run's problem says or None for a
 #: run that stays clean).
@@ -2014,6 +2061,10 @@ _CHANGED_UNDER_RUN = {
         "running",
         lambda repo: (repo / "added.txt").write_text("new\n"),
         lambda repo: (repo / "added.txt").unlink(),
+        "uncommitted changes, seen after the command ended",
+    ),
+    "untracked-file-hidden-by-the-repo-config": (
+        "running", _add_hidden_untracked, _remove_hidden_untracked,
         "uncommitted changes, seen after the command ended",
     ),
     "head-moved-by-a-commit": (
@@ -2035,6 +2086,7 @@ def _until_run(reports, run_id, condition) -> test_store.RunRecord:
         time.sleep(0.05)
 
 
+@pytest.mark.usefixtures("processes_ended")
 class TestDetachedRunOfAChangedCheckout(TestDetachedRecorded):
     """The same push entry over the real test verb: a checkout that changed while its
     run waited or ran is not accepted, even once it is put back."""
@@ -2044,6 +2096,7 @@ class TestDetachedRunOfAChangedCheckout(TestDetachedRecorded):
     test_second_call_reads_the_recorded_run = None
     test_each_checkout_has_its_own_pointer = None
     test_concurrent_first_calls_start_one_run = None
+    test_a_started_run_gets_the_placement_variables_that_are_set = None
     test_a_holder_killed_before_its_pointer_does_not_block = None
     test_the_lock_is_free_while_the_run_goes_on = None
     test_a_refused_first_call_starts_no_run = None
