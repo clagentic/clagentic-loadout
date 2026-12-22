@@ -186,7 +186,8 @@ def _report_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print a JSON list with one record per failed test case, in report order: id, kind "
         "(failure or error), message and a text excerpt, each redacted and size-capped (a cut "
-        "value ends with a marker stating the characters dropped). A run with no failed case "
+        "value keeps its start and its end, with a marker stating the characters dropped in "
+        "the middle). A run with no failed case "
         "prints an empty list. If the total cap is reached, a last record without an id gives "
         "omitted_cases.",
     )
