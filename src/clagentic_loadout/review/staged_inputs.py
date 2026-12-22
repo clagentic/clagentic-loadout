@@ -9,7 +9,8 @@ copies each named file byte for byte under a fixed name into a staging directory
 computes (never one the caller chooses), and writes a manifest of each copy's size and
 sha256. `post` then opens only that computed directory. It takes every entry from one
 opened descriptor that is checked (regular file, no symlink, one link, owned by the
-effective user) before a byte is read, and checks the bytes against the manifest.
+effective user) before a byte is read, and checks the bytes against the manifest. Its
+inputs are parsed from those verified bytes in memory.
 
 The seven inputs and the fixed name each is staged under::
 
@@ -29,14 +30,12 @@ written; 7 the caller is not the attested identity.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import json
 import os
 import shutil
 import stat
-import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -60,7 +59,6 @@ from clagentic_loadout.transport.body_env import resolve_staging_dir
 MANIFEST_NAME = "manifest.json"
 MANIFEST_SCHEMA = 1
 STAGE_COMMAND = "loadout-review stage-inputs"
-_FILE_MODE = 0o600
 
 
 @dataclass(frozen=True)
@@ -199,10 +197,15 @@ def _read_source(flag: str, raw: str) -> bytes:
     regular file."""
     path = Path(raw).expanduser()
     try:
-        with open(path, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        # Non-blocking, so opening a FIFO with no writer returns and is refused below.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise Refused(f"{flag} {str(path.resolve())!r} is not a regular file")
-            return handle.read()
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                return handle.read()
+        finally:
+            os.close(fd)
     except OSError as exc:
         raise Refused(f"cannot read {flag} {str(path.resolve())!r}: {exc}") from exc
 
@@ -336,29 +339,9 @@ def remove_staged_inputs(
     shutil.rmtree(staged_inputs_dir(caller, repo, pr, env=env), ignore_errors=True)
 
 
-@contextlib.contextmanager
-def materialized(inputs: Mapping[str, bytes]) -> Iterator[dict[str, Path]]:
-    """Write the verified bytes of *inputs* into a private directory of this process
-    (mode 0700, files 0600, removed on exit) and yield each input's path. The paths are
-    ours, never the caller's, so the readers that take a path never reopen anything a
-    caller can swap."""
-    with tempfile.TemporaryDirectory(prefix="loadout-review-inputs-") as scratch:
-        paths: dict[str, Path] = {}
-        for name, data in inputs.items():
-            path = Path(scratch) / name
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, _FILE_MODE)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(data)
-            paths[name] = path
-        yield paths
-
-
-def apply_paths(args: argparse.Namespace, paths: Mapping[str, Path]) -> None:
-    """Point each input's argparse attribute at its materialized path (None when it was
-    not staged), so the readers behind `post` see the staged copy and nothing else."""
-    for item in INPUTS:
-        path = paths.get(item.name)
-        setattr(args, item.dest, str(path) if path is not None else None)
+def input_label(name: str) -> str:
+    """How an error message names a staged input: by its fixed name, never a path."""
+    return f"staged input {name!r}"
 
 
 __all__ = [
@@ -368,9 +351,8 @@ __all__ = [
     "StagedInput",
     "StagedInputError",
     "add_stage_inputs_parser",
-    "apply_paths",
+    "input_label",
     "load_staged_inputs",
-    "materialized",
     "named_path_refusal",
     "remove_staged_inputs",
     "run_stage_inputs",

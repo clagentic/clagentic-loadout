@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import stat
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -73,7 +76,8 @@ class World:
         }
         return {
             "findings": ("--findings", self.write("findings.json", document)),
-            "dropped": ("--dropped", self.write("dropped.json", [])),
+            # The empty documents differ in their bytes, so each input can be told apart.
+            "dropped": ("--dropped", self.write("dropped.json", "[]\n", text=True)),
             "scanner_input": (
                 "--scanner-input",
                 self.write("scanners.json", {
@@ -88,8 +92,10 @@ class World:
             "reject_justification": (
                 "--reject-justification-file", self.write("reason.txt", reason + "\n", text=True),
             ),
-            "state": ("--state-file", self.write("state.json", {})),
-            "resolved_findings": ("--resolved-findings", self.write("resolved.json", [])),
+            "state": ("--state-file", self.write("state.json", "{}\n\n", text=True)),
+            "resolved_findings": (
+                "--resolved-findings", self.write("resolved.json", "[]\n\n\n", text=True),
+            ),
         }
 
     def _main(self, argv, capsys):
@@ -153,10 +159,14 @@ def world(tmp_path, monkeypatch) -> World:
 INPUT_NAMES = [item.name for item in staged_inputs.INPUTS]
 
 
+#: Row names that say more than the input's own name.
+ROW_IDS = {"reject_justification": "a reject reason is read only from the staged input"}
+
+
 class TestAPathNamedToPost:
     """A path given to `post` for any staged input is not read and is refused."""
 
-    @pytest.mark.parametrize("name", INPUT_NAMES)
+    @pytest.mark.parametrize("name", INPUT_NAMES, ids=lambda name: ROW_IDS.get(name, name))
     def test_a_named_input_is_refused_naming_the_staging_step_and_posts_nothing(
         self, world, capsys, name
     ):
@@ -171,23 +181,64 @@ class TestAPathNamedToPost:
         assert flag in err and staged_inputs.STAGE_COMMAND in err
         assert world.host.requests == [] and world.host.posted == []
 
-    def test_a_reject_reason_is_read_only_from_the_staged_input(self, world, capsys):
+
+#: Where `_record_open` collects (path, bytes) pairs; None while nothing is being watched.
+_opened: list[tuple[str, bytes | None]] | None = None
+
+
+def _record_open(event, args):
+    """Audit hook: every file opened by any route (`open`, `os.open`, pathlib)."""
+    global _opened
+    if event != "open" or _opened is None or isinstance(args[0], int):
+        return
+    watched, _opened = _opened, None  # the read below opens the file too
+    try:
+        path = os.fsdecode(args[0])
+        data = None
+        if os.path.exists(path) and stat.S_ISREG(os.stat(path).st_mode):
+            data = Path(path).read_bytes()
+        watched.append((path, data))
+    finally:
+        _opened = watched
+
+
+sys.addaudithook(_record_open)
+
+
+class TestPostKeepsTheVerifiedBytesInMemory:
+    """Inputs are parsed from the verified bytes: once the staged set is loaded, `post`
+    opens no file for any of them, neither the staged one nor a copy."""
+
+    @pytest.mark.parametrize("name", INPUT_NAMES)
+    def test_no_file_is_opened_for_an_input_after_the_set_is_loaded(
+        self, world, capsys, monkeypatch, name
+    ):
         files = world.inputs()
-        named = world.write("named.txt", OTHER_TEXT + "\n", text=True)
-        # The reason is named by path, as before; the staged set holds a different one.
-        argv = [part for flag, path in files.values() for part in (flag, path)]
-        argv[argv.index(files["reject_justification"][1])] = named
+        assert world.stage(files, capsys)[0] == 0
+        source = Path(files[name][1])
+        data = source.read_bytes()
+        load = staged_inputs.load_staged_inputs
+        opened: list[tuple[str, bytes | None]] = []
 
-        code, _, err = world.post(capsys, *argv)
+        def load_then_watch(*args, **kwargs):
+            global _opened
+            inputs = load(*args, **kwargs)
+            _opened = opened
+            return inputs
 
-        assert code == review_cli.EXIT_USAGE and "--reject-justification-file" in err
-        assert world.host.posted == []
-
-        assert world.stage(world.inputs(), capsys)[0] == 0
-        code, result, err = world.post(capsys)
+        monkeypatch.setattr(staged_inputs, "load_staged_inputs", load_then_watch)
+        try:
+            code, _, err = world.post(capsys)
+        finally:
+            global _opened
+            _opened = None
 
         assert code == 0, err
-        assert STAGED_REASON in world.host.last_body and OTHER_TEXT not in world.host.last_body
+        assert opened, "the watch saw no open at all"
+        assert [
+            path for path, seen in opened
+            if Path(path).name in (name, source.name) or seen == data
+        ] == []
 
 
 class TestStagedInputsArePosted:
@@ -297,23 +348,49 @@ class TestAStagedSetThatChanged:
         assert world.host.posted == []
 
 
+def _fifo(world) -> str:
+    path = world.root / "pipe"
+    os.mkfifo(path)
+    return str(path)
+
+
+#: What cannot be staged: (input, how to make the path named for it).
+UNSTAGEABLE = {
+    "missing": ("dropped", lambda world: str(world.root / "missing.json")),
+    "directory": ("state", lambda world: str(world.root)),
+    "fifo": ("dropped", _fifo),
+}
+
+
+class _Blocked(BaseException):
+    """Raised by the alarm; not an Exception, so no handler in the verb absorbs it."""
+
+
+@pytest.fixture
+def bounded():
+    """Fail, rather than hang the suite, when a verb blocks on a file it opened."""
+
+    def expire(signum, frame):
+        raise _Blocked("the verb blocked on a named file")
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.alarm(20)
+    yield
+    signal.alarm(0)
+    signal.signal(signal.SIGALRM, previous)
+
+
 class TestStageInputs:
-    def test_a_file_that_cannot_be_read_stages_nothing(self, world, capsys):
+    @pytest.mark.parametrize("row", UNSTAGEABLE)
+    def test_a_path_that_cannot_be_staged_stages_nothing(self, world, capsys, bounded, row):
+        name, make = UNSTAGEABLE[row]
         files = world.inputs()
-        files["dropped"] = ("--dropped", str(world.root / "missing.json"))
+        flag = files[name][0]
+        files[name] = (flag, make(world))
 
         code, _, err = world.stage(files, capsys)
 
-        assert code == review_cli.EXIT_REFUSED and "--dropped" in err
-        assert not world.staged.exists()
-
-    def test_a_directory_is_not_a_file_to_stage(self, world, capsys):
-        files = world.inputs()
-        files["state"] = ("--state-file", str(world.root))
-
-        code, _, err = world.stage(files, capsys)
-
-        assert code == review_cli.EXIT_REFUSED and "--state-file" in err
+        assert code == review_cli.EXIT_REFUSED and flag in err
         assert not world.staged.exists()
 
     def test_the_findings_are_required(self, world, capsys):

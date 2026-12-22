@@ -81,11 +81,9 @@ def test_a_message_is_one_line_without_fence_syntax():
     assert "\n" not in hit.message and "`" not in hit.message and "~~~" not in hit.message
 
 
-def test_an_unreadable_file_is_refused(tmp_path):
-    path = tmp_path / "s.json"
-    path.write_text("{", encoding="utf-8")
+def test_an_unreadable_document_is_refused():
     with pytest.raises(si.ScannerInputError):
-        si.load_scanner_input(path, reviewed_head=HEAD)
+        si.read_scanner_input(b"{", reviewed_head=HEAD, label="s")
 
 
 def test_ingestion_reads_the_diff_only_when_there_is_a_hit():

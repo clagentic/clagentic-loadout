@@ -60,7 +60,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -188,6 +188,7 @@ from clagentic_loadout.review.resolutions import (
     Resolution,
     ResolutionsError,
     load_resolutions,
+    read_resolutions,
     resolved_entry,
     split_resolved,
 )
@@ -198,7 +199,7 @@ from clagentic_loadout.review.scanner_findings import Ingestion, ingest, merge_i
 from clagentic_loadout.review.scanner_input import (
     ScannerInput,
     ScannerInputError,
-    load_scanner_input,
+    read_scanner_input,
 )
 from clagentic_loadout.review.profile_config import (
     ReviewProfile,
@@ -937,8 +938,21 @@ def _report_outcome(outcome: RunOutcome) -> int:
 
 
 def _load_findings(
-    path: str,
+    path: str, **kwargs: Any
+) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+    """``_parse_findings`` of the file at *path*."""
+    label = f"findings file {path!r}"
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as exc:
+        _fail(f"cannot read {label}: {exc}", EXIT_FINDINGS_INVALID)
+    return _parse_findings(raw, label=label, **kwargs)
+
+
+def _parse_findings(
+    raw: bytes,
     *,
+    label: str,
     owner: str,
     repo: str,
     pr_number: int,
@@ -948,7 +962,7 @@ def _load_findings(
     carry_spec_tag: bool = False,
     carry_class: bool = True,
 ) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
-    """Read a findings file (a `run` output or a bare array) for this PR and
+    """Parse a findings document (a `run` output or a bare array) for this PR and
     return its head SHA, its findings, and the run evidence (commit range and
     engines) a `run` output records, validated by the shared findings
     contract. Severity is optional and matched ignoring case, since a person
@@ -963,9 +977,9 @@ def _load_findings(
     classes gets even from a findings file that carries them."""
     evidence: dict[str, Any] = {}
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        _fail(f"cannot read findings file {path!r}: {exc}", EXIT_FINDINGS_INVALID)
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        _fail(f"cannot read {label}: {exc}", EXIT_FINDINGS_INVALID)
     if isinstance(data, dict):
         head_sha = data.get("head_sha")
         findings = data.get("findings")
@@ -975,14 +989,14 @@ def _load_findings(
         requested = f"{owner}/{repo}"
         if owner_repo.lower() != requested.lower() or data.get("pr_number") != pr_number:
             _fail(
-                f"findings file {path!r} is for {owner_repo}#{data.get('pr_number')}, "
+                f"{label} is for {owner_repo}#{data.get('pr_number')}, "
                 f"but {requested}#{pr_number} was requested",
                 EXIT_FINDINGS_INVALID,
             )
         if head_sha_arg is not None and head_sha_arg != head_sha:
             _fail(
                 f"{head_flag} {head_sha_arg} conflicts with the head SHA {head_sha} recorded "
-                f"in the findings file {path!r}; drop {head_flag} or regenerate the findings",
+                f"in the {label}; drop {head_flag} or regenerate the findings",
                 EXIT_FINDINGS_INVALID,
             )
         evidence = evidence_from_document(data)
@@ -1006,7 +1020,7 @@ def _load_findings(
             EXIT_FINDINGS_INVALID,
         )
     if not isinstance(findings, list):
-        _fail(f"findings in {path!r} must be a JSON array", EXIT_FINDINGS_INVALID)
+        _fail(f"findings in {label} must be a JSON array", EXIT_FINDINGS_INVALID)
     validated: list[dict[str, Any]] = []
     for position, item in enumerate(findings, start=1):
         try:
@@ -1022,20 +1036,20 @@ def _load_findings(
     return head_sha, validated, evidence
 
 
-def _load_dropped(path: str) -> list[dict[str, Any]]:
-    """Read the --dropped file: an array of dropped candidates, or an object
+def _parse_dropped(raw: bytes, *, label: str) -> list[dict[str, Any]]:
+    """Parse the dropped document: an array of dropped candidates, or an object
     holding one under 'dropped'. Field validation (types, one-line fields, no
     fence syntax) is the fence state validator's, run with the rest of the
-    evidence before any I/O; this only settles the file's shape."""
+    evidence before any I/O; this only settles the document's shape."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        _fail(f"cannot read dropped file {path!r}: {exc}", EXIT_FINDINGS_INVALID)
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        _fail(f"cannot read {label}: {exc}", EXIT_FINDINGS_INVALID)
     if isinstance(data, dict):
         data = data.get(KEY_DROPPED)
     if not isinstance(data, list):
         _fail(
-            f"dropped file {path!r} must be a JSON array of dropped candidates "
+            f"{label} must be a JSON array of dropped candidates "
             "(or an object with a 'dropped' array)",
             EXIT_FINDINGS_INVALID,
         )
@@ -1049,6 +1063,42 @@ def _load_resolutions(path: str | None) -> list[Resolution]:
         return load_resolutions(path)
     except ResolutionsError as exc:
         _fail(str(exc), EXIT_FINDINGS_INVALID)
+
+
+def _parse_resolutions(raw: bytes | None, *, label: str) -> list[Resolution]:
+    if raw is None:
+        return []
+    try:
+        return read_resolutions(raw, label=label)
+    except ResolutionsError as exc:
+        _fail(str(exc), EXIT_FINDINGS_INVALID)
+
+
+def _parse_state(
+    raw: bytes, *, label: str, head_sha: str, review_status: str
+) -> dict[str, Any]:
+    """Parse the structured findings state the caller supplies, refusing a key the
+    verb derives itself and anything the fence would not take."""
+    try:
+        state = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        _fail(f"cannot read {label}: {exc}", EXIT_FINDINGS_INVALID)
+    if not isinstance(state, dict):
+        _fail(f"{label} must be a JSON object", EXIT_FINDINGS_INVALID)
+    derived = sorted(set(state) & set(EVIDENCE_KEYS))
+    if derived:
+        _fail(
+            f"{label} carries {derived}, which this verb derives from the findings, the run "
+            "record and --dropped; remove them from the state file",
+            EXIT_FINDINGS_INVALID,
+        )
+    # Validated here as well as when the fence is built, so a bad state file
+    # fails before any I/O instead of after the head re-check.
+    try:
+        normalize_findings_state(state, head_sha=head_sha, review_status=review_status)
+    except ValueError as exc:
+        _fail(f"{label}: {exc}", EXIT_FINDINGS_INVALID)
+    return state
 
 
 def _apply_caller_resolutions(
@@ -1135,7 +1185,7 @@ def _policy_base_for_post(
     if live_base is None or not FULL_SHA_RE.match(live_base):
         return None
     for label, supplied in (
-        (f"the policy base recorded in the findings file {args.findings!r}", recorded),
+        (f"the policy base recorded in the {staged_inputs.input_label('findings')}", recorded),
         ("--base-sha", args.base_sha),
     ):
         if supplied is not None and supplied != live_base:
@@ -1163,16 +1213,16 @@ def _unsafe_status_message(status: str, verdict: Verdict, reasons: list[str]) ->
 
 
 def _spec_inputs(
-    args: argparse.Namespace, config_root
+    args: argparse.Namespace, config_root, coverage_raw: bytes | None
 ) -> tuple[dict[str, Any], spec_review.SpecFacts] | tuple[None, None]:
     """The spec hash and coverage a `post` carries, with the facts of the spec
     they name; ``(None, None)`` when it was given neither. They are given
     together; the spec must be in the specs store and verify against its hash,
     and the coverage must mark each of its acceptance criteria exactly once.
     Checked before any host call."""
-    if args.spec_hash is None and args.spec_coverage is None:
+    if args.spec_hash is None and coverage_raw is None:
         return None, None
-    if args.spec_hash is None or args.spec_coverage is None:
+    if args.spec_hash is None or coverage_raw is None:
         _fail("--spec-hash and --spec-coverage must be given together", EXIT_USAGE)
     if not is_spec_hash(args.spec_hash):
         _fail(
@@ -1187,29 +1237,39 @@ def _spec_inputs(
     except spec_review.SpecReviewError as exc:
         _fail(str(exc), EXIT_SPEC_UNAVAILABLE)
     try:
-        coverage = spec_review.load_coverage(args.spec_coverage, facts.criterion_ids)
+        coverage = spec_review.parse_coverage(
+            coverage_raw, facts.criterion_ids, label=staged_inputs.input_label("spec_coverage")
+        )
     except spec_review.SpecReviewError as exc:
         _fail(str(exc), EXIT_FINDINGS_INVALID)
     return {KEY_SPEC_HASH: args.spec_hash, KEY_SPEC_COVERAGE: coverage}, facts
 
 
-def _reject_reason(args: argparse.Namespace, facts: spec_review.SpecFacts | None) -> str | None:
+def _parse_reason(raw: bytes, *, label: str) -> str:
+    """The reason text of *raw*, one trailing newline removed."""
+    try:
+        # Universal newlines, as a text-mode read of the file staged from would give.
+        text = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8").read()
+    except UnicodeDecodeError as exc:
+        _fail(f"cannot read {label}: {exc}", EXIT_USAGE)
+    return text.removesuffix("\n")
+
+
+def _reject_reason(
+    inline: str | None, staged: bytes | None, facts: spec_review.SpecFacts | None
+) -> str | None:
     """The checked reason the reviewer rejects the docs-only justification, or
     None when it does not. A rejection needs a justification to reject."""
-    flag, text = "--reject-justification", args.reject_justification
-    if args.reject_justification_file is not None:
+    flag, text = "--reject-justification", inline
+    if staged is not None:
         if text is not None:
             _fail(
                 "--reject-justification and --reject-justification-file cannot be combined",
                 EXIT_USAGE,
             )
-        flag = "--reject-justification-file"
-        path = Path(args.reject_justification_file).expanduser()
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            _fail(f"{flag}: cannot read {str(path.resolve())!r}: {exc}", EXIT_USAGE)
-        text = text.removesuffix("\n")
+        label = staged_inputs.input_label("reject_justification")
+        flag = f"--reject-justification-file ({label})"
+        text = _parse_reason(staged, label=label)
     if text is None:
         return None
     try:
@@ -1651,14 +1711,16 @@ def _churn_command(
     return EXIT_OK
 
 
-def _load_scanner_input_arg(args: argparse.Namespace, head_sha: str) -> ScannerInput | None:
-    """The scanner input named by --scanner-input for the reviewed head, or None
-    when the flag is absent. Refused before any host call when unreadable,
-    malformed or stamped for another head."""
-    if args.scanner_input is None:
+def _parse_scanner_input_arg(raw: bytes | None, head_sha: str) -> ScannerInput | None:
+    """The staged scanner input for the reviewed head, or None when none was
+    staged. Refused before any host call when unreadable, malformed or stamped
+    for another head."""
+    if raw is None:
         return None
     try:
-        return load_scanner_input(args.scanner_input, reviewed_head=head_sha)
+        return read_scanner_input(
+            raw, reviewed_head=head_sha, label=staged_inputs.input_label("scanner_input")
+        )
     except ScannerInputError as exc:
         _fail(str(exc), EXIT_FINDINGS_INVALID)
 
@@ -1699,9 +1761,8 @@ def _post_command(
     identity: Identity | None = None,
 ) -> int:
     """`post`: its input files come only from the set `stage-inputs` staged for this
-    caller, repository and pull request, checked against the manifest and copied to a
-    private directory of this process; the readers below see those copies, never a path
-    the caller named."""
+    caller, repository and pull request, checked against the manifest. The readers
+    below parse those verified bytes; none of them opens a file for an input."""
     refusal = staged_inputs.named_path_refusal(args)
     if refusal is not None:
         _fail(refusal, EXIT_USAGE)
@@ -1710,13 +1771,11 @@ def _post_command(
         inputs = staged_inputs.load_staged_inputs(caller, f"{owner}/{repo}", args.pr, env=stage_env)
     except staged_inputs.StagedInputError as exc:
         _fail(str(exc), EXIT_INPUT_NOT_STAGED)
-    with staged_inputs.materialized(inputs) as paths:
-        staged_inputs.apply_paths(args, paths)
-        code = _post_staged(
-            args, caller, owner=owner, repo=repo, platform=platform, repo_path=repo_path,
-            token_provider=token_provider, opener=opener, identity_provider=identity_provider,
-            config_root=config_root, identity=identity,
-        )
+    code = _post_staged(
+        args, caller, inputs, owner=owner, repo=repo, platform=platform, repo_path=repo_path,
+        token_provider=token_provider, opener=opener, identity_provider=identity_provider,
+        config_root=config_root, identity=identity,
+    )
     if code == EXIT_OK:
         # Consumed like the staged review body: a post that did not land keeps its set.
         staged_inputs.remove_staged_inputs(caller, f"{owner}/{repo}", args.pr, env=stage_env)
@@ -1726,6 +1785,7 @@ def _post_command(
 def _post_staged(
     args: argparse.Namespace,
     caller: str,
+    inputs: Mapping[str, bytes],
     *,
     owner: str,
     repo: str,
@@ -1737,15 +1797,18 @@ def _post_staged(
     config_root,
     identity: Identity | None = None,
 ) -> int:
-    spec_fields, spec_facts = _spec_inputs(args, config_root)
-    reject_reason = _reject_reason(args, spec_facts)
+    spec_fields, spec_facts = _spec_inputs(args, config_root, inputs.get("spec_coverage"))
+    reject_reason = _reject_reason(
+        args.reject_justification, inputs.get("reject_justification"), spec_facts
+    )
     loaded_meta: dict[str, Any] = {}
     try:
         class_settings = load_class_settings(args.profile or caller, config_root=config_root)
     except ReviewProfileError as exc:
         _fail(str(exc), EXIT_PROFILE_INVALID)
-    head_sha, findings, evidence = _load_findings(
-        args.findings, owner=owner, repo=repo, pr_number=args.pr,
+    head_sha, findings, evidence = _parse_findings(
+        inputs["findings"], label=staged_inputs.input_label("findings"),
+        owner=owner, repo=repo, pr_number=args.pr,
         head_sha_arg=args.head_sha, head_flag="--head-sha", meta=loaded_meta,
         carry_spec_tag=spec_fields is not None, carry_class=class_settings.defect_class,
     )
@@ -1763,8 +1826,10 @@ def _post_staged(
     # The review record keeps the entries as the reviewer gave them; only the
     # fence carries the read revision the tool computed.
     dropped_as_given: list[Any] | None = None
-    if args.dropped:
-        dropped_as_given = _load_dropped(args.dropped)
+    if "dropped" in inputs:
+        dropped_as_given = _parse_dropped(
+            inputs["dropped"], label=staged_inputs.input_label("dropped")
+        )
         dropped, unproven = annotate_dropped(dropped_as_given, head_sha)
         # Named, never refused: the drop is kept and the verdict is the one it
         # would be with every drop proven.
@@ -1777,9 +1842,10 @@ def _post_staged(
             )
         if dropped:
             evidence = {**evidence, KEY_DROPPED: dropped}
-    findings, evidence = _apply_caller_resolutions(
-        findings, evidence, _load_resolutions(args.resolved_findings)
+    resolutions = _parse_resolutions(
+        inputs.get("resolved_findings"), label=staged_inputs.input_label("resolved_findings")
     )
+    findings, evidence = _apply_caller_resolutions(findings, evidence, resolutions)
     # After the caller's rulings, so a finding ruled resolved is not reported as
     # overlapping, and before anything is evaluated or staged.
     findings = drop_overlapping(findings, evidence.get(KEY_DROPPED) or [])
@@ -1789,30 +1855,11 @@ def _post_staged(
     claimed_status = args.status or "blocking"
 
     state: dict[str, Any] = {}
-    if args.state_file:
-        try:
-            loaded = json.loads(Path(args.state_file).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            _fail(f"cannot read state file {args.state_file!r}: {exc}", EXIT_FINDINGS_INVALID)
-        if not isinstance(loaded, dict):
-            _fail(
-                f"state file {args.state_file!r} must be a JSON object",
-                EXIT_FINDINGS_INVALID,
-            )
-        derived = sorted(set(loaded) & set(EVIDENCE_KEYS))
-        if derived:
-            _fail(
-                f"state file {args.state_file!r} carries {derived}, which this verb derives "
-                "from the findings, the run record and --dropped; remove them from the state file",
-                EXIT_FINDINGS_INVALID,
-            )
-        state = loaded
-        # Validated here as well as when the fence is built, so a bad state
-        # file fails before any I/O instead of after the head re-check.
-        try:
-            normalize_findings_state(state, head_sha=head_sha, review_status=claimed_status)
-        except ValueError as exc:
-            _fail(f"state file {args.state_file!r}: {exc}", EXIT_FINDINGS_INVALID)
+    state_label = staged_inputs.input_label("state")
+    if "state" in inputs:
+        state = _parse_state(
+            inputs["state"], label=state_label, head_sha=head_sha, review_status=claimed_status
+        )
         if KEY_FINDINGS_OPEN in state:
             # Which findings are open is the computed blocking set, never a
             # list the caller types: a caller-held finding would hold a later
@@ -1825,11 +1872,11 @@ def _post_staged(
             )
             state = {k: v for k, v in state.items() if k != KEY_FINDINGS_OPEN}
 
-    scanner_input = _load_scanner_input_arg(args, head_sha)
+    scanner_input = _parse_scanner_input_arg(inputs.get("scanner_input"), head_sha)
     if scanner_input is not None:
         if KEY_SCANNERS_RUN in state:
             _fail(
-                f"state file {args.state_file!r} carries {KEY_SCANNERS_RUN!r}, which "
+                f"{state_label} carries {KEY_SCANNERS_RUN!r}, which "
                 "--scanner-input supplies; remove it from the state file",
                 EXIT_FINDINGS_INVALID,
             )
