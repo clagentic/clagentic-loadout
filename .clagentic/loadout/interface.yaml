@@ -33,7 +33,7 @@ verbs:
   - name: loadout-provision-allowlist
     exit_codes: {ok: 0, usage: 1, role_config_invalid: 2, settings_path_invalid: 3, settings_write_failed: 4}
   - name: loadout-push
-    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, push_failed: 3, pr_failed: 4, remote_error: 7, body_empty: 10, namespace_denied: 20, author_mismatch: 21, missing_issue_link: 24, pr_title_invalid: 25, scratch_litter_found: 26, body_file_unreadable: 27, body_env_unavailable: 28, stray_merge_commit: 29, host_denied: 31, hermeticity_failed: 32, caller_invoker_mismatch: 33, working_tree_contention: 34, task_id_guard_violation: 35, dirty_work_tree: 36, host_config_invalid: 37, verify_failed: 38, verify_config_invalid: 39}
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, push_failed: 3, pr_failed: 4, remote_error: 7, body_empty: 10, namespace_denied: 20, author_mismatch: 21, missing_issue_link: 24, pr_title_invalid: 25, scratch_litter_found: 26, body_file_unreadable: 27, body_env_unavailable: 28, stray_merge_commit: 29, host_denied: 31, hermeticity_failed: 32, caller_invoker_mismatch: 33, working_tree_contention: 34, task_id_guard_violation: 35, dirty_work_tree: 36, host_config_invalid: 37, verify_failed: 38, verify_config_invalid: 39, verify_pending: 40}
   - name: loadout-record
     exit_codes: {ok: 0, usage: 1, store_unusable: 3, not_found: 40, record_invalid: 41}
   - name: loadout-release-detect
@@ -93,6 +93,7 @@ env:
   - CLAGENTIC_LOADOUT_CLAUDE_SETTINGS
   - CLAGENTIC_LOADOUT_CONSUMERS_FILE
   - CLAGENTIC_LOADOUT_DETACHED_PRE_CHECKS_DIR
+  - CLAGENTIC_LOADOUT_DETACHED_VERIFY_DIR
   - CLAGENTIC_LOADOUT_GITHUB_APP_SLUG
   - CLAGENTIC_LOADOUT_GIT_HOST_BASE_URL
   - CLAGENTIC_LOADOUT_GIT_HOST_BASE_URL_COMPAT_ALIAS

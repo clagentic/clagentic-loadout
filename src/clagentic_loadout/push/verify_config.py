@@ -4,7 +4,8 @@
 Reads the SAME single sectioned per-repo config file every other `push:`
 section owner resolves through (`repo_config.resolve_repo_config_path`); this
 module owns the `push.verify` key: a list of `{name, argv, timeout_seconds}`
-entries.
+entries, each optionally `detached_recorded: true` (a `clagentic-loadout test run`
+started as a recorded detached run; see push.detached_verify).
 
 DEFAULT NO-OP: a repo with no file, no `push:` section, or an ABSENT `verify`
 key (an explicit `verify: null` is malformed) gets an empty entry tuple, and the push path is byte-identical to a build
@@ -28,12 +29,13 @@ through with `env_passthrough`.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
 
 from clagentic_loadout.child_sandbox import ENV_NAME_RE, parse_cache_env, parse_env_passthrough
+from clagentic_loadout.merge.post_merge import is_test_run
 from clagentic_loadout.numeric_validation import is_finite_positive_number
 from clagentic_loadout.repo_config import (
     DEFAULT_CONFIG_RELATIVE_PATH,
@@ -42,6 +44,11 @@ from clagentic_loadout.repo_config import (
 
 CONFIG_SECTION_PUSH = "push"
 CONFIG_KEY_VERIFY = "verify"
+#: Per-entry opt-in: run the entry as a recorded detached test run (see
+#: push.detached_verify) instead of waiting for it inside the push.
+CONFIG_KEY_DETACHED_RECORDED = "detached_recorded"
+#: Flags the detached form adds itself; an entry that already names one is ambiguous.
+DETACHED_RESERVED_FLAGS = ("--detach", "--expect-head")
 #: Secret-key disposition of `push:` for `config show`: a verify entry is a
 #: command whose arguments can carry a secret; the other push keys are patterns,
 #: flags and branch names.
@@ -79,6 +86,10 @@ class VerifyEntry:
     #: Names of toolchain cache variables the launcher points at fresh per-run
     #: directories inside the sandbox's writable directory (``child_sandbox``).
     cache_env: tuple[str, ...] = ()
+    #: True when the entry is a `clagentic-loadout test run` that loadout-push starts
+    #: detached and reads back on a later call (push.detached_verify). Its queue time
+    #: on the host lock is then outside `timeout_seconds`, which it does not use.
+    detached_recorded: bool = False
 
 
 _ENV_NAME_RE = ENV_NAME_RE
@@ -137,7 +148,35 @@ def _parse_entry(raw: object, index: int, config_path: Path) -> VerifyEntry:
     if not isinstance(name, str) or not name.strip():
         raise InvalidVerifyConfigError(f"{where}.name must be a non-empty string, got {name!r}.")
 
-    return parse_command_fields(raw, name, where)
+    entry = parse_command_fields(raw, name, where)
+    detached = raw.get(CONFIG_KEY_DETACHED_RECORDED, False)
+    if not isinstance(detached, bool):
+        raise InvalidVerifyConfigError(
+            f"{where} ({entry.name!r}): {CONFIG_KEY_DETACHED_RECORDED} must be true or false, "
+            f"got {detached!r}."
+        )
+    if not detached:
+        return entry
+    if not is_test_run(entry.argv):
+        raise InvalidVerifyConfigError(
+            f"{where} ({entry.name!r}): {CONFIG_KEY_DETACHED_RECORDED} is only valid for an entry "
+            f"whose argv is a `clagentic-loadout test run` command, got {describe_argv0(entry.argv)}."
+        )
+    named = [
+        flag for flag in DETACHED_RESERVED_FLAGS
+        if any(arg == flag or arg.startswith(f"{flag}=") for arg in entry.argv)
+    ]
+    if named:
+        raise InvalidVerifyConfigError(
+            f"{where} ({entry.name!r}): with {CONFIG_KEY_DETACHED_RECORDED} the argv must not name "
+            f"{', '.join(named)}; loadout-push adds {' and '.join(DETACHED_RESERVED_FLAGS)} itself."
+        )
+    return replace(entry, detached_recorded=True)
+
+
+def describe_argv0(argv: tuple[str, ...]) -> str:
+    """The executable of *argv* for an error message; its arguments may carry a secret."""
+    return repr(argv[0]) if argv else "an empty argv"
 
 
 def load_verify_entries(
@@ -193,7 +232,9 @@ def load_verify_entries(
 
 
 __all__ = [
+    "CONFIG_KEY_DETACHED_RECORDED",
     "CONFIG_KEY_VERIFY",
+    "DETACHED_RESERVED_FLAGS",
     "CONFIG_SECTION_PUSH",
     "DEFAULT_TIMEOUT_SECONDS",
     "InvalidVerifyConfigError",

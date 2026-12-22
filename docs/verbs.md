@@ -1976,7 +1976,9 @@ entries' timeouts: the most the push's verification may take, excluding the push
 sets the background timeout of its push above that value with a margin. With no `push.verify`
 configured, `timeout_seconds` is `null`, `entries` is empty and `note` is `none configured`. With a
 malformed `push.verify`, `timeout_seconds` is `null` and `problem` carries the error text; the brief
-still prints and exits `0`, and nothing is refused. Scope, gate and context briefs have no
+still prints and exits `0`, and nothing is refused. A `detached_recorded` entry is listed as
+`{name, detached_recorded: true}`, is left out of the sum (the push does not wait for it), and `note` says
+so. Scope, gate and context briefs have no
 `push_verify` key.
 
 Risk posture (exposure, data class, visibility, merge control, confirmation time and their
@@ -2657,6 +2659,10 @@ push:
   `["sh", "-c", "..."]` entry if you need one.
 - `timeout_seconds` (finite positive number, optional; `.nan` and `.inf` are rejected) — on expiry the command's whole process
   group is killed and the check fails as a timeout.
+- `detached_recorded` (boolean, optional, default `false`) — see below. Valid only for an
+  entry whose `argv` is a `clagentic-loadout test run ...` command and names neither
+  `--detach` nor `--expect-head`; any other entry with it is a config error naming the entry,
+  exit `EXIT_VERIFY_CONFIG_INVALID` (39).
 - `env_passthrough` (list of environment variable names, optional) — variables copied from
   the pushing process into this check's environment on top of the built-in allowlist.
 - `network` (boolean, optional, default `false`) — declares that the command needs the network.
@@ -2748,6 +2754,53 @@ when it starts a run (`clagentic-loadout test: run <run id> started: ...`) is pa
 the push's stderr as it appears, so a check that is later ended still leaves the run id to
 read with `clagentic-loadout test report`. No other output of a check is passed on; the PR
 body keeps the same bounded, redacted tail as before.
+
+**Recorded detached form (`detached_recorded: true`).** `timeout_seconds` is wall time around
+the whole check, so a `test run` that queues on the host test lock has its wait counted and the
+push has to stay open for all of it. An opted-in entry is not waited for. The first
+`loadout-push` (create path or `--update-pr`) appends `--detach --expect-head <head>` to the
+entry's argv, so the run queues and is bounded by its own `--timeout` and lock-wait budget,
+records a pointer to the run, and exits `EXIT_VERIFY_PENDING` (40), pushing nothing. It prints
+one JSON line on stderr: `{"result": "pending", "verification": "pending", "head_sha": ...,
+"checks": [{"entry": ..., "run_id": ..., "state": "started"}]}`. Call `loadout-push` again with
+the same arguments (`clagentic-loadout test report <run id> --wait` waits for the run). The
+passed-record reuse (above) is consulted first, so a head whose every entry already has a
+passed record starts nothing. The pointer is keyed by repository, checkout path, head, the head's tree and the
+entry's name and argv (each checkout has its own), and is kept under
+`CLAGENTIC_LOADOUT_DETACHED_VERIFY_DIR` (else the user-level `push.detached_verify_dir`, else
+`<user config root>/state/detached-verify`), never in the checkout. A call holds an `flock` on the
+key's `.lock` file beside the pointer while it reads, starts and retires, so concurrent calls
+start one run; the kernel releases it when the call ends or dies, and the run does not hold it.
+A call that cannot take the lock within 135 seconds exits `38` and says so. The lock file is left
+in place. A call at another head, tree or entry starts a fresh run.
+
+A dirty checkout starts no run, because a run of it would record a dirty tree and never be
+accepted. What the call does depends on its path:
+
+- **Create path.** With a bot identity resolved, unstaged changes to tracked files stop the push
+  before any check, exit `36`. Otherwise an entry with no run recorded for the key exits `38`. An
+  entry that has one reads it as below: that run is of the head being pushed.
+- **`--update-pr`.** Every `push.verify` check is skipped on a dirty checkout, detached entries
+  included; no run is started or read, the skip is stated, and the update goes on.
+
+The run is started, and its store read, with the entry's child environment (`env_passthrough`
+applies), so name `CLAGENTIC_LOADOUT_TEST_REPORTS_DIR` there when it is overridden. The start also
+gets `CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`, each
+only when set, so that the run is [placed](repo-test.md#starting-a-detached-supervisor-in-its-own-scope)
+as for any other `--detach`.
+
+The next call reads the run through the test store:
+
+| The run is | The call |
+| --- | --- |
+| queued or running | `EXIT_VERIFY_PENDING` (40) again, same run id, no second run |
+| complete, 0 failed, command exit 0, clean tree, same head and checkout | the check passed: the push goes on, the PR body's Verification section names the run id, and the `push.verify:<name>` verdict record is written by the push's usual record step (create path: after the remote readback; `--update-pr`: after the check) |
+| complete with failing tests | `EXIT_VERIFY_FAILED` (38), as an in-call failure: the check is named with the run id and the failure, and `--update-pr` leaves the same failing verdict record (exit 70). The pointer is retired |
+| stopped, interrupted, timed out, not started, unrunnable, unreadable, or recorded at another head, checkout, tree state or mode (tier, files) | `EXIT_VERIFY_FAILED` (38) naming the run, its state and why; the pointer is retired so the next call starts a fresh run. No verdict record is written, so a stopped or interrupted run never displaces a completed pass |
+
+`timeout_seconds` is not used by a detached entry. Entries without the key run in the call as
+before; in a mixed list the detached ones are started or read first, and the push goes on only
+when every entry has passed.
 
 **`--skip-verify`** bypasses the run. It is never silent: it is logged to stderr and a
 `## Verification` section stating the checks were SKIPPED (with their names) is written

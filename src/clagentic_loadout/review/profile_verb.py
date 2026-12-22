@@ -438,7 +438,8 @@ def _emit_brief(args: argparse.Namespace, payload: dict[str, object]) -> int:
 def _push_verify_summary(repo_path: str) -> dict[str, object]:
     """What a push's verification may take, read from the repo config the push
     itself reads. Entries run in order and stop at the first failure, so the
-    bound is the sum of their timeouts. A malformed block is reported, never
+    bound is the sum of their timeouts, leaving out a detached_recorded entry,
+    which the push does not wait for. A malformed block is reported, never
     refused: the brief is not a gate."""
     source = "repo config at the --repo-path working tree"
     try:
@@ -447,11 +448,22 @@ def _push_verify_summary(repo_path: str) -> dict[str, object]:
         return {"timeout_seconds": None, "entries": [], "problem": str(exc), "source": source}
     if not entries:
         return {"timeout_seconds": None, "entries": [], "note": "none configured", "source": source}
-    return {
-        "timeout_seconds": sum(e.timeout_seconds for e in entries),
-        "entries": [{"name": e.name, "timeout_seconds": e.timeout_seconds} for e in entries],
+    summary: dict[str, object] = {
+        "timeout_seconds": sum(e.timeout_seconds for e in entries if not e.detached_recorded),
+        "entries": [
+            {"name": e.name, "detached_recorded": True}
+            if e.detached_recorded
+            else {"name": e.name, "timeout_seconds": e.timeout_seconds}
+            for e in entries
+        ],
         "source": source,
     }
+    if any(e.detached_recorded for e in entries):
+        summary["note"] = (
+            "timeout_seconds sums the in-call entries only; a detached_recorded entry is not "
+            "waited for: the push starts or reads its recorded run and may exit pending (40)"
+        )
+    return summary
 
 
 def _brief(args: argparse.Namespace, config_root: str | Path | None) -> int:

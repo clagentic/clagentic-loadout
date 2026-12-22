@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 from _repo_test_support import git, make_repo, profile_text, wait_for_file
 
-from clagentic_loadout.repo_test import exits, liveness, locks, store
+from clagentic_loadout.repo_test import detach, exits, liveness, locks, store
 from clagentic_loadout.repo_test.spec import TestBlockError, parse_test_block
 from clagentic_loadout.repo_test.verb import main
 
@@ -414,39 +414,91 @@ def test_an_expired_wait_counts_the_time_between_the_two_locks(
     assert wait["waited_seconds"] >= 1.0
 
 
+def _without_recorded_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hand the supervisor a job that does not hold the state recorded at the start."""
+    job_of = detach._job_of
+
+    def job(prepared):
+        return json.dumps({k: v for k, v in json.loads(job_of(prepared)).items() if k != "recorded"})
+
+    monkeypatch.setattr(detach, "_job_of", job)
+
+
 # What happens to the checkout of a detached run while it is queued behind a held host slot:
-# removed, or moved on to another commit under --expect-head. Either way the run ends without
-# spawning and names what it found. Columns: the change, fragments of the problem.
+# removed, or moved on to another commit. A removed checkout, or a moved head under
+# --expect-head, ends the run without spawning and names what it found; without it the run
+# goes on and records that its tree is not the one prepared. A supervisor that was not given
+# the state recorded at the start records the same. Columns: the change, whether
+# --expect-head is given, the state, fragments of the problem.
 _CHANGED_WHILE_QUEUED_ROWS = [
-    pytest.param("remove", ["no longer exists", "repo"], id="a-removed-checkout-is-named-not-the-sandbox"),
-    pytest.param("move-head", ["expected head", "is now at"], id="a-moved-head-names-expected-and-found"),
+    pytest.param(
+        "remove", True, "not_started", ["no longer exists", "repo"],
+        id="a-removed-checkout-is-named-not-the-sandbox",
+    ),
+    pytest.param(
+        "move-head", True, "not_started", ["expected head", "is now at"],
+        id="a-moved-head-names-expected-and-found",
+    ),
+    pytest.param(
+        "move-head", False, "complete", ["HEAD moved", "seen after the locks were taken"],
+        id="a-moved-head-with-none-expected-marks-the-run-dirty",
+    ),
+    pytest.param(
+        "lose-recorded-state", False, "complete",
+        ["recorded at the start is not known", "seen after the locks were taken"],
+        id="a-job-without-the-recorded-state-is-never-clean",
+    ),
 ]
 
 
-@pytest.mark.parametrize("change,fragments", _CHANGED_WHILE_QUEUED_ROWS)
-def test_a_checkout_changed_while_its_run_waits_for_the_host_slot_ends_the_run_unstarted(
-    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch, change: str, fragments: list[str]
+@pytest.mark.parametrize("change,expect,state,fragments", _CHANGED_WHILE_QUEUED_ROWS)
+def test_a_checkout_changed_while_its_run_waits_for_the_host_slot_is_never_recorded_clean(
+    tmp_path: Path,
+    reports: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str,
+    expect: bool,
+    state: str,
+    fragments: list[str],
 ) -> None:
     monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, "1")
     repo = _repo(tmp_path / "repo")
+    # A run prepared clean: everything committed, the command's marker ignored.
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "exclude").write_text("command-started.txt\n")
+    git(repo, "add", "command.py", "prepare.py", "command-pause.txt", "prepare-pause.txt")
+    git(repo, "commit", "-q", "-m", "chore: commit the rest")
     expected = git(repo, "rev-parse", "HEAD")
     held_slot = locks.Held()
     locks.acquire_host_slot(held_slot, reports, 1, None)
     try:
-        _, queued = _verb_json("run", "full", "--detach", "--expect-head", expected, "--repo-root", str(repo))
+        flags = ["--expect-head", expected] if expect else []
+        argv = ["run", "full", "--detach", *flags, "--repo-root", str(repo)]
+        if change == "lose-recorded-state":
+            # In process, so that the job can be changed; the supervisor is its own process.
+            _without_recorded_state(monkeypatch)
+            assert main(argv) == exits.EXIT_OK
+            queued = json.loads(capsys.readouterr().out)
+        else:
+            _, queued = _verb_json(*argv)
+        assert queued["dirty"] is False
         _until_phase(queued["run_id"], store.PHASE_QUEUED)
         if change == "remove":
             shutil.rmtree(repo)
-        else:
+        elif change == "move-head":
             git(repo, "commit", "-q", "--allow-empty", "-m", "chore: move head")
     finally:
         held_slot.release()
     _, final = _verb_json("report", queued["run_id"], "--wait", "60")
 
-    assert final["state"] == "not_started"
+    assert final["state"] == state
     for fragment in fragments:
         assert fragment in final["problem"]
     assert "bwrap" not in final["problem"] and "command not found" not in final["problem"]
+    if state == "complete":
+        assert final["dirty"] is True and final["counts"]["failed"] == 0
+        return
     assert final["counts"]["collected"] == 0
     if change == "move-head":
         assert expected[:12] in final["problem"] and git(repo, "rev-parse", "HEAD") in final["problem"]

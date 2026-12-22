@@ -66,6 +66,12 @@ _VERIFY_TWO = (
     [
         (_VERIFY_TWO, 1200, [("lint", 300), ("unit", 900)], None),
         ("push:\n  verify:\n    - {name: one, argv: [check]}\n", 600, [("one", 600)], None),
+        (
+            "push:\n  verify:\n"
+            "    - {name: unit, argv: [check], timeout_seconds: 900}\n"
+            "    - {name: full, argv: [clagentic-loadout, test, run, full], detached_recorded: true}\n",
+            900, [("unit", 900), ("full", None)], ("note", "in-call entries only"),
+        ),
         (None, None, [], ("note", "none configured")),
         ("push:\n  verify: nope\n", None, [], ("problem", "must be a list")),
     ],
@@ -81,7 +87,7 @@ def test_a_builder_brief_carries_the_push_verify_timeout(
 
     verify = result["push_verify"]
     assert code == pv.EXIT_OK and verify["timeout_seconds"] == timeout
-    assert [(e["name"], e["timeout_seconds"]) for e in verify["entries"]] == entries
+    assert [(e["name"], e.get("timeout_seconds")) for e in verify["entries"]] == entries
     if extra:
         assert extra[1] in verify[extra[0]]
 

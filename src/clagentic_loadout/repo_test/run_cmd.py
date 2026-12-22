@@ -341,6 +341,29 @@ def _checkout_problem(prepared: PreparedRun) -> str | None:
     return None
 
 
+def _tree_change(prepared: PreparedRun, when: str) -> str | None:
+    """Why the tree of a run prepared clean is no longer the one it was prepared
+    against, seen *when*, or None. The tests run in the live checkout, so a change
+    there is part of what they measured. A state that cannot be read is not clean, and
+    neither is one a detached supervisor was not given; a run prepared dirty, or with an
+    unreadable state, is left as recorded."""
+    if "dirty" not in prepared.recorded:
+        return f"the tree is not known to be clean: the state recorded at the start is not known, seen {when}"
+    if prepared.recorded["dirty"] is not False:
+        return None
+    wanted = prepared.recorded.get("head_sha")
+    head, dirty = provenance.tree_state(prepared.root)
+    if head != wanted:
+        what = f"HEAD moved from {wanted} to {head or 'an unreadable head'}"
+    elif dirty is None:
+        what = "the tree state cannot be read"
+    elif dirty:
+        what = "the checkout has uncommitted changes"
+    else:
+        return None
+    return f"the tree is not the one the run was prepared against: {what}, seen {when}"
+
+
 def _lock_wait_problem(exc: locks.LockWaitTimeout, prepared: PreparedRun, total_waited: float) -> str:
     """The problem text of a run whose wait for a lock passed the lock wait budget;
     *total_waited* counts every lock it waited on, as the budget is shared."""
@@ -516,6 +539,8 @@ def finish_run(
     lock_wait_expired: dict[str, Any] | None = None
     # Set when the checkout was gone or moved by the time the locks were taken.
     checkout_changed = False
+    # The first sight of a tree that is no longer the prepared one; it stays.
+    tree_change: str | None = None
     waited_seconds = 0.0
     host_waited_seconds = 0.0
     held = locks.Held()
@@ -597,6 +622,8 @@ def finish_run(
                 prepare_failed = True
                 checkout_changed = True
                 problem = checkout_problem
+            else:
+                tree_change = _tree_change(prepared, "after the locks were taken")
         if not prepare_failed:
             # Before any spawn, so a reader never sees "not started" while a command may exist.
             starting_problem = store.write_wait(run_dir, store.PHASE_STARTING)
@@ -659,6 +686,8 @@ def finish_run(
                     watch_uids=not go_stream,
                     report_path=None if go_stream else scratch.junit_path,
                 )
+                # Under the checkout lock still, so another run's prepare step is not seen.
+                tree_change = tree_change or _tree_change(prepared, "after the command ended")
             finally:
                 held.release()
                 close_args(bounded_argv)
@@ -728,6 +757,9 @@ def finish_run(
         if outcome.exit_code != 0 and not junit.failing_ids:
             exited = f"the command {describe_exit(outcome.exit_code)} with no failing test in its report"
             problem = f"{exited}; {cleanup_problem}" if cleanup_problem else exited
+    # Added last: an earlier problem decides whether the report is parsed.
+    if tree_change is not None:
+        problem = f"{problem}; {tree_change}" if problem else tree_change
 
     tail_source = run_dir / store.PREPARE_LOG_FILE if prepare_failed else log_path
     tail = log_tail(tail_source, _FAILURE_LOG_LINES) if state == store.STATE_UNRUNNABLE else ""
@@ -782,6 +814,9 @@ def finish_run(
     if record_problems:
         # Optional: only a run whose observability records could not be written has it.
         record["record_problems"] = record_problems
+    if tree_change is not None:
+        # Optional: overrides the provenance's clean reading (see store.RunRecord.dirty).
+        record["dirty"] = True
     try:
         write_json_atomic(run_dir / store.RESULT_FILE, record)
     except OSError as exc:
@@ -792,7 +827,7 @@ def finish_run(
     printed.update(
         repo=recorded.get("repo"),
         head_sha=recorded.get("head_sha"),
-        dirty=recorded.get("dirty"),
+        dirty=record.get("dirty", recorded.get("dirty")),
         timeout=recorded.get("timeout"),
     )
     printed["failing_id_count"] = len(record["failing_ids"])
