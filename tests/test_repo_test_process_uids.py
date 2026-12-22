@@ -37,6 +37,7 @@ def test_a_stable_session_is_scanned_host_wide_far_less_often_than_the_fast_tick
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     scans = []
+    monkeypatch.setattr(process_uids, "_START_WINDOW", 0.0)
     monkeypatch.setattr(process_uids, "_session_members", lambda session: scans.append(session) or [session])
     monkeypatch.setattr(process_uids, "_uids_of", lambda pid: {1000})
     watcher = UidWatcher(777)
@@ -57,6 +58,7 @@ def test_a_process_that_appears_late_in_a_stable_session_is_still_seen(
         late = time.monotonic() - started > 0.4
         return [session, 888] if late else [session]
 
+    monkeypatch.setattr(process_uids, "_START_WINDOW", 0.0)
     monkeypatch.setattr(process_uids, "_session_members", members)
     monkeypatch.setattr(process_uids, "_uids_of", lambda pid: {4242} if pid == 888 else {1000})
     watcher = UidWatcher(777)
@@ -168,3 +170,28 @@ def test_a_changed_report_takes_a_full_sample_while_no_pass_is_due(
     watcher._run()
 
     assert watcher._uids == ({1000, 4242} if sampled else set())
+
+
+def test_neither_pass_backs_off_inside_the_start_window_and_both_do_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr(process_uids, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(process_uids, "_session_members", lambda session: [777])
+    monkeypatch.setattr(process_uids, "_uids_of", lambda pid: {1000})
+    watcher = UidWatcher(777)
+    watcher._thread = types.SimpleNamespace(start=lambda: None)
+    watcher.start()
+
+    def waits_at(elapsed: float) -> tuple[float, float]:
+        now[0] = 100.0 + elapsed
+        watcher._sample()
+        return watcher._known_wait, watcher._scan_wait
+
+    fast = (process_uids._INTERVAL, process_uids._FULL_SCAN_MIN)
+    assert [waits_at(elapsed) for elapsed in (0.2, 0.5, 0.999)] == [fast] * 3
+
+    known, scan = waits_at(process_uids._START_WINDOW + 0.1)
+    assert (known, scan) == (2 * fast[0], 2 * fast[1])
+    later_known, later_scan = waits_at(process_uids._START_WINDOW + 0.2)
+    assert later_known > known and later_scan > scan

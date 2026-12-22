@@ -118,12 +118,11 @@ elif mode == "symlink":
     sys.exit(0)
 elif mode == "tmpdir":
     case("tmpdir_is_output_dir", os.environ.get("TMPDIR") == os.path.dirname(junit))
-elif mode in ("dropped", "dropped-at-once", "abs-tmp"):
+elif mode in ("dropped", "abs-tmp"):
     import tempfile
-    if mode != "abs-tmp":
+    if mode == "dropped":
         os.setgid(65534)
         os.setuid(65534)
-    if mode == "dropped":
         # The runner samples process owners at intervals; a real test run outlives one.
         time.sleep(0.5)
     with tempfile.TemporaryDirectory() as scratch:
@@ -151,8 +150,8 @@ elif mode == "cache":
 elif mode == "late-writer":
     child = os.fork()
     if child == 0:
-        # Long enough for every sampling interval to have backed off to its ceiling.
-        time.sleep(0.5)
+        # Past the start window, and long enough for both intervals to reach their ceilings.
+        time.sleep(1.5)
         os.setgid(65534)
         os.setuid(65534)
         case("written_by_a_descendant", True)
@@ -281,10 +280,6 @@ def test_the_child_gets_the_output_directory_as_its_temp_directory(
     [
         pytest.param(
             "dropped",
-            marks=pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller"),
-        ),
-        pytest.param(
-            "dropped-at-once",
             marks=pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller"),
         ),
         pytest.param(

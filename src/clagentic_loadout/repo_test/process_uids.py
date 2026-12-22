@@ -10,19 +10,24 @@ sampling interval is not seen. That fails closed (the report is refused with the
 owner named), never open. The leader is the exception: the runner waits for it to
 exit without reaping it and takes one final sample from the zombie's /proc entry,
 so the user id a leader exits with is always seen. Where the platform cannot wait
-without reaping, the leader is sampled on the ticks only.
+without reaping, the leader is sampled on the ticks only. Under the child sandbox
+the leader is the sandbox process, not the command: the final sample covers the
+sandbox process only, so a command that switches user, writes the report and exits
+at once can be missed, which refuses a good report.
 
 Only the report's owner check depends on the sampling, so the closest look is
 taken when the report is written. The watcher is told the report's path and makes
-one lstat of it about every 4 ms. When the file appears, or its owner, size or
+one lstat of it at least about every 4 ms. When the file appears, or its owner, size or
 modification time changes, it takes a full sample at once, the host-wide search
 included, and keeps sampling at the fast intervals until the file's owner is a
 user id it has seen (or the caller's), or it is stopped. The file is never
 followed or opened, and its owner is only compared: it is never added to the user
 ids seen.
 
-Otherwise both passes back off while the session is stable: every pass that finds
-nothing new doubles its wait up to a ceiling, and a new process, a new user id or
+For the first second after the watcher starts, the start window, neither pass
+backs off: processes already known are re-checked every 1 ms and the host is
+searched every 4 ms. After it both passes back off while the session is stable:
+every pass that finds nothing new doubles its wait up to a ceiling, and a new process, a new user id or
 a change of the report file resets both. The re-check of processes already known
 goes from 1 ms to 100 ms, and the host-wide search for new session members from
 4 ms to 100 ms. What can still be missed is a non-leader descendant that creates
@@ -47,6 +52,10 @@ _TICK = 0.004
 # Fast intervals, used while something is changing.
 _INTERVAL = 0.001
 _FULL_SCAN_MIN = 0.004
+# How long after its start the watcher keeps both fast intervals. A short command
+# switches user before anything has had time to look stable, and backing off then
+# would miss it; past this the fast rate costs more over a run than it is worth.
+_START_WINDOW = 1.0
 # Ceilings of the backed-off intervals. A known process costs two /proc reads a
 # pass and the host-wide search one system call per process on the host, so at
 # these a stable session costs a few percent of a core at most.
@@ -103,10 +112,12 @@ class UidWatcher:
         self._next_known = 0.0
         self._scan_wait = _FULL_SCAN_MIN
         self._next_scan = 0.0
+        self._window_ends = 0.0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="uid-watcher", daemon=True)
 
     def start(self) -> None:
+        self._window_ends = time.monotonic() + _START_WINDOW
         self._sample()
         self._thread.start()
 
@@ -137,6 +148,10 @@ class UidWatcher:
         """True while the report belongs to a user id that has not been seen."""
         state = self._report_state
         return state is not None and state[0] not in self._uids and state[0] not in self._own_uids
+
+    def _stays_fast(self, changed: bool, now: float) -> bool:
+        """Whether the pass that just ran keeps its fast interval."""
+        return changed or now < self._window_ends or self._awaiting_owner()
 
     def _look_at_report(self) -> None:
         """One lstat of the report path; a report that appeared or changed makes a
@@ -177,10 +192,10 @@ class UidWatcher:
                     self._known.add(pid)
                     self._record(pid)
                     changed = True
-            fast = changed or self._awaiting_owner()
+            fast = self._stays_fast(changed, now)
             self._scan_wait = _FULL_SCAN_MIN if fast else min(self._scan_wait * 2, _FULL_SCAN_MAX)
             self._next_scan = now + self._scan_wait
-        fast = changed or self._awaiting_owner()
+        fast = self._stays_fast(changed, now)
         self._known_wait = _INTERVAL if fast else min(self._known_wait * 2, _INTERVAL_MAX)
         self._next_known = now + self._known_wait
 
