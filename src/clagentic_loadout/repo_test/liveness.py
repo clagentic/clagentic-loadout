@@ -21,6 +21,8 @@ _BOOT_ID = _PROC / "sys" / "kernel" / "random" / "boot_id"
 # first, the start time is the twentieth.
 _STATE_FIELD = 0
 _START_TICKS_FIELD = 19
+_PPID_FIELD = 1
+_UNIFIED_CGROUP_PREFIX = "0::"
 _DEAD_STATES = frozenset("ZX")
 
 
@@ -55,6 +57,43 @@ def capture_identity(pid: int) -> dict[str, Any]:
         "start_ticks": fields[1] if fields is not None else None,
         "boot_id": _boot_id(),
     }
+
+
+def _parent_pid(pid: int) -> int | None:
+    try:
+        stat = (_PROC / str(pid) / "stat").read_text()
+    except OSError:
+        return None
+    fields = stat.rpartition(")")[2].split()
+    try:
+        return int(fields[_PPID_FIELD])
+    except (IndexError, ValueError):
+        return None
+
+
+def cgroup_of(pid: int) -> tuple[str | None, str | None]:
+    """(cgroup path, reason) of *pid*: the path is the unified (v2) hierarchy's when the
+    host has one, else the first hierarchy listed; None with the reason when the file
+    cannot be read or names no hierarchy, as on a host without /proc."""
+    try:
+        text = (_PROC / str(pid) / "cgroup").read_text()
+    except OSError as exc:
+        return None, f"cannot read /proc/{pid}/cgroup: {exc.strerror or type(exc).__name__}"
+    paths = [line.split(":", 2)[2] for line in text.splitlines() if line.count(":") >= 2]
+    unified = [line.split(":", 2)[2] for line in text.splitlines() if line.startswith(_UNIFIED_CGROUP_PREFIX)]
+    chosen = (unified or paths or [None])[0]
+    if not chosen:
+        return None, f"/proc/{pid}/cgroup names no cgroup"
+    return chosen, None
+
+
+def capture_placement(pid: int) -> dict[str, Any]:
+    """Where the live process *pid* lives, to record at start beside its identity: its
+    parent pid and its cgroup path, so a process killed without a trace can be traced to
+    what ended its cgroup. Read only; an unreadable value is null (the cgroup with a
+    reason) and never an error."""
+    cgroup, reason = cgroup_of(pid)
+    return {"parent_pid": _parent_pid(pid), "cgroup": cgroup, "cgroup_unavailable": reason}
 
 
 def is_alive(identity: Mapping[str, Any]) -> bool:
@@ -94,4 +133,4 @@ def group_gone(pgid: object) -> bool:
     return False
 
 
-__all__ = ["capture_identity", "group_gone", "is_alive"]
+__all__ = ["capture_identity", "capture_placement", "cgroup_of", "group_gone", "is_alive"]

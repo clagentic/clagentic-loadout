@@ -199,9 +199,10 @@ slot and the checkout lock. `0` means no bound. A value that is not a number of 
 or more is refused (exit `1`) with the value and its source named; nothing is run or recorded. A run
 whose wait passes a configured budget never started: it ends `not_started` (exit `73`, `counts`
 zero), not `timed_out`, with `problem` saying the tests were not run and naming the lock scope and
-the total seconds waited across both locks, and `lock_wait` recording `{scope, waited_seconds,
+the total seconds waited, and `lock_wait` recording `{scope, waited_seconds,
 host_waited_seconds, checkout_waited_seconds, budget_seconds, holders}` (`scope` the lock whose wait
-ran out, `waited_seconds` the total, the holders last seen). Every gate that requires a `complete` run treats it as not passing.
+ran out, `waited_seconds` the time from the start of the wait to its expiry, which includes the time
+between the two locks and so can exceed the two parts added, the holders last seen). Every gate that requires a `complete` run treats it as not passing.
 
 - **Per checkout.** The lock is keyed by the resolved repository root and held from the start
   of the prepare step until the test command ends (the test command alone when no prepare is
@@ -542,6 +543,40 @@ clagentic-loadout test report <run-id> --wait 540
   grammar; its pid is the caller's, and `process.pid` is the supervisor's.
 - Without `--detach`, the output and exit codes of `test run` are unchanged.
 
+### Starting a detached supervisor in its own scope
+
+`--detach` leaves the caller's process group but not its cgroup, so a kill of the cgroup the caller
+lives in (a service stop or restart, a scope teardown, an out-of-memory group kill) ends the
+supervisor and, with it, the run. A run killed that way leaves no result and reads `interrupted`;
+`supervisor_placement` and `interrupt_evidence` (see
+[what a running or interrupted run is doing](#what-a-running-or-interrupted-run-is-doing)) say where
+it lived and when it was last alive.
+
+An opt-in setting starts the supervisor in a transient scope of its own, outside that cgroup. It is
+off by default, and a run without it starts exactly as before. Set `CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE`
+to `true`, or the user-level config key `test.detach_scope` (`~/.config/clagentic/loadout/config.yaml`);
+the environment variable wins. A value that is not true or false (or `1`, `0`, `yes`, `no`, `on`,
+`off`) is refused (exit `1`) with the value and its source named; nothing is run or recorded.
+
+With the setting on, the supervisor is started once, and where is decided before it is. The record
+claims no placement: `supervisor_placement.cgroup`, read from the supervisor itself, is the only
+statement of where it ran.
+
+- `systemd-run` not installed: the supervisor starts plain, in the caller's cgroup. A line on stderr
+  says so, and the run's `process` record carries `detach_scope: {requested, source, via,
+  reason: "systemd-run not installed"}`.
+- `systemd-run` installed: the supervisor starts through `systemd-run --scope` (`--user --scope`
+  unless the caller is root) and the record carries `detach_scope: {requested, source, via}`;
+  `supervisor_placement.cgroup` names the scope when it took. If that one start fails (the command
+  cannot be run, or exits nonzero before the supervisor has written any record in the run
+  directory), the run ends `unrunnable` with systemd-run's exit code and the end of its output in
+  `problem`, exit `73`. Nothing is retried and no plain supervisor is started in its place. A
+  command that is still running with no record after ten seconds is not judged: the run goes on and
+  its cgroup field shows where it is.
+
+With the setting off the record carries no `detach_scope`, and the supervisor starts as it does
+without the feature.
+
 ### States
 
 `test report RUN_ID` reads one of seven states. `stopped` exists only for detached runs;
@@ -604,6 +639,30 @@ own `output.log` and never from its content: `output_bytes`, `output_last_writte
 between reads. `activity` is null when the log is absent or not a regular file, and finished runs
 carry none. While a run waits for a lock or runs its prepare step the command has printed nothing,
 so those phases read as silent.
+
+Every run records, in the `process` object of its `provenance.json`, where its process lives:
+`parent_pid`, `cgroup` (the process's path from `/proc/<pid>/cgroup`, the unified hierarchy
+when the host has one) and `cgroup_unavailable`, null when the cgroup was read and the reason
+when it was not (no `/proc`, as on a host that is not Linux); an unreadable value never fails the
+run. For a detached run the process is its supervisor, read right after it starts, so
+`parent_pid` is the caller. A summary of any run recorded this way carries them as
+`supervisor_placement: {parent_pid, cgroup, cgroup_unavailable}`, while the run is `running` and
+after it ends. A run recorded before this existed has no `supervisor_placement`.
+
+The supervisor of a run rewrites `heartbeat.json` (`{at, pid}`) in the run directory every five
+seconds while it lives. An `interrupted` summary, which an uncatchable kill (SIGKILL, an OOM or
+cgroup kill) leaves with no result of its own, carries `interrupt_evidence`, written once with the
+rest of the interrupted record:
+
+- `supervisor_last_heartbeat_at`: the last time the supervisor was alive; the run died after it.
+  Null when it never beat.
+- `output_last_written_at`: the last write to `output.log`. The test command writes it and can
+  outlive its supervisor, so it dates the death only when the command is gone too (see
+  `processes`).
+- `interrupt_first_read_at`: when the interrupt was first read. This is the record's
+  `finished_at`, not the time of death: the run died between the last heartbeat and this time.
+
+`test report` repeats the three on its stderr line for an interrupted run.
 
 A run records the path of its own writable scratch directory (`loadout-run-*` under the temp
 location) in `scratch.json` when it starts. The one-time interrupted write removes that directory

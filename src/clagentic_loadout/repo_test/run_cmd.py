@@ -384,19 +384,26 @@ def _ended_early_problem(exc: BaseException) -> str:
     return f"the run ended early ({type(exc).__name__}) before it finished"
 
 
-def record_process(prepared: PreparedRun, pid: int) -> dict[str, Any]:
+def record_process(
+    prepared: PreparedRun, pid: int, detach_scope: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
     """Record *pid* as the process of the run in its provenance: pid, start ticks and
     boot id, so a reader can tell the run still going from one whose process died
-    (see ``store.load_run``). A detached run records its supervisor, a foreground run
-    its own process. Returns what was recorded. Raises RunRefused when it cannot be
-    written."""
+    (see ``store.load_run``), and where it lives (parent pid, cgroup) so a run that
+    dies uncatchably can be traced. A detached run records its supervisor, a foreground
+    run its own process. *detach_scope* is what the opt-in placement did, recorded only
+    when the setting was on. Returns what was recorded. Raises RunRefused when it cannot
+    be written."""
     process = {
         **liveness.capture_identity(pid),
+        **liveness.capture_placement(pid),
         "mode": prepared.mode,
         "tier": prepared.tier,
         "command": [*prepared.template, *prepared.files],
         "started_at": datetime.now(timezone.utc).isoformat(),
     }
+    if detach_scope is not None:
+        process["detach_scope"] = dict(detach_scope)
     try:
         write_json_atomic(
             prepared.run_dir / store.PROVENANCE_FILE, {**prepared.recorded, store.PROCESS_KEY: process}
@@ -409,7 +416,7 @@ def record_process(prepared: PreparedRun, pid: int) -> dict[str, Any]:
     return process
 
 
-def _unrunnable(prepared: PreparedRun, started: datetime, problem: str) -> RunRefused:
+def unrunnable_run(prepared: PreparedRun, started: datetime, problem: str) -> RunRefused:
     """End a prepared run whose sandbox could not be built, after its directory
     exists: the record says unrunnable with the reason (a gate never accepts it) and
     the command never ran. Returns the refusal to raise."""
@@ -468,7 +475,7 @@ def finish_run(
     try:
         out = OutputDir.create(config_root)
     except SandboxUnavailable as exc:
-        raise _unrunnable(prepared, started, str(exc)) from exc
+        raise unrunnable_run(prepared, started, str(exc)) from exc
     # The writable directory is bound at its own host path, so the report path
     # handed to the command is the same inside and outside the sandbox.
     # Best effort: without this record an interrupted read leaves the directory alone.
@@ -495,7 +502,7 @@ def finish_run(
         )
     except SandboxUnavailable as exc:
         out.remove()
-        raise _unrunnable(prepared, started, str(exc)) from exc
+        raise unrunnable_run(prepared, started, str(exc)) from exc
     if on_start is not None:
         on_start(run_id, recorded)
     junit: JunitSummary | None = None
@@ -554,8 +561,9 @@ def finish_run(
         problem = None
         # The wait has a budget of its own, shared by the host slot and the checkout
         # lock; the run's timeout starts counting when its prepare step or command does.
+        wait_started = time.monotonic()
         deadline = (
-            None if prepared.lock_wait_seconds is None else time.monotonic() + prepared.lock_wait_seconds
+            None if prepared.lock_wait_seconds is None else wait_started + prepared.lock_wait_seconds
         )
         try:
             if prepared.host_slots:
@@ -569,8 +577,8 @@ def finish_run(
                 host_waited_seconds = exc.waited
             else:
                 waited_seconds = exc.waited
-            # The budget is shared, so the wait that used it is the whole of it.
-            total_waited = host_waited_seconds + waited_seconds
+            # Measured as the budget is: the two waits leave out the time between them.
+            total_waited = time.monotonic() - wait_started
             lock_wait_expired = {
                 "scope": exc.scope,
                 "waited_seconds": round(total_waited, 3),
@@ -820,7 +828,10 @@ def execute_run(
         config_root=config_root,
     )
     record_process(prepared, os.getpid())
-    return finish_run(prepared, on_start, on_command=command_recorder(prepared.run_dir), config_root=config_root)
+    with store.heartbeat(prepared.run_dir):
+        return finish_run(
+            prepared, on_start, on_command=command_recorder(prepared.run_dir), config_root=config_root
+        )
 
 
 __all__ = [
@@ -833,4 +844,5 @@ __all__ = [
     "load_declared_tests",
     "prepare_run",
     "record_process",
+    "unrunnable_run",
 ]

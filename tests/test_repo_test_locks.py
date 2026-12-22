@@ -371,7 +371,8 @@ def test_a_run_waiting_for_a_lock_is_charged_to_its_wait_budget_not_its_timeout(
     assert set(wait) == {
         "scope", "waited_seconds", "host_waited_seconds", "checkout_waited_seconds", "budget_seconds", "holders"
     }
-    assert wait["waited_seconds"] == pytest.approx(wait["host_waited_seconds"] + wait["checkout_waited_seconds"], abs=0.01)
+    # The total covers the time between the waits too; the allowance is for rounding each value.
+    assert wait["waited_seconds"] >= wait["host_waited_seconds"] + wait["checkout_waited_seconds"] - 0.002
     assert wait["waited_seconds"] >= float(budget)
     # Both waits were real: the host slot was waited on, and so was the checkout lock when it expired there.
     assert wait["host_waited_seconds"] > 0 and (wait["scope"] != "checkout" or wait["checkout_waited_seconds"] > 0)
@@ -382,6 +383,33 @@ def test_a_run_waiting_for_a_lock_is_charged_to_its_wait_budget_not_its_timeout(
     latest = _verb("report", "latest", "--repo", str(waiter_repo))
     latest.communicate(timeout=60)
     assert latest.returncode == exits.EXIT_NO_RUNS
+
+
+def test_an_expired_wait_counts_the_time_between_the_two_locks(
+    tmp_path: Path, reports: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # In process, so that a delay can be put between the host slot and the checkout lock.
+    monkeypatch.setenv(locks.MAX_CONCURRENT_FULL_ENV_VAR, "1")
+    monkeypatch.setenv(locks.LOCK_WAIT_ENV_VAR, "1")
+    repo = _repo(tmp_path / "repo")
+    take_slot = locks.acquire_host_slot
+
+    def slow_after_the_slot(*args: object, **kwargs: object) -> float:
+        waited = take_slot(*args, **kwargs)
+        time.sleep(0.4)
+        return waited
+
+    held = locks.Held()
+    locks.acquire_checkout(held, reports, repo.resolve(), None)
+    monkeypatch.setattr(locks, "acquire_host_slot", slow_after_the_slot)
+    try:
+        code = main(["run", "full", "--repo-root", str(repo)])
+    finally:
+        held.release()
+    wait = json.loads(capsys.readouterr().out)["lock_wait"]
+
+    assert (code, wait["scope"]) == (exits.EXIT_UNRUNNABLE, "checkout")
+    assert wait["waited_seconds"] >= 1.0
 
 
 # What happens to the checkout of a detached run while it is queued behind a held host slot:

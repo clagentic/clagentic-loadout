@@ -320,6 +320,16 @@ def summary_of(run: RunRecord) -> dict[str, Any]:
             summary[key] = result.get(key)
     if run.state in (store.STATE_RUNNING, store.STATE_INTERRUPTED) and isinstance(result.get("processes"), dict):
         summary["processes"] = result["processes"]
+    process = run.provenance.get(store.PROCESS_KEY)
+    if isinstance(process, dict) and "cgroup" in process:
+        # Optional: only a run recorded with its placement has it, so older records read as before.
+        summary["supervisor_placement"] = {
+            key: process.get(key) for key in ("parent_pid", "cgroup", "cgroup_unavailable", "detach_scope")
+            if key in process
+        }
+    evidence = result.get("interrupt_evidence")
+    if run.state == store.STATE_INTERRUPTED and isinstance(evidence, dict):
+        summary["interrupt_evidence"] = evidence
     survivor = result.get("surviving_command")
     if run.state == store.STATE_INTERRUPTED and isinstance(survivor, dict):
         summary["surviving_command"] = survivor
@@ -373,6 +383,13 @@ def describe_progress(run: RunRecord) -> str | None:
             if waiting.get("waited_seconds") is not None:
                 parts.append(f"waited {waiting['waited_seconds']:g} seconds")
     parts.append(f"supervisor pid {supervisor.get('pid')} {alive(supervisor)}")
+    evidence = run.result.get("interrupt_evidence")
+    if run.state == store.STATE_INTERRUPTED and isinstance(evidence, dict):
+        parts.append(
+            f"supervisor last heartbeat {evidence.get('supervisor_last_heartbeat_at') or 'never recorded'}; "
+            f"output last written {evidence.get('output_last_written_at') or 'never'}; "
+            f"interrupt first read {evidence.get('interrupt_first_read_at')} (not the time of death)"
+        )
     pid = command.get("pid")
     parts.append(
         f"command pid {pid} {alive(command)}" if pid is not None else f"command {command.get('state', 'unknown')}"
