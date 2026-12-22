@@ -241,6 +241,16 @@ between the two locks and so can exceed the two parts added, the holders last se
   naming the checkout and the head found, and spawns nothing. A spawn that fails because the
   working directory is missing says so and names the directory; one that fails because the
   executable is missing names the executable.
+- **A run prepared clean stays recorded clean only if its tree did not change.** The tests run in
+  the live checkout, so the head and tree state are read again after the locks are taken and again
+  after the command ends, for every mode, foreground and detached, with or without
+  `--expect-head`. If the head moved, the tree has uncommitted changes or untracked unignored
+  files, or the state cannot be read, the record carries `dirty: true` (in `result.json`, which
+  `test report` shows) and `problem` says what was found and when. Nothing that needs a clean run
+  then accepts it. The state, counts and exit code are unchanged, so a caller that reads the exit
+  code alone does not see it. This includes what the prepare step leaves behind: one that rewrites
+  a tracked file or creates an unignored one makes every such run dirty. A run prepared dirty is
+  left as recorded. An edit made and reverted between two reads is not seen.
 
 Each lock file has a `.holder` record beside it, written after the lock is taken and removed when
 it is released. It names the run that holds the lock (run id, pid, start identity, repo name,
@@ -550,7 +560,8 @@ clagentic-loadout test report <run-id> --wait 540
   `output.log`, so it keeps running when the caller exits or the caller's process group is
   killed. It prints one JSON object (`run_id`, `state: "running"`, `mode`, `tier`, `repo`,
   `head_sha`, `dirty`, `pid`, `started_at`, `run_dir`) and exits `0`. The run id is bound to
-  the head and `dirty` recorded at that moment.
+  the head and `dirty` recorded at that moment; a later [change to the tree](#concurrent-runs)
+  turns `dirty` true in the finished record.
 - The supervisor runs the command the way a foreground run does: the same per-run report
   directory, the same sampling of the command's user ids, the same report verification. A
   detached run is held to the report trust checks above, unchanged.
