@@ -4129,7 +4129,9 @@ v-prefixed semver, `41` commit is not a full sha, `42` tag already exists, `43`
 commit is not on the default branch, `44` host exposes no tag-creation API, `45`
 a host fact could not be read, `46` the create call failed, `47` the readback
 did not resolve to the commit, `48` `--role` does not match the attested
-identity.
+identity, `49` the Forgejo address is not the
+[configured git host](integration.md#credentialed-requests-go-to-the-configured-git-host)
+(no token was minted).
 
 ### `clagentic-loadout ci` — re-run or cancel one CI run
 

@@ -73,7 +73,8 @@ user's home, and the refusal names the path that was read.
 **Where it applies.** `loadout-review` (`run`, `post`, `open`, `stage`,
 `procedure`, `churn`), `loadout-review-post`, `loadout-ruling`,
 `loadout-acquire`, `loadout-merge`, `loadout-merge-procedure`,
-`loadout-close-pr`, `loadout-post-merge`, `clagentic-loadout ci`,
+`loadout-close-pr`, `loadout-post-merge`, `loadout-tag-release`,
+`clagentic-loadout ci`,
 `loadout-git-host-api`, `loadout-push` (its API calls and the git transport to
 the same remote) and the `loadout-doctor --caller` probe. The shared sender
 checks again before it sends a token.
@@ -87,6 +88,7 @@ checks again before it sends a token.
 | `loadout-review-post` | 14 |
 | `loadout-close-pr` | 29 |
 | `loadout-post-merge` | 34 |
+| `loadout-tag-release` | 49 |
 | `clagentic-loadout ci` | 107 |
 
 GitHub calls go to GitHub's fixed API host, never consult these keys, and need

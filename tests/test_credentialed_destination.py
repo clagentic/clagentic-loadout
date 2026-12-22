@@ -23,7 +23,8 @@ from clagentic_loadout.acquire.forgejo_backend import ForgejoAcquireBackend
 from clagentic_loadout.acquire.github_backend import GithubAcquireBackend
 from clagentic_loadout.ci import verb as ci_verb
 from clagentic_loadout.doctor import checks as doctor_checks
-from clagentic_loadout.merge import close_verb, post_merge_verb, procedure_verb
+from clagentic_loadout.doctor.git_host_check import check_git_host_destination
+from clagentic_loadout.merge import close_verb, post_merge_verb, procedure_verb, tag_release_verb
 from clagentic_loadout.merge import verb as merge_verb
 from clagentic_loadout.push import verb as push_verb
 from clagentic_loadout.review import cli as review_cli
@@ -235,6 +236,16 @@ def _post_merge(ctx):
     )
 
 
+def _tag_release(ctx):
+    return tag_release_verb.main(
+        [
+            "--role", "merger", "--platform", "forgejo", "--repo", "o/r", "--tag", "v1.0.0",
+            "--commit", HEAD, "--authorized-role", "merger", *ctx.base(),
+        ],
+        token_provider=ctx.provider,
+    )
+
+
 def _merge_procedure(ctx):
     return procedure_verb.main(
         [
@@ -319,6 +330,7 @@ SENDERS = {
     "merge procedure": _merge_procedure,
     "close": _close,
     "post-merge": _post_merge,
+    "tag release": _tag_release,
     "ci cancel": _ci,
     "push, create": _push("--title", "feat: work", "--body-stdin"),
     "push, update": _push("--update-pr", "--pr", "1", "--title", "feat: work"),
@@ -437,6 +449,15 @@ def test_a_configured_entry_accepts_its_scheme_and_port(configured, address, acc
     assert code == (0 if accepted else git_host_api.EXIT_HOST_DENIED)
     assert sent == ([f"{address}/api/v1/user"] if accepted else [])
     assert bool(ctx.provider.resolved_for) == accepted
+
+
+def test_doctor_reports_the_scheme_of_a_configured_entry(ctx):
+    result = check_git_host_destination(config_root=ctx.cfg, env={})
+
+    assert f"{CONFIGURED} (forgejo.base_url)" in result.summary
+    assert result.resolved["accepted"] == [
+        {"host": "git.example.com", "scheme": "https", "key": "forgejo.base_url"}
+    ]
 
 
 def test_the_shared_sender_refuses_a_caller_that_skipped_the_rule(ctx, server):
