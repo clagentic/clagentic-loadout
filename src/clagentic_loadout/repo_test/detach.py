@@ -192,6 +192,11 @@ def _scope_argv(argv: list[str]) -> list[str] | None:
 
 
 def _spawn(argv: list[str], prepared: PreparedRun) -> subprocess.Popen[bytes]:
+    # The handoff variable is always this run's: one the caller already had set would
+    # otherwise be applied as overrides that passed no name check and were not asked for.
+    env = {key: value for key, value in os.environ.items() if key != _OVERRIDES_ENV_VAR}
+    if prepared.env_overrides:
+        env[_OVERRIDES_ENV_VAR] = json.dumps(dict(prepared.env_overrides))
     with open(prepared.run_dir / store.LOG_FILE, "ab") as log:
         return subprocess.Popen(
             argv,
@@ -202,11 +207,7 @@ def _spawn(argv: list[str], prepared: PreparedRun) -> subprocess.Popen[bytes]:
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
-            env=(
-                {**os.environ, _OVERRIDES_ENV_VAR: json.dumps(dict(prepared.env_overrides))}
-                if prepared.env_overrides
-                else None
-            ),
+            env=env,
         )
 
 

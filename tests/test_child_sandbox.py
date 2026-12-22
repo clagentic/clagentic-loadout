@@ -162,6 +162,8 @@ for part in mode.split(","):
         if isolated:
             case("home_is_empty", os.listdir(home) == [])
             case("home_is_under_the_run_directory", home.startswith(os.environ["TMPDIR"] + "/"))
+    elif part == "noov":
+        case("override_not_applied", "EXAMPLE_ONE" not in os.environ)
     elif part == "envov":
         case("override_set", os.environ.get("EXAMPLE_ONE") == "value-one")
         case("empty_override_set", os.environ.get("EXAMPLE_EMPTY") == "")
@@ -489,12 +491,14 @@ def test_a_declared_cache_variable_is_a_cold_per_run_directory_and_an_undeclared
 @pytest.mark.parametrize("detach", [False, True])
 @pytest.mark.parametrize("network", [False, True])
 @pytest.mark.parametrize(
-    ("options", "home_mode", "expected_isolated", "expected_names"),
+    ("options", "home_mode", "expected_isolated", "expected_names", "caller_env"),
     [
-        (["--isolated-home"], "isolated", True, []),
-        ([], "host", False, []),
+        (["--isolated-home"], "isolated", True, [], {}),
+        ([], "host", False, [], {}),
         (["--isolated-home", "--env", "EXAMPLE_ONE=value-one", "--env", "EXAMPLE_EMPTY="], "isolated", True,
-         ["EXAMPLE_ONE", "EXAMPLE_EMPTY"]),
+         ["EXAMPLE_ONE", "EXAMPLE_EMPTY"], {}),
+        # The supervisor's handoff variable, set by the caller and with no --env, applies nothing.
+        ([], "host", False, [], {"CLAGENTIC_LOADOUT_TEST_ENV_OVERRIDES": '{"EXAMPLE_ONE": "value-one"}'}),
     ],
 )
 def test_isolated_home_and_env_overrides_reach_the_child_and_the_record_holds_names_only(
@@ -507,12 +511,15 @@ def test_isolated_home_and_env_overrides_reach_the_child_and_the_record_holds_na
     home_mode: str,
     expected_isolated: bool,
     expected_names: list[str],
+    caller_env: dict[str, str],
     network: bool,
     detach: bool,
 ) -> None:
     (home / ".clagentic").mkdir()
     (home / ".clagentic" / "state").write_text("host state")
-    modes = "home,envov" if expected_names else "home"
+    for name, value in caller_env.items():
+        monkeypatch.setenv(name, value)
+    modes = "home,envov" if expected_names else "home,noov" if caller_env else "home"
     keys = {"network": True} if network else {}
     repo = _probe_repo(tmp_path, modes, home_mode, **keys)
     launched: list[list[str]] = []
