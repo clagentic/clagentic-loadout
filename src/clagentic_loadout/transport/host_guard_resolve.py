@@ -70,6 +70,11 @@ from clagentic_loadout.transport.provider_config import (
     load_user_config_section,
 )
 
+#: The push guard's user-level section and key. Named here so the transport
+#: layer can read the list without importing the push package.
+PUSH_HOST_CONFIG_SECTION = "push_host_guard"
+PUSH_HOST_CONFIG_KEY = "allowed_hosts"
+
 
 def config_file_path(config_root: str | Path | None) -> Path:
     """Resolve the on-disk path of the user-level config file *config_root*

@@ -16,6 +16,7 @@ from pathlib import Path
 
 from tests._support.fakes import FakeResponse, json_resp, paged
 from tests._support.host_fakes import forgejo_tree_page
+from tests._support.repo_tree import requested_ref, tree_files
 
 PAYLOADS = Path(__file__).resolve().parent.parent / "real_payloads"
 FORGEJO_BASE_URL = "http://git-host.example.invalid:3000"
@@ -58,6 +59,9 @@ class ReviewHost:
         #: The tree served by the tree and contents endpoints at any ref; None
         #: serves none, so a test that reads policy from the host must give it.
         self.base_files = base_files
+        #: A local repository whose tree at the requested ref is served when
+        #: `base_files` is None; see `repo_path_args`.
+        self.base_repo: Path | None = None
         #: The bytes of each file at the PR's head, served by the contents endpoint
         #: at that ref (an int serves that HTTP status for the file); a path not
         #: listed is a 404. None serves no head content.
@@ -95,6 +99,14 @@ class ReviewHost:
     @property
     def last_body(self) -> str | None:
         return self.posted[-1]["body"] if self.posted else None
+
+    def repo_path_args(self, command: str, repo: Path) -> list[str]:
+        """How *command* reads the policy held in *repo*: through `--repo-path`,
+        or for `post`, which takes none, served by this host."""
+        if command != "post":
+            return ["--repo-path", str(repo)]
+        self.base_repo = repo
+        return []
 
     def platform_args(self) -> list[str]:
         args = ["--platform", self.platform, "--pr", str(self.number)]
@@ -161,10 +173,17 @@ class ReviewHost:
     def _policy_file(self, method: str, url: str):
         """The tree and contents reads of the policy files, the same on both
         platforms apart from the tree's paging; None for any other URL."""
-        if method != "GET" or self.base_files is None:
+        if method != "GET" or (self.base_files is None and self.base_repo is None):
             return None
+        if "/git/trees/" not in url and "/contents/" not in url:
+            return None
+        files = self.base_files
+        if files is None:
+            files = tree_files(self.base_repo, requested_ref(url))
+            if files is None:
+                return FakeResponse(404, b"{}")
         if "/git/trees/" in url:
-            entries = [{"path": name, "type": "blob"} for name in self.base_files]
+            entries = [{"path": name, "type": "blob"} for name in files]
             query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
             if self.platform == "forgejo":
                 return json_resp(
@@ -178,9 +197,11 @@ class ReviewHost:
             return json_resp(200, {"tree": entries, "truncated": False})
         if "/contents/" in url:
             name = urllib.parse.unquote(url.split("/contents/", 1)[1].split("?")[0])
-            if name not in self.base_files:
+            if name not in files:
                 return FakeResponse(404, b"{}")
-            encoded = base64.b64encode(self.base_files[name].encode("utf-8")).decode("ascii")
+            content = files[name]
+            raw = content.encode("utf-8") if isinstance(content, str) else content
+            encoded = base64.b64encode(raw).decode("ascii")
             return json_resp(200, {"type": "file", "encoding": "base64", "content": encoded})
         return None
 

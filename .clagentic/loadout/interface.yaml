@@ -6,13 +6,13 @@ schema_version: 1
 
 verbs:
   - name: clagentic-loadout
-    exit_codes: {umbrella_usage: 64, ok: 0, usage: 1, check_failed: 120, profile_invalid: 121, not_declared: 122, store_write: 123, run_not_found: 124, report_unreadable: 125, test_ok: 0, test_usage: 1, test_tests_failed: 70, test_profile: 71, test_not_declared: 72, test_unrunnable: 73, test_store_write: 74, test_no_runs: 75, test_bad_run_id: 76, test_sha_no_match: 77, test_diff_refused: 78, test_settings: 79, test_still_running: 79, ci_ok: 0, ci_usage: 1, ci_token_fetch_failed: 100, ci_caller_invoker_mismatch: 101, ci_not_supported: 102, ci_run_not_found: 103, ci_forbidden: 104, ci_state_refused: 105, ci_host_error: 106, config_show_ok: 0, config_show_usage: 1, config_show_config_invalid: 82, config_show_section_not_found: 83, config_show_check_changed: 84, config_show_identity_invalid: 85, config_show_write_failed: 86, update_ok: 0, update_usage: 1, update_no_source: 2, update_install_failed: 3, update_installer_error: 4, update_not_live: 5, update_no_previous: 6}
+    exit_codes: {umbrella_usage: 64, ok: 0, usage: 1, check_failed: 120, profile_invalid: 121, not_declared: 122, store_write: 123, run_not_found: 124, report_unreadable: 125, test_ok: 0, test_usage: 1, test_tests_failed: 70, test_profile: 71, test_not_declared: 72, test_unrunnable: 73, test_store_write: 74, test_no_runs: 75, test_bad_run_id: 76, test_sha_no_match: 77, test_diff_refused: 78, test_settings: 79, test_still_running: 79, ci_ok: 0, ci_usage: 1, ci_token_fetch_failed: 100, ci_caller_invoker_mismatch: 101, ci_not_supported: 102, ci_run_not_found: 103, ci_forbidden: 104, ci_state_refused: 105, ci_host_error: 106, ci_host_denied: 107, config_show_ok: 0, config_show_usage: 1, config_show_config_invalid: 82, config_show_section_not_found: 83, config_show_check_changed: 84, config_show_identity_invalid: 85, config_show_write_failed: 86, update_ok: 0, update_usage: 1, update_no_source: 2, update_install_failed: 3, update_installer_error: 4, update_not_live: 5, update_no_previous: 6}
   - name: loadout-acquire
-    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, fetch_failed: 5, scratch_write_failed: 6, caller_invoker_mismatch: 7}
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, fetch_failed: 5, scratch_write_failed: 6, caller_invoker_mismatch: 7, host_denied: 8}
   - name: loadout-changeset
     exit_codes: {ok: 0, usage: 1, io_failed: 62}
   - name: loadout-close-pr
-    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, namespace_denied: 20, authority_denied: 21, close_failed: 26, close_readback_failed: 27, caller_invoker_mismatch: 28}
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, namespace_denied: 20, authority_denied: 21, close_failed: 26, close_readback_failed: 27, caller_invoker_mismatch: 28, host_denied: 29}
   - name: loadout-doctor
     exit_codes: {ok: 0, usage: 1, checks_failed: 2}
   - name: loadout-git-host-api
@@ -22,12 +22,12 @@ verbs:
   - name: loadout-interface
     exit_codes: {ok: 0, usage: 1, unreadable: 90, interface_invalid: 91}
   - name: loadout-merge
-    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, namespace_denied: 20, authority_denied: 21, stale_head_sha: 23, gate_result_blocked: 24, pr_title_invalid: 25, merge_failed: 26, gate_fact_unavailable: 27, ci_status_failed: 29, commit_subject_invalid: 30, merge_shape_mismatch: 31, merge_readback_failed: 32, caller_invoker_mismatch: 33, task_id_guard_violation: 36, pre_checks_failed: 37, pre_merge_canary_failed: 38, pre_check_pending: 39}
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, namespace_denied: 20, authority_denied: 21, stale_head_sha: 23, gate_result_blocked: 24, pr_title_invalid: 25, merge_failed: 26, gate_fact_unavailable: 27, ci_status_failed: 29, commit_subject_invalid: 30, merge_shape_mismatch: 31, merge_readback_failed: 32, caller_invoker_mismatch: 33, task_id_guard_violation: 36, pre_checks_failed: 37, pre_merge_canary_failed: 38, pre_check_pending: 39, host_denied: 40}
   - name: loadout-merge-procedure
-    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, config_invalid: 3, wrong_platform: 4, caller_invoker_mismatch: 7, host_unavailable: 27, refused: 64}
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, config_invalid: 3, wrong_platform: 4, caller_invoker_mismatch: 7, host_denied: 8, host_unavailable: 27, refused: 64}
   - name: loadout-poll-wait
   - name: loadout-post-merge
-    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, namespace_denied: 20, authority_denied: 21, gate_fact_unavailable: 27, pr_not_merged: 31, caller_invoker_mismatch: 32, no_restore_steps: 33}
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, namespace_denied: 20, authority_denied: 21, gate_fact_unavailable: 27, pr_not_merged: 31, caller_invoker_mismatch: 32, no_restore_steps: 33, host_denied: 34}
   - name: loadout-profile
     exit_codes: {ok: 0, usage: 1, profile_missing: 60, profile_invalid: 61, io_failed: 62, exists: 63, spec_unreadable: 64}
   - name: loadout-provision-allowlist
@@ -40,13 +40,13 @@ verbs:
   - name: loadout-release-dispatch
     exit_codes: {ok: 0, usage: 1, secret_failed: 2, hook_failed: 3}
   - name: loadout-review
-    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, profile_invalid: 3, wrong_platform: 4, acquire_failed: 5, caller_invoker_mismatch: 7, resume: 10, post_failed: 30, stale_head: 31, findings_invalid: 32, spec_unavailable: 33, input_not_staged: 34, refused: 64}
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, profile_invalid: 3, wrong_platform: 4, acquire_failed: 5, caller_invoker_mismatch: 7, host_denied: 8, resume: 10, post_failed: 30, stale_head: 31, findings_invalid: 32, spec_unavailable: 33, input_not_staged: 34, refused: 64}
   - name: loadout-review-post
-    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, verify_failed: 5, post_failed: 6, body_stdin_empty: 7, verdict_block_usage: 8, verdict_block_mismatch: 9, body_env_unreadable: 10, delete_own_comment_refused: 11, caller_invoker_mismatch: 12, verdict_route_intent_mismatch: 13}
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, wrong_platform: 4, verify_failed: 5, post_failed: 6, body_stdin_empty: 7, verdict_block_usage: 8, verdict_block_mismatch: 9, body_env_unreadable: 10, delete_own_comment_refused: 11, caller_invoker_mismatch: 12, verdict_route_intent_mismatch: 13, host_denied: 14}
   - name: loadout-reviewer-login
     exit_codes: {ok: 0, usage: 1, reviewer_not_configured: 8}
   - name: loadout-ruling
-    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, config_invalid: 3, wrong_platform: 4, caller_invoker_mismatch: 7, authority_denied: 21, host_unavailable: 27, fence_invalid: 32, floor_refused: 50, finding_not_found: 51, registry_untrusted: 52, registry_not_configured: 53, duplicate: 54, registry_failed: 55}
+    exit_codes: {ok: 0, usage: 1, token_fetch_failed: 2, config_invalid: 3, wrong_platform: 4, caller_invoker_mismatch: 7, host_denied: 8, authority_denied: 21, host_unavailable: 27, fence_invalid: 32, floor_refused: 50, finding_not_found: 51, registry_untrusted: 52, registry_not_configured: 53, duplicate: 54, registry_failed: 55}
   - name: loadout-rules
     exit_codes: {ok: 0, usage: 1, groups_file: 80, profile_invalid: 81}
   - name: loadout-scoped-test-wait

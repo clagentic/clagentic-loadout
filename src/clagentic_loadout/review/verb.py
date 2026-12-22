@@ -236,6 +236,10 @@ from clagentic_loadout.transport.credential_provider import (
     TokenProvider,
     resolve_token as _resolve_token,
 )
+from clagentic_loadout.transport.destination_rule import (
+    DestinationRefusedError,
+    require_configured_git_host,
+)
 from clagentic_loadout.transport.git_host_api import (
     DEFAULT_GIT_HOST_BASE_URL,
     GIT_HOST_BASE_URL_ENV_VAR,
@@ -354,6 +358,9 @@ EXIT_CALLER_INVOKER_MISMATCH = 12
 #: code from the stamp check handles the role check identically, with no
 #: new code to learn.
 EXIT_VERDICT_ROUTE_INTENT_MISMATCH = 13
+#: The Forgejo address is not the configured git host; refused before any token
+#: is minted.
+EXIT_HOST_DENIED = 14
 
 
 class ReviewPostVerbError(Exception):
@@ -440,6 +447,12 @@ def build_backend(
             f"{PLATFORM_GITHUB!r} or {PLATFORM_FORGEJO!r}.",
             code=EXIT_USAGE,
         )
+
+    if platform == PLATFORM_FORGEJO:
+        try:
+            require_configured_git_host(git_host_base)
+        except DestinationRefusedError as exc:
+            _fail(str(exc), code=EXIT_HOST_DENIED)
 
     active_provider = (
         token_provider if token_provider is not None else resolve_platform_provider(platform)

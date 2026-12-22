@@ -140,6 +140,8 @@ from pathlib import Path
 
 from clagentic_loadout.push.errors import HostDeniedError, InvalidPushHostConfigError
 from clagentic_loadout.transport.host_guard_resolve import (
+    PUSH_HOST_CONFIG_KEY,
+    PUSH_HOST_CONFIG_SECTION,
     HostCeilingResolution,
     config_is_set as _config_is_set,
     resolve_ceiling as _resolve_ceiling,
@@ -157,22 +159,6 @@ from clagentic_loadout.transport.host_match import host_matches
 #: configured; see module docstring, "CALLER-WIDENING + EMPTY-SET-COLLAPSE
 #: FIX".
 ALLOWED_HOSTS_ENV_VAR = "CLAGENTIC_LOADOUT_PUSH_ALLOWED_HOSTS"
-
-#: Top-level section in the USER-LEVEL <config_root>/config.yaml carrying
-#: this verb's OPERATOR-CONTROLLED push allowlist -- the only source that
-#: can WIDEN the effective set (lr-57573e). Named consistently with
-#: transport.read_host_guard.READ_HOST_CONFIG_SECTION ("read_host_guard")
-#: but its OWN section -- see module docstring, "OWN ALLOWLIST, NOT
-#: SHARED". Read via transport.provider_config.load_user_config_section,
-#: the SAME loader/config-root convention every other user-level config
-#: tier in this package already uses (credentials:, forgejo:,
-#: read_host_guard:).
-PUSH_HOST_CONFIG_SECTION = "push_host_guard"
-
-#: Key within PUSH_HOST_CONFIG_SECTION carrying the comma-separated (or
-#: YAML-list) allowed-host list, same entry shape and parsing rule as
-#: transport.read_host_guard.READ_HOST_CONFIG_KEY.
-PUSH_HOST_CONFIG_KEY = "allowed_hosts"
 
 #: Secret-key disposition of `push_host_guard:` for `config show`.
 CONFIG_SECRET_KEYS = ({"section": PUSH_HOST_CONFIG_SECTION, "reason": "an allowed host list only"},)

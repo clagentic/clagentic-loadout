@@ -31,6 +31,63 @@ Consulted by: `git-host-api` (`transport.git_host_api`), `review-post` and
 `merge` when `--platform forgejo`. Not consulted at all for a GitHub-platform
 call — `github_backend` pins its own public API base.
 
+### Credentialed requests go to the configured git host
+
+A request that carries a Forgejo token goes only to a git host the user-level
+config file names. A flag, an environment variable or a git remote can supply
+an address; none of them adds to the accepted set.
+
+**Accepted** (host and port must match):
+
+- `forgejo.base_url`, or `git_host.base_url` when `forgejo` has none;
+- any entry of `read_host_guard.allowed_hosts` or
+  `push_host_guard.allowed_hosts` (both lists keep their own narrowing
+  behaviour, described below).
+
+```yaml
+forgejo:
+  base_url: https://git.example.com
+```
+
+**Unset or different.** With no git host in the config file, or an address
+outside the accepted set, the call is refused before any token is minted. The
+message names the config file it read, says when that file does not exist, and
+shows the key with an example value. The built-in `http://127.0.0.1:3000`
+default is not a configured host.
+
+**Migration (breaking).** An install that relied only on
+`--git-host-base-url`, `CLAGENTIC_LOADOUT_GIT_HOST_BASE_URL`, its alias, a git
+remote or the localhost default must add `forgejo.base_url`.
+
+**Each home directory needs the key.** The config file path follows the home
+directory of the process (`~/.config/clagentic/loadout/config.yaml`). A role
+that runs with its own home reads its own file; there is no fallback to another
+user's home, and the refusal names the path that was read.
+
+**Where it applies.** `loadout-review` (`run`, `post`, `open`, `stage`,
+`procedure`, `churn`), `loadout-review-post`, `loadout-ruling`,
+`loadout-acquire`, `loadout-merge`, `loadout-merge-procedure`,
+`loadout-close-pr`, `loadout-post-merge`, `clagentic-loadout ci`,
+`loadout-git-host-api`, `loadout-push` (its API calls and the git transport to
+the same remote) and the `loadout-doctor --caller` probe. The shared sender
+checks again before it sends a token.
+
+| Verb | Exit when refused |
+|---|---|
+| `loadout-git-host-api` | 20 |
+| `loadout-push` | 31 |
+| `loadout-merge` | 40 |
+| `loadout-merge-procedure`, `loadout-ruling`, `loadout-review`, `loadout-acquire` | 8 |
+| `loadout-review-post` | 14 |
+| `loadout-close-pr` | 29 |
+| `loadout-post-merge` | 34 |
+| `clagentic-loadout ci` | 107 |
+
+GitHub calls go to GitHub's fixed API host, never consult these keys, and need
+no configuration for this rule. Anonymous requests are unaffected.
+`loadout-doctor` reports the accepted hosts with the key that names each, and
+warns when a Forgejo address or origin remote in use is outside them.
+
 `push` accepts a `--git-host-base-url` flag of the same name for parity, but
 does NOT currently consult this resolution: the Forgejo API base `push`
 actually calls is derived exclusively from the git remote URL
@@ -113,7 +170,8 @@ Resolution precedence, highest first (`transport.git_host_api._resolve_git_host_
 5. **`http://127.0.0.1:3000`** — the final fallback. This is a
    placeholder-only default (never an operator host, per repo rule 1); it
    only matters for `--help`/argument-parsing smoke tests. Any real
-   invocation must resolve to a real base URL through one of tiers 1-4.
+   invocation must resolve to a real base URL through one of tiers 1-4, and a
+   credentialed one to a host the config file names (above).
 
 A harness wiring a NEW deployment should run `scripts/install.sh
 --git-host-base-url <url>` (tier 4, installer-seeded) rather than

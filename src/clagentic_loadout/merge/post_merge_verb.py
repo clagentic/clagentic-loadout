@@ -196,6 +196,10 @@ from clagentic_loadout.transport.credential_provider import (
     TokenProvider,
     resolve_token as _resolve_token,
 )
+from clagentic_loadout.transport.destination_rule import (
+    DestinationRefusedError,
+    require_configured_git_host,
+)
 from clagentic_loadout.transport.git_host_api import (
     DEFAULT_GIT_HOST_BASE_URL,
     GIT_HOST_BASE_URL_ENV_VAR,
@@ -236,6 +240,9 @@ EXIT_CALLER_INVOKER_MISMATCH = 32
 #: --restore for a repository that declares no merge.restore_steps: nothing ran
 #: and nothing was moved.
 EXIT_NO_RESTORE_STEPS = 33
+#: The Forgejo address is not the configured git host; refused before any token
+#: is minted.
+EXIT_HOST_DENIED = 34
 
 
 class PostMergeVerbError(Exception):
@@ -285,6 +292,12 @@ def _resolve_backend(
             f"{PLATFORM_GITHUB!r} or {PLATFORM_FORGEJO!r}.",
             code=EXIT_USAGE,
         )
+
+    if platform == PLATFORM_FORGEJO:
+        try:
+            require_configured_git_host(git_host_base)
+        except DestinationRefusedError as exc:
+            _fail(str(exc), code=EXIT_HOST_DENIED)
 
     print(f"post-merge: resolving token for role={role!r}", file=sys.stderr)
     active_provider = (

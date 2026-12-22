@@ -1192,10 +1192,13 @@ def _reviewer_verb(kind: str, tmp_path: Path, *, env_dir, arg_dir, monkeypatch, 
     findings = _write_findings(root / "f.json", [_NIT])
     argv = [
         "post", "--caller", "reviewer", "--repo", "some-owner/some-repo", "--pr", "42",
-        "--platform", "github", "--repo-path", str(environment.repo), "--findings", str(findings),
+        "--platform", "github", "--findings", str(findings),
         "--status", "blocking", *dir_args,
     ]
-    opener = github_opener(diff=environment.diff, state=environment.opener_state, base_sha=environment.base_sha)
+    opener = github_opener(
+        diff=environment.diff, state=environment.opener_state, base_sha=environment.base_sha,
+        base_repo=environment.repo,
+    )
     return review_cli.main(
         argv, token_provider=tokens, opener=opener, config_root=environment.cfg, run_root=environment.runs
     )

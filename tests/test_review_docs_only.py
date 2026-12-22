@@ -71,7 +71,7 @@ class World:
         argv = [
             command, "--caller", caller, "--repo", "some-owner/some-repo",
             *self.host.platform_args(),
-            *(["--repo-path", str(self.env.repo)] if local_repo else []),
+            *(self.host.repo_path_args(command, self.env.repo) if local_repo else []),
             *extra,
         ]
         capsys.readouterr()

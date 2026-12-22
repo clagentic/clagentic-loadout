@@ -383,6 +383,10 @@ from clagentic_loadout.transport.git_host_api import (
     DEFAULT_GIT_HOST_BASE_URL,
     GIT_HOST_BASE_URL_ENV_VAR,
 )
+from clagentic_loadout.transport.destination_rule import (
+    DestinationRefusedError,
+    require_configured_git_host,
+)
 from clagentic_loadout.transport.provider_config import resolve_platform_provider
 from clagentic_loadout.transport.readback_envelope import (
     READBACK_ENVELOPE_KEY,
@@ -805,7 +809,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         f"({EXIT_HOST_DENIED}=EXIT_HOST_DENIED); a malformed or explicitly "
         f"null config value exits {EXIT_HOST_CONFIG_INVALID} "
         f"({EXIT_HOST_CONFIG_INVALID}=EXIT_HOST_CONFIG_INVALID) -- both "
-        "before any credential is resolved. Ignored on --platform github "
+        "before any credential is resolved. Independently of this list, "
+        "credentialed requests go to the configured git host (same exit "
+        "code). Ignored on --platform github "
         "(GitHub coordinate derivation from the git remote is not "
         "supported at all -- see --repo).",
     )
@@ -2492,7 +2498,7 @@ def _run(
         return _run_update_pr(
             args, body=body, caller=caller, project_root=project_root,
             allowed_namespaces=allowed_namespaces, allowed_hosts=allowed_hosts,
-            host_config_is_set=host_config_is_set,
+            host_config_is_set=host_config_is_set, host_config_root=host_config_root,
             token_provider=token_provider, opener=opener,
             staged=staged, identity_fields=identity_fields,
             token_child_env=token_child_env,
@@ -2501,12 +2507,20 @@ def _run(
     return _run_create_pr(
         args, body=body, caller=caller, project_root=project_root,
         allowed_namespaces=allowed_namespaces, allowed_hosts=allowed_hosts,
-        host_config_is_set=host_config_is_set,
+        host_config_is_set=host_config_is_set, host_config_root=host_config_root,
         token_provider=token_provider, opener=opener,
         builder_identity_config_root=builder_identity_config_root,
         staged=staged, identity_fields=identity_fields, temp_parent=temp_parent,
         token_child_env=token_child_env,
     )
+
+
+def _require_git_host(api_base: str, config_root: str | Path | None) -> None:
+    """Refuse before any mint unless *api_base* is the configured git host."""
+    try:
+        require_configured_git_host(api_base, config_root=config_root)
+    except DestinationRefusedError as exc:
+        _fail(str(exc), code=EXIT_HOST_DENIED)
 
 
 def _resolve_owner_repo_for_update(args: argparse.Namespace, project_root: Path) -> tuple[str, str, str]:
@@ -2639,6 +2653,7 @@ def _run_update_pr(
     allowed_namespaces: frozenset[str],
     allowed_hosts: frozenset[str] | None,
     host_config_is_set: bool,
+    host_config_root: str | Path | None = None,
     token_provider: TokenProvider | None,
     opener,
     staged: _StagedBody,
@@ -2669,6 +2684,7 @@ def _run_update_pr(
             )
         except HostDeniedError as exc:
             _fail(str(exc), code=EXIT_HOST_DENIED)
+        _require_git_host(api_base, host_config_root)
 
     _check_title_gate(args, owner, repo, project_root=project_root)
 
@@ -2907,6 +2923,7 @@ def _run_create_pr(
     allowed_namespaces: frozenset[str],
     allowed_hosts: frozenset[str] | None,
     host_config_is_set: bool,
+    host_config_root: str | Path | None = None,
     token_provider: TokenProvider | None,
     opener,
     builder_identity_config_root: str | Path | None = None,
@@ -2969,6 +2986,9 @@ def _run_create_pr(
             )
         except HostDeniedError as exc:
             _fail(str(exc), code=EXIT_HOST_DENIED)
+        # Covers the API calls and, through the anchor below, the git transport:
+        # both present the token to this host.
+        _require_git_host(api_base, host_config_root)
 
     # Token destination anchoring: the minted token is presented to whatever the
     # push (and the pre-reauthor fetch and readback) reaches, so the tracking

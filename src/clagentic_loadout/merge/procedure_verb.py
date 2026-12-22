@@ -33,6 +33,7 @@ Exit codes (the reserved range; no child-process code is passed through):
   3   the user-level role mapping is untrusted or unusable
   4   --platform does not match the backend that can serve it
   7   --caller does not match the attested invoking identity
+  8   the Forgejo address is not the configured git host
   27  the host could not be read (pull request, base branch tip)
   64  the rulings file or the --out path is unusable
 """
@@ -64,7 +65,11 @@ from clagentic_loadout.merge.repo_gate_runtime import gate_source_line, load_rep
 from clagentic_loadout.merge.repo_path_consistency import assert_repo_path_consistent
 from clagentic_loadout.merge.required_reviewers import resolve_required_reviewers
 from clagentic_loadout.merge.tree_sync import resolve_base_branch
-from clagentic_loadout.merge.verb import MergeVerbError, _resolve_backend
+from clagentic_loadout.merge.verb import (
+    EXIT_HOST_DENIED as MERGE_EXIT_HOST_DENIED,
+    MergeVerbError,
+    _resolve_backend,
+)
 from clagentic_loadout.new_file_out import NewFileError, emit_new_file
 from clagentic_loadout.platform_detect import PLATFORM_FORGEJO, PLATFORM_GITHUB
 from clagentic_loadout.provisioning.roles import InvalidRoleConfigError
@@ -98,6 +103,9 @@ EXIT_TOKEN_FETCH_FAILED = 2
 EXIT_CONFIG_INVALID = 3
 EXIT_WRONG_PLATFORM = 4
 EXIT_CALLER_INVOKER_MISMATCH = 7
+#: The Forgejo address is not the configured git host; refused before any token
+#: is minted.
+EXIT_HOST_DENIED = 8
 EXIT_HOST_UNAVAILABLE = 27
 EXIT_REFUSED = 64
 
@@ -539,9 +547,10 @@ def _run(
     except PlatformMismatchError as exc:
         raise ProcedureVerbError(str(exc), EXIT_WRONG_PLATFORM) from exc
     except MergeVerbError as exc:
-        # Only the usage and token-fetch codes (1 and 2) come out of backend
-        # resolution, and this verb reserves the same numbers for them.
-        raise ProcedureVerbError(str(exc), exc.code) from exc
+        # Backend resolution raises the usage and token-fetch codes (1 and 2),
+        # which this verb reserves the same numbers for, and the host refusal.
+        code = EXIT_HOST_DENIED if exc.code == MERGE_EXIT_HOST_DENIED else exc.code
+        raise ProcedureVerbError(str(exc), code) from exc
 
     pr_info, head_sha, base_sha = _pr_facts(backend, owner, repo, args.pr)
     state = "merged" if pr_info.get("merged") is True else str(pr_info.get("state") or "unknown")

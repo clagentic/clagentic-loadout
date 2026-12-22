@@ -261,6 +261,9 @@ EXIT_PROFILE_INVALID = 3
 EXIT_WRONG_PLATFORM = 4
 EXIT_ACQUIRE_FAILED = 5
 EXIT_CALLER_INVOKER_MISMATCH = 7
+#: The Forgejo address is not the configured git host; refused before any token
+#: is minted. The acquisition step raises it with this same number.
+EXIT_HOST_DENIED = 8
 #: `run` finished part of the work; run the identical command again.
 EXIT_RESUME = 10
 #: `run` is blocked, with the stage and reason named on stdout/stderr.
@@ -358,7 +361,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--caller", default=None, help=caller_help)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    def add_common(sub: argparse.ArgumentParser) -> None:
+    def add_common(sub: argparse.ArgumentParser, *, repo_path: bool = True) -> None:
         sub.add_argument("--caller", default=argparse.SUPPRESS, help=caller_help)
         sub.add_argument("--repo", required=True, help="owner/repo of the target PR.")
         sub.add_argument("--pr", required=True, type=int, help="PR number.")
@@ -367,18 +370,23 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             default=None,
             choices=(PLATFORM_GITHUB, PLATFORM_FORGEJO),
             help="Target platform. When omitted, detected from the origin remote "
-            "of --repo-path; the call fails if neither is available.",
+            + ("of --repo-path" if repo_path else "of the current directory")
+            + "; the call fails if neither is available.",
         )
-        sub.add_argument(
-            "--repo-path",
-            default=None,
-            help="Local repository used to find repo-level config and the origin "
-            "remote for platform detection (default: the current directory). When "
-            "given, it is also where policy (dispositions, stakes) is read from the "
-            "PR's base revision, which must be present in it; when omitted, policy "
-            "is read from the host API at the base revision and no checkout is "
-            "needed. The diff is never read from it.",
-        )
+        if repo_path:
+            sub.add_argument(
+                "--repo-path",
+                default=None,
+                help="Local repository used to find repo-level config and the origin "
+                "remote for platform detection (default: the current directory). When "
+                "given, it is also where policy (dispositions, stakes) is read from the "
+                "PR's base revision, which must be present in it; when omitted, policy "
+                "is read from the host API at the base revision and no checkout is "
+                "needed. The diff is never read from it.",
+            )
+        else:
+            # Declared only so it is refused with the reason, not as unknown.
+            sub.add_argument("--repo-path", default=None, help=argparse.SUPPRESS)
         sub.add_argument(
             "--git-host-base-url",
             default=None,
@@ -444,9 +452,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "read only from the set `loadout-review stage-inputs` staged for this caller, "
         "repository and pull request, and a path for any of them is refused (exit 1). "
         "A staged input that is missing or does not match its manifest is refused before "
-        f"anything is posted (exit {EXIT_INPUT_NOT_STAGED}).",
+        f"anything is posted (exit {EXIT_INPUT_NOT_STAGED}). Policy is read through the "
+        "host API at the PR's base revision; post takes no local repository.",
     )
-    add_common(post)
+    add_common(post, repo_path=False)
     add_identity_dir_argument(post)
     # The seven input-file flags are declared only so a path given for one is
     # refused with the staging step named (see review.staged_inputs).
@@ -1229,11 +1238,7 @@ def _spec_inputs(
             f"--spec-hash must be 64 lowercase hex characters, got {args.spec_hash!r}", EXIT_USAGE
         )
     try:
-        facts = spec_review.load_spec_facts(
-            args.spec_hash,
-            config_root=config_root,
-            untrusted_roots=(Path(args.repo_path),) if args.repo_path else (),
-        )
+        facts = spec_review.load_spec_facts(args.spec_hash, config_root=config_root)
     except spec_review.SpecReviewError as exc:
         _fail(str(exc), EXIT_SPEC_UNAVAILABLE)
     try:
@@ -1753,7 +1758,6 @@ def _post_command(
     owner: str,
     repo: str,
     platform: str,
-    repo_path: Path,
     token_provider,
     opener,
     identity_provider,
@@ -1772,7 +1776,7 @@ def _post_command(
     except staged_inputs.StagedInputError as exc:
         _fail(str(exc), EXIT_INPUT_NOT_STAGED)
     code = _post_staged(
-        args, caller, inputs, owner=owner, repo=repo, platform=platform, repo_path=repo_path,
+        args, caller, inputs, owner=owner, repo=repo, platform=platform,
         token_provider=token_provider, opener=opener, identity_provider=identity_provider,
         config_root=config_root, identity=identity,
     )
@@ -1790,7 +1794,6 @@ def _post_staged(
     owner: str,
     repo: str,
     platform: str,
-    repo_path: Path,
     token_provider,
     opener,
     identity_provider,
@@ -1923,20 +1926,16 @@ def _post_staged(
     # The verdict is computed here, from the facts in the findings file and the
     # host's and the base revision's own records, whatever an earlier `run`
     # wrote into that file: the file is the reviewer's, the policy is not.
-    policy_backend = (
-        None
-        if args.repo_path
-        else _build_acquire_backend(
-            args, owner=owner, repo=repo, caller=caller, platform=platform,
-            token_provider=token_provider, opener=opener,
-        )
+    policy_backend = _build_acquire_backend(
+        args, owner=owner, repo=repo, caller=caller, platform=platform,
+        token_provider=token_provider, opener=opener,
     )
     evaluation = dataclasses.replace(
         evaluation,
-        policy_reader=_policy_reader(args, policy_backend, owner=owner, repo=repo),
+        policy_reader=HostPolicyReader(policy_backend, owner=owner, repo=repo),
         policy_base_sha=policy_base,
         visibility=live_pr.repo_visibility,
-        ruling_scope=_ruling_scope(args, owner=owner, repo=repo),
+        ruling_scope=RulingScope(f"{owner}/{repo}", args.pr, ()),
     )
     # The required scanners are the user-level ones plus the repo gate's entry
     # for this role, read at the base revision: the set the merge gate uses.
@@ -2194,7 +2193,6 @@ def _post_staged(
     # to write it is reported in the result without changing the exit code.
     result["record"] = record_posted_review(
         config_root=config_root,
-        untrusted_roots=(Path(args.repo_path),) if args.repo_path else (),
         comment_id=posted["verified_id"],
         repo=f"{owner}/{repo}",
         pr=args.pr,
@@ -2347,6 +2345,15 @@ def main(
             return staged_inputs.run_stage_inputs(args, caller=caller, env=stage_env)
         return keep_evidence_verb.run_keep_evidence(args, caller=caller, config_root=config_root)
 
+    # Before any identity or host work: post reads policy through the host API.
+    if args.command == "post" and args.repo_path is not None:
+        print(
+            "loadout-review: post does not take --repo-path: policy is read through the "
+            "host API at the pull request's base revision. Drop the flag.",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+
     try:
         owner, repo = _parse_owner_repo(args.repo)
         if args.pr <= 0:
@@ -2391,7 +2398,7 @@ def main(
                 token_provider=token_provider, opener=opener, config_root=config_root,
             )
         return _post_command(
-            args, caller, owner=owner, repo=repo, platform=platform, repo_path=repo_path,
+            args, caller, owner=owner, repo=repo, platform=platform,
             token_provider=token_provider, opener=opener, identity_provider=identity_provider,
             config_root=config_root, identity=identity,
         )

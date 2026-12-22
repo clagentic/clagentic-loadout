@@ -18,6 +18,7 @@ from clagentic_loadout.review.policy_source import PROFILE_PATH
 from clagentic_loadout.transport import attestation
 from tests._review_evaluate_support import commit_files, make_repo
 from tests._support.host_fakes import forgejo_tree_page
+from tests._support.repo_tree import requested_ref, tree_files
 
 BASE_SHA = "a" * 40
 HEAD_SHA = "b" * 40
@@ -247,10 +248,15 @@ class Env:
         """One verb invocation against this deployment; returns the exit code.
         `identity` overrides the attested subject; `local_repo=False` omits
         --repo-path, as a reviewer run from a scratch directory does; the rest
-        shape the fake host."""
+        shape the fake host. `post` takes no --repo-path: with `local_repo` the
+        fake host serves this repository's tree instead."""
         from clagentic_loadout.review import cli as review_cli
 
-        repo_path_args = ["--repo-path", str(self.repo)] if local_repo else []
+        repo_path_args: list[str] = []
+        if local_repo and command == "post":
+            opener_kwargs.setdefault("base_repo", self.repo)
+        elif local_repo:
+            repo_path_args = ["--repo-path", str(self.repo)]
         return review_cli.main(
             [
                 command, "--caller", "reviewer", "--repo", "some-owner/some-repo",
@@ -330,6 +336,7 @@ def github_opener(
     pr_fields: dict | None = None,
     repo_record: dict | None = PRIVATE_REPO_RECORD,
     base_files: dict[str, str] | None = None,
+    base_repo: Path | None = None,
     tree_http: int = 200,
     tree_truncated: bool = False,
     contents_http: int = 200,
@@ -344,7 +351,9 @@ def github_opener(
     `repo_record` is the repository record under `base.repo` (None omits it, as
     a host that does not state one). `base_files`, when given, is the file tree
     served by the git-trees and contents endpoints at any ref (path -> text);
-    `tree_http`, `tree_truncated` and `contents_http` make those reads fail."""
+    `tree_http`, `tree_truncated` and `contents_http` make those reads fail.
+    `base_repo` serves that local repository's tree at the requested ref when
+    `base_files` is not given."""
     recorded = state if state is not None else {}
     recorded.setdefault("posted_body", None)
     recorded.setdefault("requests", [])
@@ -379,10 +388,16 @@ def github_opener(
             )
         if method == "GET" and "/compare/" in url and compare is None:
             return _Response(404, b"{}")
-        if method == "GET" and base_files is not None and "/git/trees/" in url:
+        files = base_files
+        if files is None and base_repo is not None and method == "GET":
+            if "/git/trees/" in url or "/contents/" in url:
+                files = tree_files(base_repo, requested_ref(url))
+                if files is None:
+                    return _Response(404, b"{}")
+        if method == "GET" and files is not None and "/git/trees/" in url:
             if tree_http != 200:
                 return _Response(tree_http, b"{}")
-            entries = [{"path": p, "type": "blob"} for p in base_files]
+            entries = [{"path": p, "type": "blob"} for p in files]
             query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
             if "per_page" in query and not tree_truncated:
                 return _json(
@@ -393,13 +408,15 @@ def github_opener(
                     )
                 )
             return _json({"tree": entries, "truncated": tree_truncated})
-        if method == "GET" and base_files is not None and "/contents/" in url:
+        if method == "GET" and files is not None and "/contents/" in url:
             if contents_http != 200:
                 return _Response(contents_http, b"{}")
             name = urllib.parse.unquote(url.split("/contents/", 1)[1].split("?")[0])
-            if name not in base_files:
+            if name not in files:
                 return _Response(404, b"{}")
-            encoded = base64.b64encode(base_files[name].encode("utf-8")).decode("ascii")
+            content = files[name]
+            raw = content.encode("utf-8") if isinstance(content, str) else content
+            encoded = base64.b64encode(raw).decode("ascii")
             return _json({"type": "file", "encoding": "base64", "content": encoded})
         if method == "POST" and url.endswith(f"/issues/{pr_number}/comments"):
             recorded["posted_body"] = json.loads(req.data.decode("utf-8"))["body"]

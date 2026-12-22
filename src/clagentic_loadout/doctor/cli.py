@@ -40,6 +40,7 @@ from clagentic_loadout.doctor.checks import (
     check_repo_loadout_schema,
 )
 from clagentic_loadout.doctor.consumers_check import check_consumers_map
+from clagentic_loadout.doctor.git_host_check import check_git_host_destination
 from clagentic_loadout.doctor.identity_check import check_identity_provider
 from clagentic_loadout.doctor.roles_groups_check import check_roles_and_groups
 
@@ -57,6 +58,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "probe call), github_app.slugs coverage against the deployment's "
             "own role taxonomy, builder_identity / "
             "review.reviewer_logins deployment-tier config, "
+            "the configured git host (which key names it, with a warning when "
+            "an address in use is outside it), "
             "attestation source presence when github_app.callers is "
             "declared, and "
             "(inside a repo) per-repo .clagentic/loadout/config.yaml schema "
@@ -179,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     results.append(check_consumers_map(config_root=config_root))
+    results.append(check_git_host_destination(repo_root=repo_root, config_root=config_root))
     if repo_root is not None:
         results.append(check_repo_loadout_schema(Path(repo_root)))
         results.append(

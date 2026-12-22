@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from clagentic_loadout.acquire.forgejo_backend import ForgejoAcquireBackend
@@ -51,6 +52,7 @@ from clagentic_loadout.repo_config import TRACKED_GATE_RELATIVE_PATH
 from clagentic_loadout.review.policy_reader import HostPolicyReader, PolicyReadError
 from clagentic_loadout.sha import FULL_SHA_RE
 from clagentic_loadout.transport.credential_provider import TokenProvider, resolve_token
+from clagentic_loadout.transport.destination_rule import require_configured_git_host
 from clagentic_loadout.transport.provider_config import resolve_platform_provider
 
 
@@ -165,13 +167,15 @@ def read_fence_finding(
     git_host_base: str,
     opener=None,
     required_reviewers: Mapping[str, str] | None = None,
+    config_root: str | Path | None = None,
 ) -> FenceFinding:
     """The finding with *fingerprint* in the verdict comment *comment_id*.
 
     *required_reviewers* is ``{bare role: derived login}`` for the roles the
     caller says the merge requires, added to the gate's own.
 
-    Raises PlatformMismatchError before any credential is resolved,
+    Raises PlatformMismatchError or DestinationRefusedError before any
+    credential is resolved,
     CredentialProviderError when the caller's role has no credential,
     GateFactUnavailableError when the host cannot be read, FenceRefusedError
     when the comment is not an acceptable fence, FindingNotInFenceError when it
@@ -181,6 +185,7 @@ def read_fence_finding(
         github_backend.assert_platform_is_github(owner, repo, explicit_platform=platform)
     else:
         forgejo_backend.assert_platform_is_forgejo(owner, repo, explicit_platform=platform)
+        require_configured_git_host(git_host_base, config_root=config_root)
     if head is not None and not FULL_SHA_RE.match(head):
         raise FenceRefusedError(f"--head must be a full 40-character lowercase hex SHA, got {head!r}")
 

@@ -25,7 +25,7 @@ from clagentic_loadout.repo_config import TRACKED_GATE_RELATIVE_PATH
 from clagentic_loadout.review import cli as review_cli
 from clagentic_loadout.transport import provider_config
 from clagentic_loadout.review.evaluate import is_floor_finding
-from clagentic_loadout.review.policy_reader import GitPolicyReader, PolicyReadError
+from clagentic_loadout.review.policy_reader import HostPolicyReader, PolicyReadError
 from clagentic_loadout.review.policy_source import PROFILE_PATH
 from tests._review_cli_support import Env, identity_provider
 from tests._review_evaluate_support import commit_files
@@ -79,7 +79,7 @@ class World:
     def review(self, command: str, *extra: str, capsys):
         argv = [
             command, "--caller", "reviewer", "--repo", "some-owner/some-repo",
-            *self.host.platform_args(), "--repo-path", str(self.env.repo), *extra,
+            *self.host.platform_args(), *self.host.repo_path_args(command, self.env.repo), *extra,
         ]
         capsys.readouterr()
         code = review_cli.main(
@@ -596,14 +596,14 @@ class TestScannerCoverage:
         self, world, capsys, monkeypatch
     ):
         world.host.set_base(commit_files(world.env.repo, {TRACKED_GATE_RELATIVE_PATH: _gate_requiring("sast-one")}))
-        real = GitPolicyReader.read_text
+        real = HostPolicyReader.read_text
 
         def unreadable(self, base, path):
             if path == TRACKED_GATE_RELATIVE_PATH:
                 raise PolicyReadError("simulated read failure")
             return real(self, base, path)
 
-        monkeypatch.setattr(GitPolicyReader, "read_text", unreadable)
+        monkeypatch.setattr(HostPolicyReader, "read_text", unreadable)
         code, result, err = world.post(
             [_scanner()], findings=[_reviewer_note()], status="clean", capsys=capsys
         )

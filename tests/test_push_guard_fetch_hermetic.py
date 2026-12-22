@@ -39,6 +39,7 @@ import pytest
 
 from clagentic_loadout.push import branch_commit_check, verb
 from clagentic_loadout.push.remote_readback import RemoteReadbackError
+from clagentic_loadout.transport import provider_config
 from tests._support.push_verb import (  # noqa: F401  (isolate_user_config_root is an autouse fixture)
     RecordingTokenProvider,
     git,
@@ -169,6 +170,12 @@ def _run(repo, monkeypatch, *extra, platform="github", allowed_host=ANCHORED_HOS
     platform_args = ["--platform", platform, "--repo", "some-owner/some-repo"]
     if platform == "forgejo":
         platform_args += ["--allowed-host", allowed_host]
+        # The server is the configured git host; the flag above never adds one.
+        config_root = provider_config.DEFAULT_USER_CONFIG_ROOT
+        config_root.mkdir(parents=True, exist_ok=True)
+        (config_root / "config.yaml").write_text(
+            f"forgejo:\n  base_url: http://{allowed_host}\n", encoding="utf-8"
+        )
     code = run_main(
         [
             "--repo-path", str(repo), *platform_args,
