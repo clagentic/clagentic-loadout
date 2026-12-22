@@ -577,7 +577,7 @@ def test_isolated_home_and_env_overrides_reach_the_child_and_the_record_holds_na
 
 
 def test_a_test_that_reads_host_state_under_home_fails_when_the_home_is_isolated(
-    tmp_path: Path, reports: Path, home: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, reports: Path, home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (home / ".clagentic").mkdir()
     (home / ".clagentic" / "state").write_text("host state")
@@ -586,9 +586,32 @@ def test_a_test_that_reads_host_state_under_home_fails_when_the_home_is_isolated
     code, summary, _ = _run(capsys, repo)
     assert code == exits.EXIT_OK and summary["counts"]["failed"] == 0
 
+    # The isolated run also pins how HOME is created: under the widest umask, before any chmod.
+    modes: list[tuple[int, int]] = []
+    real_chmod, real_setup = Path.chmod, child_sandbox._isolated_home_setup
+
+    def recording_chmod(path: Path, mode: int) -> None:
+        created = stat.S_IMODE(path.stat().st_mode)
+        real_chmod(path, mode)
+        modes.append((created, stat.S_IMODE(path.stat().st_mode)))
+
+    def setup_under_the_widest_umask(out: OutputDir) -> str:
+        # Only the setup runs under it: the rest of a run is not what is measured here.
+        umask = os.umask(0)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "chmod", recording_chmod)
+                return real_setup(out)
+        finally:
+            os.umask(umask)
+
+    monkeypatch.setattr(child_sandbox, "_isolated_home_setup", setup_under_the_widest_umask)
     code, summary, _ = _run(capsys, repo, "--isolated-home")
     assert code == exits.EXIT_TESTS_FAILED
     assert summary["failing_id_count"] == 1, "the host-state case alone fails, as it would on a clean runner"
+    [(created, final)] = modes
+    assert not created & 0o022, f"group or others could write before the chmod: {created:04o}"
+    assert final == child_sandbox.ISOLATED_HOME_MODE
 
 
 def test_a_declared_cache_variable_overrides_a_passed_through_value_in_push_verification(

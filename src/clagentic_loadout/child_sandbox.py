@@ -466,7 +466,9 @@ def _isolated_home_setup(out: OutputDir) -> str:
     directory and return its path."""
     home = out.work / ISOLATED_HOME_SUBDIR
     try:
-        home.mkdir()
+        # Created with the mode, so others never hold write even before the chmod,
+        # which restores the bits a narrow umask took away.
+        home.mkdir(mode=ISOLATED_HOME_MODE)
         home.chmod(ISOLATED_HOME_MODE)
     except OSError as exc:
         raise SandboxUnavailable(
