@@ -3948,7 +3948,8 @@ M) is accepted for T, wherever the worktree lives (beside X or inside `M/.claude
 T stays the tree whose head and origin are used, so the gate keys report from the worktree's
 head. A worktree of any other main tree, an undeclared wrapper, or a failed git query refuses as
 for a plain tree, and the refusal names both T and M. `merge.git_working_tree` is accepted when
-it resolves to T or to M.
+it resolves to T or to M. A common directory that is a bare repository (one kept at `<dir>/.git`,
+for example) has no main working tree, so rules 2 and 3 apply against T itself.
 
 **Migration (breaking).** `--repo-path` used to accept a non-git wrapper directory whose config
 declared `merge.git_working_tree`; the verbs followed the declaration to the inner tree. That is no

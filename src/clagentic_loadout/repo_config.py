@@ -150,9 +150,10 @@ def find_main_git_tree(tree: str | Path) -> Path | None:
     """The main working tree of the linked worktree *tree*, or *tree* itself.
 
     The main tree is the parent of `git rev-parse --git-common-dir`. Returns
-    None when git fails or the common directory is not a `.git` directory (a
-    submodule, a separate git dir, a bare repo), so a caller falls back to
-    *tree* and treats the layout as it did before worktrees were considered.
+    None when git fails, the common directory is not a `.git` directory (a
+    submodule, a separate git dir) or it is a bare repository, which has no
+    main working tree; a caller then falls back to *tree* and treats the layout
+    as it did before worktrees were considered.
     """
     tree = Path(tree)
     probe = subprocess.run(
@@ -169,6 +170,16 @@ def find_main_git_tree(tree: str | Path) -> Path | None:
         common = tree / common
     common = common.resolve()
     if common.name != ".git":
+        return None
+    # A bare repository can be kept at <dir>/.git, where <dir> is no working
+    # tree. Ask about the common directory: a linked worktree reports "false".
+    bare = subprocess.run(
+        ["git", "--git-dir", str(common), "rev-parse", "--is-bare-repository"],
+        cwd=tree,
+        capture_output=True,
+        text=True,
+    )
+    if bare.returncode != 0 or bare.stdout.strip() != "false":
         return None
     return common.parent
 

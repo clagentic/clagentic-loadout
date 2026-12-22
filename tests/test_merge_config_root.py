@@ -395,12 +395,40 @@ def _linked_worktree(wrapper, repo, place):
     return path
 
 
-@pytest.mark.parametrize("place", sorted(WORKTREE_PLACES))
-def test_a_linked_worktree_of_the_declared_tree_resolves_the_wrapper_config(tmp_path, capsys, place):
-    wrapper, repo = _wrapper_layout(
-        tmp_path, {**STEPS, **GATE, "git_working_tree": "tree", "sync_tree_after_merge": False}
+def _wrapper_worktree(place):
+    def build(tmp_path, wrapper_merge):
+        wrapper, repo = _wrapper_layout(tmp_path, wrapper_merge)
+        return wrapper, _linked_worktree(wrapper, repo, place)
+
+    return build
+
+
+def _bare_common_dir_worktree(tmp_path, wrapper_merge):
+    """X/.git is a bare repository, so X is no working tree; T is the worktree X/linked."""
+    wrapper = tmp_path / "wrapper"
+    wrapper.mkdir()
+    write_deployment_config(wrapper, wrapper_merge)
+    seed = init_gate_repo(tmp_path / "seed", tracked_gate={})
+    bare = wrapper / ".git"
+    git(tmp_path, "clone", "-q", "--bare", str(seed.path), str(bare))
+    git(bare, "remote", "set-url", "origin", ORIGIN)
+    git(bare, "worktree", "add", "-q", str(wrapper / "linked"), "main")
+    return wrapper, wrapper / "linked"
+
+
+#: The name X declares, and how X and its real linked worktree are built.
+DECLARED_LAYOUTS = {
+    **{place: ("tree", _wrapper_worktree(place)) for place in WORKTREE_PLACES},
+    "bare-common-dir": ("linked", _bare_common_dir_worktree),
+}
+
+
+@pytest.mark.parametrize("layout", sorted(DECLARED_LAYOUTS))
+def test_a_linked_worktree_of_the_declared_tree_resolves_the_wrapper_config(tmp_path, capsys, layout):
+    declared, build = DECLARED_LAYOUTS[layout]
+    wrapper, linked = build(
+        tmp_path, {**STEPS, **GATE, "git_working_tree": declared, "sync_tree_after_merge": False}
     )
-    linked = _linked_worktree(wrapper, repo, place)
 
     assert config_root.resolve_merge_config_root(linked) == wrapper.resolve()
     assert post_merge_config.load_post_merge_steps(linked) == STEPS["post_merge_steps"]
