@@ -24,6 +24,8 @@ from clagentic_loadout.repo_test import exits, liveness, locks, store
 from clagentic_loadout.repo_test.spec import TestBlockError, parse_test_block
 from clagentic_loadout.repo_test.verb import main
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
 
 # Rebuilds `built/` from scratch, slowly, so a run that read it meanwhile would see it half built.

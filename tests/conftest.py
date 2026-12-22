@@ -127,9 +127,12 @@ own module namespace, never `provider_config`'s.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
+import re
 import shutil
+import signal
 import tempfile
 import time
 
@@ -620,6 +623,45 @@ def _record_tmp_path_for_sibling_cleanup(request, tmp_path):
     diagnosis."""
     setattr(request.node, _TMP_PATH_ATTR, tmp_path)
     yield
+
+
+# How long a process a test started may take to end by itself before it is killed.
+_PROCESS_END_GRACE_SECONDS = 5.0
+
+
+def _processes_using(tmp_path):
+    """Pids of the other processes whose command line or working directory is in
+    tmp_path or a `<tmp_path name>-*` sibling. A zombie has no command line."""
+    pattern = re.compile(re.escape(str(tmp_path)) + r"(?!\w)")
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{name}/cmdline", "rb") as handle:
+                argv = handle.read().decode(errors="replace")
+            if argv and (pattern.search(argv) or pattern.search(os.readlink(f"/proc/{name}/cwd"))):
+                found.append(int(name))
+        except OSError:
+            continue
+    return found
+
+
+@pytest.fixture
+def processes_ended(tmp_path):
+    """For the modules whose tests start processes that can outlive them: the test
+    does not end while one of them can still write in its directories. A detached
+    post-merge step records no pid, so they are found by what they run on."""
+    yield
+    deadline = time.monotonic() + _PROCESS_END_GRACE_SECONDS
+    while pids := _processes_using(tmp_path):
+        if time.monotonic() >= deadline + _PROCESS_END_GRACE_SECONDS:
+            raise AssertionError(f"processes still use {tmp_path} after SIGKILL: {pids}")
+        if time.monotonic() >= deadline:
+            for pid in pids:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        time.sleep(0.02)
 
 
 @pytest.fixture

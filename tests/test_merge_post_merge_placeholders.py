@@ -14,6 +14,8 @@ import pytest
 
 from clagentic_loadout.merge import post_merge
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 _PY = sys.executable
 _SHA = "0123456789abcdef0123456789abcdef01234567"
 _TREE = "/trees/merged"

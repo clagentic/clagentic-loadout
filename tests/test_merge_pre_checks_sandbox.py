@@ -34,6 +34,8 @@ from clagentic_loadout.transport import provider_config
 from tests._gate_repo import GateRepo, init_gate_repo
 from tests._support.gate_merge import run_gate_merge
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 _PY = sys.executable
 _SRC = Path(verb.__file__).resolve().parents[1]
 
