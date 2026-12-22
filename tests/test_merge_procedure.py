@@ -534,7 +534,7 @@ def test_the_base_url_is_carried_by_a_forgejo_procedure_only_and_the_head_read_f
     tokens = tokens_of(payload)
     carriers = {s for s, t in tokens.items() if "--git-host-base-url" in t}
     if world.platform == "forgejo":
-        assert carriers == {"head", "merge_check", "merge", "post_merge", "close", "ruling"}
+        assert carriers == {"head", "merge_check", "merge", "post_merge", "restore", "close", "ruling"}
         assert {value(t, "--git-host-base-url") for s, t in tokens.items()} == {FORGEJO_BASE_URL}
         assert tokens["head"][-2:] == ["GET", f"/api/v1/repos/{REPO}/pulls/1"]
     else:
