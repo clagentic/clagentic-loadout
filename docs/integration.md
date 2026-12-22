@@ -44,6 +44,12 @@ an address; none of them adds to the accepted set.
   `push_host_guard.allowed_hosts` (both lists keep their own narrowing
   behaviour, described below).
 
+An entry written with a scheme accepts that scheme only, and the scheme's
+default port is the same written or not: `https://git.example.com` accepts
+`https://git.example.com:443` and refuses `http://git.example.com`. An entry
+written without a scheme (`git.example.com:3000`) accepts `http` and `https`
+and matches the port exactly as written.
+
 ```yaml
 forgejo:
   base_url: https://git.example.com

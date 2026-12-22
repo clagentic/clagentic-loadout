@@ -64,7 +64,7 @@ def check_git_host_destination(
     ]
     path = user_config_path(config_root)
     named = (
-        ", ".join(f"{entry.authority} ({entry.key})" for entry in accepted)
+        ", ".join(f"{entry.address} ({entry.key})" for entry in accepted)
         if accepted
         else "none, so credentialed Forgejo calls are refused"
     )
@@ -80,7 +80,10 @@ def check_git_host_destination(
         summary=summary,
         resolved={
             "config_path": str(path),
-            "accepted": [{"host": entry.authority, "key": entry.key} for entry in accepted],
+            "accepted": [
+                {"host": entry.authority, "scheme": entry.scheme, "key": entry.key}
+                for entry in accepted
+            ],
             "outside": outside,
         },
     )

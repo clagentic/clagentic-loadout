@@ -8,6 +8,10 @@ accepted when its host and port match an entry of the USER-LEVEL config file:
   - any entry of `read_host_guard.allowed_hosts` or
     `push_host_guard.allowed_hosts`.
 
+An entry written with a scheme accepts that scheme only, with the scheme's
+default port the same written or not. An entry written without one accepts
+either scheme and matches the port exactly as written.
+
 A command-line option, an environment variable and a git remote can supply an
 address; none of them adds to the accepted set. The two allowed-host lists keep
 their own narrowing behaviour in their own guards.
@@ -54,6 +58,8 @@ GIT_HOST_CONFIG_KEY_BASE_URL = "base_url"
 #: The value a refusal shows as an example of the key to set.
 EXAMPLE_BASE_URL = "https://git.example.com"
 
+_DEFAULT_PORTS = {"http": "80", "https": "443"}
+
 _UNPRINTABLE = "<unreadable address>"
 _PRINTABLE_AUTHORITY_RE = re.compile(r"\A[A-Za-z0-9._\-\[\]:]+\Z")
 _GITHUB_AUTHORITY_RE = re.compile(
@@ -68,10 +74,17 @@ class DestinationRefusedError(Exception):
 
 
 class AcceptedDestination(NamedTuple):
-    """One accepted `host[:port]` and the `section.key` that supplied it."""
+    """One accepted `host[:port]`, the `section.key` that supplied it, and the
+    scheme the entry was written with ("" when written without one)."""
 
     authority: str
     key: str
+    scheme: str = ""
+
+    @property
+    def address(self) -> str:
+        """The entry as a person reads it, with its scheme when it has one."""
+        return f"{self.scheme}://{self.authority}" if self.scheme else self.authority
 
 
 class _MalformedList(Exception):
@@ -82,14 +95,14 @@ class _MalformedList(Exception):
         super().__init__(str(config_path))
 
 
-def _configured_authority(value: str) -> str:
-    """The `host[:port]` a config value names, without credentials; "" when it
-    cannot be parsed."""
+def _configured_destination(value: str, key: str) -> AcceptedDestination:
+    """The destination a config value names, without credentials; an empty
+    authority when it cannot be parsed."""
     try:
-        netloc = urllib.parse.urlsplit(value if "//" in value else f"//{value}").netloc
+        parts = urllib.parse.urlsplit(value if "//" in value else f"//{value}")
     except ValueError:
-        return ""
-    return netloc.rpartition("@")[2]
+        return AcceptedDestination("", key)
+    return AcceptedDestination(parts.netloc.rpartition("@")[2], key, parts.scheme)
 
 
 def configured_git_host(config_root: str | Path | None = None) -> AcceptedDestination | None:
@@ -99,9 +112,7 @@ def configured_git_host(config_root: str | Path | None = None) -> AcceptedDestin
             GIT_HOST_CONFIG_KEY_BASE_URL
         )
         if isinstance(value, str) and value:
-            return AcceptedDestination(
-                _configured_authority(value), f"{section}.{GIT_HOST_CONFIG_KEY_BASE_URL}"
-            )
+            return _configured_destination(value, f"{section}.{GIT_HOST_CONFIG_KEY_BASE_URL}")
     return None
 
 
@@ -125,8 +136,7 @@ def accepted_destinations(
         except _MalformedList:
             entries = None
         found.extend(
-            AcceptedDestination(_configured_authority(entry), f"{section}.{key}")
-            for entry in sorted(entries or ())
+            _configured_destination(entry, f"{section}.{key}") for entry in sorted(entries or ())
         )
     return tuple(entry for entry in found if entry.authority)
 
@@ -148,14 +158,21 @@ def _dialled_authority(url: str) -> tuple[str, str] | None:
     return request.type, authority
 
 
+def _entry_accepts(entry: AcceptedDestination, scheme: str, authority: str) -> bool:
+    if not entry.scheme:
+        return host_matches(authority, entry.authority)
+    if entry.scheme != scheme:
+        return False
+    default = f":{_DEFAULT_PORTS[scheme]}"
+    return host_matches(authority.removesuffix(default), entry.authority.removesuffix(default))
+
+
 def is_accepted_destination(url: str, *, config_root: str | Path | None = None) -> bool:
-    """True when *url*'s host and port are in the accepted set."""
+    """True when an accepted entry covers *url*'s scheme, host and port."""
     dialled = _dialled_authority(url)
     if dialled is None:
         return False
-    return any(
-        host_matches(dialled[1], entry.authority) for entry in accepted_destinations(config_root)
-    )
+    return any(_entry_accepts(entry, *dialled) for entry in accepted_destinations(config_root))
 
 
 def _printable(url: str) -> str:
@@ -177,7 +194,7 @@ def _refusal(url: str, config_root: str | Path | None) -> str:
     missing = "" if path.exists() else " (this file does not exist)"
     accepted = accepted_destinations(config_root)
     named = (
-        "it names " + ", ".join(f"{entry.authority} ({entry.key})" for entry in accepted)
+        "it names " + ", ".join(f"{entry.address} ({entry.key})" for entry in accepted)
         if accepted
         else "it names no git host"
     )

@@ -366,8 +366,9 @@ def test_a_host_the_config_names_receives_the_request(key, ctx, server, capsys):
         (None, "(this file does not exist)"),
         ({}, "it names no git host"),
         ({"forgejo": {"base_url": "http://127.0.0.1:9"}}, "127.0.0.1:9 (forgejo.base_url)"),
+        ({"forgejo": {"base_url": CONFIGURED}}, f"{CONFIGURED} (forgejo.base_url)"),
     ],
-    ids=["no config file", "no git host", "same host, another port"],
+    ids=["no config file", "no git host", "same host, another port", "names the scheme"],
 )
 def test_a_refusal_names_the_file_the_key_and_an_example(sections, says, ctx, server, capsys):
     path = ctx.cfg / "config.yaml"
@@ -384,6 +385,58 @@ def test_a_refusal_names_the_file_the_key_and_an_example(sections, says, ctx, se
         assert expected in err
     assert "hidden-part" not in err
     assert server.seen == [] and ctx.provider.resolved_for == []
+
+
+def _base_url(entry: str) -> dict:
+    return {"forgejo": {"base_url": entry}}
+
+
+def _listed(entry: str) -> dict:
+    # The push list: git-host-api's own read guard does not consult it, so the
+    # row shows the destination rule alone.
+    return {"push_host_guard": {"allowed_hosts": [entry]}}
+
+
+H = "git.example.com"
+
+
+@pytest.mark.parametrize(
+    "configured, address, accepted",
+    [
+        (_base_url(f"https://{H}"), f"http://{H}", False),
+        (_base_url(f"http://{H}"), f"https://{H}", False),
+        (_base_url(f"https://{H}"), f"https://{H}:443", True),
+        (_base_url(f"https://{H}:443"), f"https://{H}", True),
+        (_base_url(f"http://{H}"), f"http://{H}:80", True),
+        (_base_url(f"http://{H}:80"), f"http://{H}", True),
+        (_base_url(f"https://{H}"), f"https://{H}:80", False),
+        (_base_url(f"http://{H}"), f"http://{H}:443", False),
+        (_base_url(H), f"http://{H}", True),
+        (_base_url(H), f"https://{H}", True),
+        (_base_url(H), f"https://{H}:443", False),
+        (_base_url(f"{H}:443"), f"https://{H}", False),
+        (_listed(f"https://{H}"), f"http://{H}", False),
+        (_listed(f"https://{H}:443"), f"https://{H}", True),
+        (_listed(H), f"http://{H}", True),
+    ],
+)
+def test_a_configured_entry_accepts_its_scheme_and_port(configured, address, accepted, ctx):
+    ctx.configure(**configured)
+    sent = []
+
+    def opener(req, timeout=15):
+        sent.append(req.full_url)
+        return json_resp(200, {})
+
+    code = git_host_api.main(
+        ["--caller", "builder", "--git-host-base-url", address, "GET", "/api/v1/user"],
+        token_provider=ctx.provider,
+        opener=opener,
+    )
+
+    assert code == (0 if accepted else git_host_api.EXIT_HOST_DENIED)
+    assert sent == ([f"{address}/api/v1/user"] if accepted else [])
+    assert bool(ctx.provider.resolved_for) == accepted
 
 
 def test_the_shared_sender_refuses_a_caller_that_skipped_the_rule(ctx, server):
