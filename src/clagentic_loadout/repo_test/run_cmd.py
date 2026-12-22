@@ -344,9 +344,12 @@ def _checkout_problem(prepared: PreparedRun) -> str | None:
 def _tree_change(prepared: PreparedRun, when: str) -> str | None:
     """Why the tree of a run prepared clean is no longer the one it was prepared
     against, seen *when*, or None. The tests run in the live checkout, so a change
-    there is part of what they measured. A state that cannot be read is not clean; a
-    run prepared dirty, or with an unreadable state, is left as recorded."""
-    if prepared.recorded.get("dirty") is not False:
+    there is part of what they measured. A state that cannot be read is not clean, and
+    neither is one a detached supervisor was not given; a run prepared dirty, or with an
+    unreadable state, is left as recorded."""
+    if "dirty" not in prepared.recorded:
+        return f"the tree is not known to be clean: the state recorded at the start is not known, seen {when}"
+    if prepared.recorded["dirty"] is not False:
         return None
     wanted = prepared.recorded.get("head_sha")
     head, dirty = provenance.tree_state(prepared.root)

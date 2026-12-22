@@ -92,7 +92,8 @@ def tree_state(root: Path) -> tuple[str | None, bool | None]:
     """(head, dirty) of the work tree at *root*: the full SHA of HEAD and whether it
     has uncommitted changes or untracked, unignored files. None for what cannot be
     read."""
-    status = _git(root, "status", "--porcelain")
+    # Asked for explicitly: status.showUntrackedFiles=no would hide them.
+    status = _git(root, "status", "--porcelain", "--untracked-files=normal")
     return current_head(root), None if status is None else status != ""
 
 

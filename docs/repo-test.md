@@ -56,7 +56,8 @@ test:
   written: it checks the report path at least about every 4 ms, and when the file appears or its owner,
   size or modification time changes it samples at once, searching the whole host for processes of
   the command's session, and keeps sampling at the fast intervals until the file's owner has been
-  seen or is the caller. For the first second of the command, the start window, processes already
+  seen or is the caller, or the file is gone. For the first second of the command, the start window,
+  processes already
   seen are re-checked every 1 ms and the host is searched for new ones every 4 ms. After it both
   back off to every 100 ms while nothing changes; a new process, a new user id or a change of the
   report file resets both. The command's leader process is sampled once more after it exits and
@@ -66,7 +67,7 @@ test:
   before the next check of the path and the sample that follows it; a process that switches user
   and exits without touching the report, on which no check depends; and a user that wrote nothing
   but was handed a file by a change of owner, which is refused unless that user was seen. The
-  prepare step and a `go_test_json` run have no report whose owner is checked and are not sampled.
+  prepare step and a `go-test-json` run have no report whose owner is checked and are not sampled.
   A path in the scratch directory that
   is not a regular file (for example a named pipe) is refused without being read.
 - `{base}` is allowed in `impacted` only. It is replaced by the full commit SHA of the base
@@ -245,7 +246,9 @@ between the two locks and so can exceed the two parts added, the holders last se
   the live checkout, so the head and tree state are read again after the locks are taken and again
   after the command ends, for every mode, foreground and detached, with or without
   `--expect-head`. If the head moved, the tree has uncommitted changes or untracked unignored
-  files, or the state cannot be read, the record carries `dirty: true` (in `result.json`, which
+  files (whatever `status.showUntrackedFiles` says), or the state cannot be read, or a detached
+  supervisor was not given the state recorded at the start, the record carries `dirty: true`
+  (in `result.json`, which
   `test report` shows) and `problem` says what was found and when. Nothing that needs a clean run
   then accepts it. The state, counts and exit code are unchanged, so a caller that reads the exit
   code alone does not see it. This includes what the prepare step leaves behind: one that rewrites
