@@ -119,6 +119,17 @@ merge:
   #     description: "self-install the merged build"
   #     on_failure: fail
 
+  # restore_steps: what `loadout-post-merge --restore` runs, in place of
+  # post_merge_steps, to return the deployment to what was live before a merge.
+  # Same step shape. {merged_sha} is that pull request's own merge commit, which
+  # is the installed release only if the base branch had not moved on by the time
+  # of the install. Use on_failure: fail, or a restore that did not happen still
+  # exits 0. Example for a repo that installs this tool's own release:
+  # restore_steps:
+  #   - cmd: "clagentic-loadout update --previous --replacing {merged_sha}"
+  #     description: "return to the release live before this merge"
+  #     on_failure: fail
+
   # sync_tree_after_merge: whether loadout-merge advances a --repo-path
   # working tree to the merged base-branch tip after a successful merge.
   # Defaults to true when omitted -- so the tree a merge just landed is left

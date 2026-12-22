@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -17,8 +18,11 @@ from clagentic_loadout.update import verb as update_verb
 from clagentic_loadout.update.verb import (
     EXIT_INSTALL_FAILED,
     EXIT_INSTALLER_ERROR,
+    EXIT_NO_PREVIOUS,
     EXIT_NO_SOURCE,
+    EXIT_NOT_LIVE,
     EXIT_OK,
+    EXIT_USAGE,
 )
 
 
@@ -245,6 +249,7 @@ def test_channel_install_then_promotion(host: _Host, tmp_path: Path, capsys) -> 
     assert not skill.exists()
     assert host.releases() == sorted([live_a, cand])
     assert "creating venv" not in err
+    assert f"--replacing {cand}" in promoted["restore_command"]
 
 
 def test_channel_install_over_a_real_directory_fails_and_leaves_it(
@@ -360,3 +365,118 @@ def test_empty_home_without_compensation_is_installer_error(
 
     assert rc == EXIT_INSTALLER_ERROR
     assert "HOME" in capsys.readouterr().err
+
+
+def _full_head(src: Path) -> str:
+    out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=src, check=True,
+                         capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def _break_scripts(release: Path) -> dict[Path, bytes]:
+    """Make every console script of *release* exit 1; returns the originals."""
+    scripts = [release / "bin" / "clagentic-loadout", *(release / "bin").glob("loadout-*")]
+    saved = {script: script.read_bytes() for script in scripts}
+    for script in scripts:
+        script.write_text("#!/bin/sh\nexit 1\n")
+    return saved
+
+
+def _mend(saved: dict[Path, bytes]) -> None:
+    for script, content in saved.items():
+        script.write_bytes(content)
+
+
+def test_previous_restores_the_kept_release(host: _Host, tmp_path: Path, capsys) -> None:
+    src = git_source(tmp_path, "src-restore")
+    a = _head(src)
+    rc, first, err = host.run(capsys, source=src)
+    assert rc == EXIT_OK, err
+    assert first["restore_command"] is None and "no previous" in first["restore_command_reason"]
+
+    _commit_marker(src, "b")
+    b = _head(src)
+    rc, second, err = host.run(capsys, source=src)
+    assert rc == EXIT_OK, err
+    release_a, release_b = host.data / "venvs" / a, host.data / "venvs" / b
+    command = shlex.split(second["restore_command"])
+    assert command[0] == str(release_a / "bin" / "clagentic-loadout")
+
+    before = host.snapshot()
+    rc, plan, err = host.run(capsys, "--previous", "--replacing", b, "--dry-run")
+    assert rc == EXIT_OK, err
+    assert (plan["live_release"], plan["target_release"], plan["switched"]) == (b, a, False)
+    assert host.snapshot() == before
+
+    # Each row leaves live on B: (arrange, undo, text the refusal names).
+    record = host.data / "previous-live"
+    broken: dict[Path, bytes] = {}
+    for arrange, undo, named in (
+        (record.unlink, lambda: record.write_text(a + "\n"), "no previous release is recorded"),
+        (lambda: record.write_text("gone\n"), lambda: record.write_text(a + "\n"), "is gone"),
+        (lambda: broken.update(_break_scripts(release_a)), lambda: _mend(broken), "not usable"),
+    ):
+        arrange()
+        rc, result, err = host.run(capsys, "--previous", "--replacing", b)
+        assert (rc, result, host.live()) == (EXIT_NO_PREVIOUS, None, b), err
+        assert named in err and str(host.data) in err
+        undo()
+
+    # A kept release without the command: the install result says so.
+    kept = release_a / "bin" / "clagentic-loadout"
+    original = kept.read_bytes()
+    kept.write_text("#!/bin/sh\necho usage: update\n")
+    rc, same, err = host.run(capsys, source=src)
+    assert rc == EXIT_OK, err
+    assert same["restore_command"] is None
+    assert "does not have the restore command" in same["restore_command_reason"]
+    kept.write_bytes(original)
+
+    # The live release's own scripts are unusable; the printed command still runs.
+    _break_scripts(release_b)
+    empty_home = tmp_path / "empty-home"
+    empty_home.mkdir()
+    done = subprocess.run(
+        command, capture_output=True, text=True, env={"HOME": str(empty_home), "PATH": "/usr/bin:/bin"}
+    )
+    assert done.returncode == EXIT_OK, done.stderr
+    restored = json.loads(done.stdout)
+    assert (restored["live_release"], restored["previous_release"]) == (a, b)
+    assert restored["data_dir"] == str(host.data) and restored["switched"] is True
+    assert host.live() == a and record.read_text().strip() == b
+    assert host.releases() == sorted([a, b])
+
+    rc, result, err = host.run(capsys, "--previous", "--replacing", b)
+    assert (rc, result, host.live()) == (EXIT_NOT_LIVE, None, a)
+    assert a in err and b in err
+
+    _commit_marker(src, "c")
+    c, full_c = _head(src), _full_head(src)
+    rc, third, err = host.run(capsys, source=src)
+    assert rc == EXIT_OK, err
+    assert (host.live(), record.read_text().strip()) == (c, a)
+
+    rc, result, err = host.run(capsys, "--previous", "--replacing", full_c)
+    assert rc == EXIT_OK, err
+    assert host.live() == a
+
+
+@pytest.mark.parametrize(
+    "flags, code, named",
+    [
+        (["--previous"], EXIT_USAGE, "--replacing"),
+        (["--replacing", "abc"], EXIT_USAGE, "--previous"),
+        (["--previous", "--replacing", "abc", "--source", "x"], EXIT_USAGE, "--source"),
+        (["--previous", "--replacing", "abc", "--channel", "c"], EXIT_USAGE, "--channel"),
+        (["--previous", "--replacing", "abc", "--promote", "c"], EXIT_USAGE, "--promote"),
+        (["--previous", "--replacing", "abc"], EXIT_NO_PREVIOUS, "no live link"),
+    ],
+)
+def test_previous_refusals_that_need_no_install(
+    host: _Host, capsys, flags: list[str], code: int, named: str
+) -> None:
+    rc, result, err = host.run(capsys, *flags)
+
+    assert (rc, result) == (code, None)
+    assert named in err
+    assert host.snapshot() == []

@@ -166,6 +166,7 @@ from clagentic_loadout.merge.pre_checks_sandbox import (
 from clagentic_loadout.merge.tracked_file import git_tracks_path
 from clagentic_loadout.merge.post_merge_config import (
     CONFIG_KEY_POST_MERGE_STEPS,
+    CONFIG_KEY_RESTORE_STEPS,
     CONFIG_SECTION_MERGE,
     CONFIG_KEY_FOREIGN_CONFIG_GLOBS,
     find_foreign_config_files_declaring_post_merge_steps,
@@ -1113,10 +1114,16 @@ def check_repo_loadout_schema(
     except InvalidRoleConfigError as exc:
         errors.append(f"roles: {exc}")
 
-    try:
-        load_post_merge_steps(repo_root, config_relative_path=config_relative_path)
-    except PostMergeConfigError as exc:
-        errors.append(f"merge: {exc}")
+    for steps_key in (CONFIG_KEY_POST_MERGE_STEPS, CONFIG_KEY_RESTORE_STEPS):
+        try:
+            load_post_merge_steps(
+                repo_root, config_relative_path=config_relative_path, steps_key=steps_key
+            )
+        except PostMergeConfigError as exc:
+            message = f"merge: {exc}"
+            # An unreadable file fails both keys alike; report it once.
+            if message not in errors:
+                errors.append(message)
 
     errors.extend(gate_findings.errors)
     required_reviewer_roles = gate_findings.declared_roles
@@ -1314,6 +1321,8 @@ def check_dead_foreign_post_merge_config(
     docstring, "DEAD FOREIGN-CONFIG post_merge_steps CROSS-CHECK", for why
     that surface warns rather than refuses.
 
+    `merge.restore_steps` is cross-checked the same way, each key on its own.
+
     A repo where no matched file mentions `post_merge_steps` anywhere is
     `ok=True` -- nothing here for this check to flag; the vast majority of
     repos.
@@ -1358,17 +1367,23 @@ def check_dead_foreign_post_merge_config(
             resolved={"foreign_config_globs": [], "offending_files": []},
         )
 
-    offending_files = find_foreign_config_files_declaring_post_merge_steps(
-        repo_root_path, foreign_config_globs
-    )
+    steps_keys = (CONFIG_KEY_POST_MERGE_STEPS, CONFIG_KEY_RESTORE_STEPS)
+    files_by_key = {
+        key: find_foreign_config_files_declaring_post_merge_steps(
+            repo_root_path, foreign_config_globs, steps_key=key
+        )
+        for key in steps_keys
+    }
+    mentioned = [key for key in steps_keys if files_by_key[key]]
 
-    if not offending_files:
+    if not mentioned:
         return CheckResult(
             name="dead_foreign_post_merge_config",
             ok=True,
             summary=(
-                f"{repo_root_path}: no {CONFIG_KEY_POST_MERGE_STEPS!r} declared "
-                f"in any file matching {globs_label} (nothing to cross-check)"
+                f"{repo_root_path}: no {CONFIG_KEY_POST_MERGE_STEPS!r} or "
+                f"{CONFIG_KEY_RESTORE_STEPS!r} declared in any file matching "
+                f"{globs_label} (nothing to cross-check)"
             ),
             resolved={
                 "foreign_config_globs": list(foreign_config_globs),
@@ -1376,26 +1391,33 @@ def check_dead_foreign_post_merge_config(
             },
         )
 
-    live_key_declared = post_merge_steps_key_declared(repo_root_path)
+    # Each key is judged on its own: a live list for one says nothing of the other.
+    dead = [
+        key for key in mentioned
+        if not post_merge_steps_key_declared(repo_root_path, steps_key=key)
+    ]
+    offending_files = sorted({f for key in (dead or mentioned) for f in files_by_key[key]})
+    keys_label = " and ".join(repr(key) for key in (dead or mentioned))
     live_config_path = resolve_repo_config_path(repo_root_path, warn=False)
 
-    if live_key_declared:
-        live_steps = load_post_merge_steps(repo_root_path)
+    if not dead:
+        live_steps_count = sum(
+            len(load_post_merge_steps(repo_root_path, steps_key=key)) for key in mentioned
+        )
         return CheckResult(
             name="dead_foreign_post_merge_config",
             ok=True,
             summary=(
                 f"{', '.join(offending_files)} also mention "
-                f"{CONFIG_KEY_POST_MERGE_STEPS!r}, but {live_config_path} "
-                f"already declares its own live "
-                f"{CONFIG_KEY_POST_MERGE_STEPS!r} -- the {globs_label} "
-                f"mention is dead documentation, not a dead deploy"
+                f"{keys_label}, but {live_config_path} already declares its own "
+                f"live {keys_label} -- the {globs_label} mention is dead "
+                f"documentation, not a dead deploy"
             ),
             resolved={
                 "foreign_config_globs": list(foreign_config_globs),
                 "offending_files": offending_files,
                 "live_config_path": str(live_config_path),
-                "live_steps_count": len(live_steps),
+                "live_steps_count": live_steps_count,
             },
         )
 
@@ -1403,15 +1425,12 @@ def check_dead_foreign_post_merge_config(
         name="dead_foreign_post_merge_config",
         ok=False,
         summary=(
-            f"{', '.join(offending_files)} declare "
-            f"{CONFIG_KEY_POST_MERGE_STEPS!r}, but loadout-merge NEVER reads "
-            f"that key from {globs_label} -- it reads ONLY "
-            f"{live_config_path}'s own {CONFIG_SECTION_MERGE!r}."
-            f"{CONFIG_KEY_POST_MERGE_STEPS!r}, which is absent here. These "
-            f"steps will silently never run (a merge will exit 0 with "
-            f"steps_run=0). Move the post_merge_steps list into "
-            f"{live_config_path} under a {CONFIG_SECTION_MERGE!r}: section "
-            f"to make it live."
+            f"{', '.join(offending_files)} declare {keys_label}, but the merge "
+            f"verbs NEVER read that from {globs_label} -- they read ONLY "
+            f"{live_config_path}'s own {CONFIG_SECTION_MERGE!r} section, where "
+            f"{keys_label} is absent. These steps will silently never run. Move "
+            f"the list into {live_config_path} under a {CONFIG_SECTION_MERGE!r}: "
+            f"section to make it live."
         ),
         resolved={
             "foreign_config_globs": list(foreign_config_globs),

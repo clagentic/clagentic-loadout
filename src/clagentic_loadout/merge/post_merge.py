@@ -475,7 +475,9 @@ def _validate_liveness_probe(value, *, step_label: str) -> None:
         )
 
 
-def validate_post_merge_steps(steps: list, *, allow_detached_recorded: bool = False) -> None:
+def validate_post_merge_steps(
+    steps: list, *, allow_detached_recorded: bool = False, key: str = "post_merge_steps"
+) -> None:
     """Validate an entire post_merge_steps list at config-load time, before
     any step runs. Raises PostMergeConfigError on the first malformed entry
     (missing/malformed cmd, shell-operator token, invalid on_failure,
@@ -488,13 +490,13 @@ def validate_post_merge_steps(steps: list, *, allow_detached_recorded: bool = Fa
     `allow_detached_recorded`: the pre_checks loader sets it so a step's
     `detached_recorded` key is validated (a bool, never with `detaches`). Left
     false, the key is one this validator does not know and ignores, exactly as
-    before the key existed."""
+    before the key existed. `key`: the config key an error names."""
     if not isinstance(steps, list):
         raise PostMergeConfigError(
-            f"post_merge_steps must be a list, got {type(steps).__name__}."
+            f"{key} must be a list, got {type(steps).__name__}."
         )
     for i, step in enumerate(steps):
-        label = f"post_merge_steps[{i}]"
+        label = f"{key}[{i}]"
         if not isinstance(step, dict):
             raise PostMergeConfigError(f"{label}: must be a mapping, got {step!r}.")
         if "cmd" not in step:

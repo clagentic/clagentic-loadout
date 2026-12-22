@@ -30,7 +30,7 @@ DOT_REPO = "some-owner/.profile"
 ROLE = "releaser"
 OTHER_ROLE = "co-releaser"
 REVIEWERS = ("reviewer-a", "reviewer-b")
-STEPS = ["head", "merge_check", "merge", "post_merge", "close"]
+STEPS = ["head", "merge_check", "merge", "post_merge", "restore", "close"]
 REFUSED = 64
 SHA40 = "0123456789abcdef0123456789abcdef01234567"
 
@@ -228,6 +228,7 @@ def test_the_object_pins_the_live_head_and_every_line_carries_the_same_facts(wor
     post = tokens["post_merge"]
     assert values(post, "--authorized-role") == sorted([ROLE, OTHER_ROLE])
     assert value(post, "--repo-path") == str(world.tree) and "--expected-head-sha" not in post
+    assert tokens["restore"] == [*post, "--restore"]
     close = tokens["close"]
     assert values(close, "--authorized-role") == sorted([ROLE, OTHER_ROLE])
     assert "--repo-path" not in close and "--delete-branch" not in close
@@ -533,7 +534,7 @@ def test_the_base_url_is_carried_by_a_forgejo_procedure_only_and_the_head_read_f
     tokens = tokens_of(payload)
     carriers = {s for s, t in tokens.items() if "--git-host-base-url" in t}
     if world.platform == "forgejo":
-        assert carriers == {"head", "merge_check", "merge", "post_merge", "close", "ruling"}
+        assert carriers == {"head", "merge_check", "merge", "post_merge", "restore", "close", "ruling"}
         assert {value(t, "--git-host-base-url") for s, t in tokens.items()} == {FORGEJO_BASE_URL}
         assert tokens["head"][-2:] == ["GET", f"/api/v1/repos/{REPO}/pulls/1"]
     else:

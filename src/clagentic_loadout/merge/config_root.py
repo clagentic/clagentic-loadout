@@ -7,7 +7,7 @@ working-tree declaration, the timeout and flag resolvers, the pre_checks readers
 its file through `resolve_merge_config_path` / `resolve_merge_config_root`
 here, which apply `repo_config.resolve_bound_config_root` with this verb's
 vocabulary. Rules in that function: a config at the git tree wins when its merge
-section holds post_merge_steps, gate keys, merge_requirements or the working-tree
+section holds post_merge_steps, restore_steps, gate keys, merge_requirements or the working-tree
 declaration (or cannot be read); a config there that is silent on those falls through
 to the parent search. A config in the directory holding the git tree counts only when
 it declares ``merge.git_working_tree`` as the one segment naming that tree; any other
@@ -48,6 +48,7 @@ def _vocabulary() -> dict:
     from clagentic_loadout.merge.post_merge_config import (
         CONFIG_KEY_GIT_WORKING_TREE,
         CONFIG_KEY_POST_MERGE_STEPS,
+        CONFIG_KEY_RESTORE_STEPS,
         CONFIG_SECTION_MERGE,
     )
     from clagentic_loadout.merge.repo_gate_runtime import GATE_KEYS
@@ -55,7 +56,12 @@ def _vocabulary() -> dict:
     return {
         "section": CONFIG_SECTION_MERGE,
         "declaration_key": CONFIG_KEY_GIT_WORKING_TREE,
-        "guarded_keys": (CONFIG_KEY_POST_MERGE_STEPS, CONFIG_KEY_MERGE_REQUIREMENTS, *GATE_KEYS),
+        "guarded_keys": (
+            CONFIG_KEY_POST_MERGE_STEPS,
+            CONFIG_KEY_RESTORE_STEPS,
+            CONFIG_KEY_MERGE_REQUIREMENTS,
+            *GATE_KEYS,
+        ),
     }
 
 
