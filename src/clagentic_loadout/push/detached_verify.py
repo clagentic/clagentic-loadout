@@ -313,7 +313,10 @@ def _refuse(entry: VerifyEntry, ctx: DetachedContext, run_id: str | None, state:
 
 def _start(entry: VerifyEntry, ctx: DetachedContext, env: Mapping[str, str]) -> str:
     """Start *entry*'s run detached at the head and return its run id."""
-    argv = [*entry.argv, DETACH_FLAG, EXPECT_HEAD_FLAG, ctx.head_sha]
+    argv = list(entry.argv)
+    # Ahead of any `--`, after which the test verb reads every argument as a file.
+    end = argv.index("--") if "--" in argv else len(argv)
+    argv[end:end] = [DETACH_FLAG, EXPECT_HEAD_FLAG, ctx.head_sha]
     try:
         proc = subprocess.run(
             argv,
@@ -381,14 +384,15 @@ def _pointer_mismatch(pointer: Mapping[str, Any], ctx: DetachedContext, digest: 
 
 def _entry_selection(argv: tuple[str, ...]) -> tuple[str | None, list[str]]:
     """(mode, rest) of a `clagentic-loadout test run` argv: the mode word and the
-    positional arguments after it (the tier name or the files), options skipped."""
+    positional arguments after it (the tier name or the files), options skipped.
+    Every argument after `--` is positional."""
     positional: list[str] = []
-    skip = False
-    for arg in argv[3:]:
-        if skip:
-            skip = False
+    args = iter(argv[3:])
+    for arg in args:
+        if arg == "--":
+            positional.extend(args)
         elif arg in _VALUE_OPTIONS:
-            skip = True
+            next(args, None)
         elif not arg.startswith("-"):
             positional.append(arg)
     if not positional or positional[0] not in RUN_MODES:
@@ -396,7 +400,17 @@ def _entry_selection(argv: tuple[str, ...]) -> tuple[str | None, list[str]]:
     return positional[0], positional[1:]
 
 
-def _command_problem(run: test_store.RunRecord, entry: VerifyEntry) -> str | None:
+def _recorded_name(root: Path, name: str) -> str:
+    """*name* in the form the test verb records a file: repo-relative and resolved.
+    A name outside *root* is left as written, and matches nothing."""
+    resolved = (root / name).resolve()
+    try:
+        return resolved.relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return name
+
+
+def _command_problem(run: test_store.RunRecord, entry: VerifyEntry, root: Path) -> str | None:
     """Why the run is not a run of *entry*'s command, or None. The record holds the
     test command the repository declares, not the verb's arguments, so what is
     compared is what it does hold: the mode, the tier, and the files."""
@@ -408,8 +422,11 @@ def _command_problem(run: test_store.RunRecord, entry: VerifyEntry) -> str | Non
     if mode == MODE_TIER and run.result.get("tier") != (rest[0] if rest else None):
         return f"its recorded tier is {run.result.get('tier')!r}, not {rest[:1]!r}"
     if mode == MODE_FILES:
+        if not rest:
+            return "the entry names no file to compare the run with"
+        names = [_recorded_name(root, name) for name in rest]
         recorded = run.result.get("command")
-        if not isinstance(recorded, list) or recorded[len(recorded) - len(rest):] != rest:
+        if not isinstance(recorded, list) or recorded[len(recorded) - len(names):] != names:
             return "its recorded command does not end with the files the entry names"
     return None
 
@@ -427,7 +444,7 @@ def _run_problem(
         return "mismatched", f"it was recorded at head {run.head_sha}, not {ctx.head_sha}"
     if run.dirty is not False:
         return "mismatched", "it was not taken on a clean tree"
-    command = _command_problem(run, entry)
+    command = _command_problem(run, entry, ctx.project_root)
     if command is not None:
         return "mismatched", command
     counts = run.result.get("counts")

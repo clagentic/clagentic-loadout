@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from clagentic_loadout.push.verify_config import (
     load_verify_entries,
 )
 from clagentic_loadout.repo_checks.spec import ChecksBlockError, parse_checks_block
+from clagentic_loadout.repo_test import locks as test_locks
 from clagentic_loadout.repo_test import store as test_store
 from clagentic_loadout.repo_test.verb import _describe_start
 from clagentic_loadout.push.verify_run import (
@@ -45,7 +47,7 @@ from clagentic_loadout.push.verify_run import (
 from clagentic_loadout.verdict_record.emit import emit_record
 from clagentic_loadout.verdict_record.record import KIND_PUSH_VERIFY, gate_name, utc_timestamp
 from clagentic_loadout.verdict_record.store import records_at_head, records_root
-from tests._repo_test_support import own_session_child_program, pid_is_gone, wait_for_file
+from tests._repo_test_support import own_session_child_program, pid_is_gone, profile_text, wait_for_file
 from tests._support.push_verb import (  # noqa: F401  (fixtures reused, not redefined)
     RecordingTokenProvider as _RecordingTokenProvider,
     RefusingTokenProvider as _RefusingTokenProvider,
@@ -1966,6 +1968,185 @@ class TestDetachedRecorded:
         assert self._call("create", monkeypatch, sent) == verb.EXIT_OK
         assert _runs(marker) == 1 and len(self._starts()) == 1
         assert "recorded run 20260101T000000Z-1" in sent[0]["body"]
+
+
+#: A `clagentic-loadout` that is the real test verb.
+_REAL_TEST_VERB = """#!{python}
+import os, sys
+os.execv(sys.executable, [sys.executable, "-m", "clagentic_loadout.repo_test.verb", *sys.argv[2:]])
+"""
+
+#: The test command of the real runs: says it started, waits to be released, passes.
+#: Both markers are beside it, outside the checkout.
+_HELD_RUNNER = """
+import pathlib, sys, time
+here = pathlib.Path(__file__).parent
+(here / "started").write_text("1")
+end = time.monotonic() + 60
+while not (here / "release").exists() and time.monotonic() < end:
+    time.sleep(0.05)
+pathlib.Path(sys.argv[1]).write_text('<testsuite><testcase classname="a" name="t"/></testsuite>')
+"""
+
+
+def _edit_tracked(repo) -> None:
+    (repo / "feature.txt").write_text("edited\n")
+
+
+def _restore_tracked(repo) -> None:
+    (repo / "feature.txt").write_text("work\n")
+
+
+#: What changes in the checkout under a real recorded run, and is put back before the
+#: second call: (when, the change, the undo, what the run's problem says or None for a
+#: run that stays clean).
+_CHANGED_UNDER_RUN = {
+    "unchanged": ("queued", lambda repo: None, lambda repo: None, None),
+    "tracked-edit-while-queued": (
+        "queued", _edit_tracked, _restore_tracked,
+        "uncommitted changes, seen after the locks were taken",
+    ),
+    "tracked-edit-while-running": (
+        "running", _edit_tracked, _restore_tracked,
+        "uncommitted changes, seen after the command ended",
+    ),
+    "untracked-file-added": (
+        "running",
+        lambda repo: (repo / "added.txt").write_text("new\n"),
+        lambda repo: (repo / "added.txt").unlink(),
+        "uncommitted changes, seen after the command ended",
+    ),
+    "head-moved-by-a-commit": (
+        "running",
+        lambda repo: _git_out(repo, "commit", "-q", "--allow-empty", "-m", "chore: move"),
+        lambda repo: _git_out(repo, "reset", "-q", "--soft", "HEAD~1"),
+        "HEAD moved",
+    ),
+}
+
+
+def _until_run(reports, run_id, condition) -> test_store.RunRecord:
+    deadline = time.monotonic() + 60
+    while True:
+        run = test_store.load_run(reports, run_id, persist_interrupted=False)
+        if condition(run):
+            return run
+        assert time.monotonic() < deadline, f"run {run_id} stayed at {run.result}"
+        time.sleep(0.05)
+
+
+class TestDetachedRunOfAChangedCheckout(TestDetachedRecorded):
+    """The same push entry over the real test verb: a checkout that changed while its
+    run waited or ran is not accepted, even once it is put back."""
+
+    # The inherited rows drive the stand-in and are run by the class above.
+    test_first_call_starts_one_run_and_pushes_nothing = None
+    test_second_call_reads_the_recorded_run = None
+    test_each_checkout_has_its_own_pointer = None
+    test_concurrent_first_calls_start_one_run = None
+    test_a_holder_killed_before_its_pointer_does_not_block = None
+    test_the_lock_is_free_while_the_run_goes_on = None
+    test_a_refused_first_call_starts_no_run = None
+    test_a_passed_record_at_the_head_is_consulted_first = None
+    test_a_mixed_list_starts_detached_first_and_runs_the_rest_once_it_passed = None
+
+    @pytest.mark.parametrize("name", list(_CHANGED_UNDER_RUN))
+    def test_a_checkout_changed_under_its_run_is_not_accepted(
+        self, monkeypatch, capsys, tmp_path, name
+    ):
+        when, change, undo, problem = _CHANGED_UNDER_RUN[name]
+        (tmp_path / "bin" / "clagentic-loadout").write_text(
+            _REAL_TEST_VERB.replace("{python}", sys.executable)
+        )
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "runner.py").write_text(_HELD_RUNNER)
+        _write_verify(
+            self.repo,
+            [
+                {
+                    "name": "full",
+                    "argv": ["clagentic-loadout", "test", "run", "full"],
+                    "detached_recorded": True,
+                    "env_passthrough": [
+                        test_store.REPORTS_DIR_ENV_VAR, "PYTHONPATH", "LOADOUT_TEST_SANDBOX_CONFIG_ROOT",
+                    ],
+                }
+            ],
+        )
+        (self.repo / ".clagentic" / "loadout" / "profile.yaml").write_text(
+            profile_text(full=[sys.executable, str(outside / "runner.py"), "{junit}"])
+        )
+        monkeypatch.setenv(
+            "PYTHONPATH",
+            os.pathsep.join([os.environ["PYTHONPATH"], str(Path(detached_verify.__file__).parents[2])]),
+        )
+        held = test_locks.Held()
+        if when == "queued":
+            (outside / "release").write_text("1")
+            test_locks.acquire_checkout(held, self.reports, self.repo.resolve(), None)
+        try:
+            assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+            (run_dir,) = self.reports.iterdir()
+            if when == "queued":
+                _until_run(
+                    self.reports, run_dir.name,
+                    lambda run: run.result.get("phase") == test_store.PHASE_QUEUED,
+                )
+            else:
+                wait_for_file(outside / "started")
+            change(self.repo)
+        finally:
+            held.release()
+            (outside / "release").write_text("1")
+        run = _until_run(
+            self.reports, run_dir.name, lambda run: run.state != test_store.STATE_RUNNING
+        )
+        undo(self.repo)
+        capsys.readouterr()
+        sent: list = []
+
+        code = self._call("create", monkeypatch, sent)
+
+        err = capsys.readouterr().err
+        assert run.state == test_store.STATE_COMPLETE, run.result
+        if problem is None:
+            assert (run.dirty, run.result["problem"], code) == (False, None, verb.EXIT_OK), err
+            assert sent and _remote_has_branch(self.remote)
+            return
+        assert code == verb.EXIT_VERIFY_FAILED, err
+        assert "not taken on a clean tree" in err
+        assert sent == [] and not _remote_has_branch(self.remote)
+        assert run.dirty is True and problem in run.result["problem"]
+
+
+#: A `files` entry against the run recorded for it: (the entry's arguments after
+#: `files`, the files of the recorded command, exit of the second call).
+_FILES_ENTRIES = {
+    "dash-named-after-dashes-other-file": (["--", "-x.py"], ["other.py"], verb.EXIT_VERIFY_FAILED),
+    "dash-named-after-dashes": (["--", "-x.py"], ["-x.py"], verb.EXIT_OK),
+    "no-file": ([], ["other.py"], verb.EXIT_VERIFY_FAILED),
+    "dot-slash-path": (["./tests/a.py"], ["tests/a.py"], verb.EXIT_OK),
+}
+
+
+class TestDetachedFilesEntry(TestDetachedRunOfAChangedCheckout):
+    test_a_checkout_changed_under_its_run_is_not_accepted = None
+
+    @pytest.mark.parametrize("name", list(_FILES_ENTRIES))
+    def test_the_entry_files_are_compared_with_the_recorded_command(self, monkeypatch, capsys, name):
+        named, recorded, code = _FILES_ENTRIES[name]
+        self._declare(argv=["clagentic-loadout", "test", "run", "files", *named])
+        assert self._call("create", monkeypatch, []) == verb.EXIT_VERIFY_PENDING
+        (argv,) = self._starts()
+        # The flags the push adds must stay options, so they go ahead of any `--`.
+        if "--" in argv:
+            assert argv.index("--detach") < argv.index("--")
+        (run_dir,) = self.reports.iterdir()
+        _end_run(self.reports, run_dir.name, mode="files", command=["pytest", *recorded])
+        capsys.readouterr()
+
+        assert self._call("create", monkeypatch, []) == code, capsys.readouterr().err
 
 
 def test_help_documents_skip_verify(monkeypatch, capsys):
