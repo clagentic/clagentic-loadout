@@ -121,8 +121,10 @@ merge:
 
   # restore_steps: what `loadout-post-merge --restore` runs, in place of
   # post_merge_steps, to return the deployment to what was live before a merge.
-  # Same step shape. {merged_sha} is that pull request's own merge commit. Use
-  # on_failure: fail, or a restore that did not happen still exits 0. Example
+  # Same step shape. {merged_sha} is that pull request's own merge commit, which
+  # is the installed release only if the base branch had not moved on by the time
+  # of the install. Use on_failure: fail, or a restore that did not happen still
+  # exits 0. Example
   # for a repo that installs this tool's own release:
   # restore_steps:
   #   - cmd: "clagentic-loadout update --previous --replacing {merged_sha}"

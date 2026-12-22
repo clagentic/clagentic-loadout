@@ -72,8 +72,11 @@ already decided.
 --restore is the way back after a merge installed a release that turned out to
 be broken. It keeps every check above, in the same order, and runs
 merge.restore_steps in place of post_merge_steps, with {merged_sha} set to the
-pull request's own merge commit (the release that merge installed, not the base
-branch tip) while the steps still run in the tree at the tip. A repository that
+pull request's own merge commit (not the base branch tip) while the steps still
+run in the tree at the tip. That commit names the installed release only when the
+base branch had not moved on by the time of the install, which installs from the
+tip; otherwise a step that takes it away from live finds it is not live and
+refuses. A repository that
 declares none is told so before --repo-path is moved. The base branch still
 holds the merged change afterwards, and the result says so.
 
@@ -637,8 +640,8 @@ def _run(
     if args.restore and not (known_merged_sha and FULL_SHA_RE.match(known_merged_sha)):
         _fail(
             f"the host reports no full merge commit for PR #{args.pr_number} in "
-            f"{owner}/{repo} (got {known_merged_sha!r}), so --restore cannot name "
-            "the release that merge installed",
+            f"{owner}/{repo} (got {known_merged_sha!r}), so --restore has no "
+            "commit to give the restore steps as {{merged_sha}}",
             code=EXIT_GATE_FACT_UNAVAILABLE,
         )
 
@@ -763,8 +766,8 @@ def _run(
                 code=EXIT_POST_MERGE_FAILED,
             )
 
-        # The commit the steps are told about. A restore names the release this
-        # pull request's merge installed; the steps still run at the tip.
+        # The commit the steps are told about. A restore gives this pull request's
+        # own merge commit; the steps still run at the tip.
         step_sha = merged_fetched_sha if args.restore else landed_sha
         if not steps:
             print(
@@ -936,7 +939,7 @@ def _run(
                 **(
                     {
                         "restore": True,
-                        "restored_merged_sha": merged_fetched_sha,
+                        "pr_merge_commit": merged_fetched_sha,
                         "base_branch": base_branch,
                         "base_branch_holds_merged_change": True,
                     }

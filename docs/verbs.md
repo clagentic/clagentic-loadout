@@ -4176,17 +4176,24 @@ Every check above is made, in the same order, with the same exit codes. Then
 `post_merge_steps`, read by the same loader from the same file under the same
 `--repo-path` rules, with the same timeouts, environment, `verify` command and tree.
 `{merged_sha}` (and `CLAGENTIC_LOADOUT_MERGED_SHA`) is **that pull request's own merge
-commit**, the one whose release the merge installed, while the steps run in the tree at
+commit**, while the steps run in the tree at
 the base branch tip. A repository that declares no `restore_steps` exits **33** saying so,
 with nothing run and `--repo-path` not moved. A host that reports no full merge commit
 exits **27**. Give a restore step `on_failure: fail`: a failed `warn` step still exits 0.
-The result adds `restore: true`, `restored_merged_sha`, `base_branch` and
+The result adds `restore: true`, `pr_merge_commit`, `base_branch` and
 `base_branch_holds_merged_change: true`. **The base branch still holds the merged change**,
 so a revert or a fix has to follow before the next install. For a repository that installs
 this package, the step is
 `clagentic-loadout update --previous --replacing {merged_sha}` (see "Returning to the
 previous release"). When the merge verbs of the live release are broken too, use the
 direct form described there.
+
+**When the base branch had moved on.** `post_merge_steps` install from the base branch
+tip, so `{merged_sha}` is the installed release only if nothing else had merged by the
+time of that install. Otherwise it is not the live release:
+`update --previous --replacing {merged_sha}` changes nothing and exits **5**, and the
+restore step fails. Run the direct form instead, with the live release named in
+`--replacing`; the refusal message prints its id.
 
 Never calls a merge or comment endpoint — only a PR-info read, then local
 git/subprocess operations. Mirrors `loadout-close-pr`'s own precedent for a
@@ -4854,6 +4861,9 @@ define, always reporting RESOLVED values rather than a guess:
    `post_merge_steps` cross-check") surfaces the SAME cross-check as a
    loud, non-blocking WARNING at the point a merge actually happens, so the
    class is caught even on an unattended merge where nobody runs doctor.
+   The doctor check judges `merge.restore_steps` the same way, each key on its
+   own; the merge warning covers `post_merge_steps` only, since no merge runs
+   restore steps.
 4. **`builder_identity` / `review.reviewer_logins` deployment-tier config**
    (no `--repo-root` needed — always runs) — validates the
    USER-LEVEL config.yaml's `builder_identity:` section

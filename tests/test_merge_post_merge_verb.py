@@ -795,7 +795,7 @@ def test_restore_runs_restore_steps_with_the_pr_merge_commit(tmp_path, capsys):
     assert not post.exists()
     assert _head_sha(tmp_path) == tip
     result = json.loads(next(ln for ln in out.out.splitlines() if ln.startswith("{")))
-    assert result["restore"] is True and result["restored_merged_sha"] == merged_sha
+    assert result["restore"] is True and result["pr_merge_commit"] == merged_sha
     assert result["base_branch_holds_merged_change"] is True
     assert "still holds the merged change" in out.err
 
