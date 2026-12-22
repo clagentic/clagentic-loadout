@@ -147,6 +147,24 @@ elif mode == "cache":
     else:
         case("callers_value_unchanged", value == caller)
         case("write_outside_the_work_dir_refused", create_refused(value))
+elif mode == "late-writer":
+    child = os.fork()
+    if child == 0:
+        # Past the start window, and long enough for both intervals to reach their ceilings.
+        time.sleep(1.5)
+        os.setgid(65534)
+        os.setuid(65534)
+        case("written_by_a_descendant", True)
+        case("as_the_other_user", os.getuid() == 65534)
+        try:
+            write_report()
+        except SystemExit:
+            pass
+        # Stays long enough that a loaded host still samples it while it is alive.
+        time.sleep(2)
+        os._exit(0)
+    os.waitpid(child, 0)
+    sys.exit(0)
 elif mode == "foreign":
     with open(junit, "w") as handle:
         handle.write("<testsuites><testsuite><testcase classname='probe' name='x'/></testsuite></testsuites>")
@@ -264,6 +282,10 @@ def test_the_child_gets_the_output_directory_as_its_temp_directory(
             "dropped",
             marks=pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller"),
         ),
+        pytest.param(
+            "late-writer",
+            marks=pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller"),
+        ),
         "abs-tmp",
     ],
 )
@@ -275,7 +297,7 @@ def test_a_command_that_drops_to_an_unprivileged_user_still_yields_a_report(
     assert code == exits.EXIT_OK, (err, summary.get("problem"))
     assert summary["counts"] == {"collected": 2, "passed": 2, "failed": 0, "skipped": 0}
     assert summary["report_verification"]["status"] == "verified"
-    if mode == "dropped":
+    if mode != "abs-tmp":
         assert 65534 in summary["report_verification"]["command_uids"]
     assert _listing(output_root()) == []
 

@@ -51,12 +51,23 @@ test:
   file with one link, is writable by any user, or is owned by a user that is neither the
   caller nor one the command's processes were seen running as. A verified report is recorded as
   `report_verification` (`status`, `owner_uid`, `command_uids`) in the run summary. Remaining
-  risk: a report that is group-writable is accepted, and a user id is not seen when a process
-  held it for less than the sampling interval, which refuses rather than trusts. Processes
-  already seen are re-checked about every millisecond. The host-wide search for new processes
-  in the command's session starts at every 4 ms and backs off to every 100 ms while nothing new
-  appears, resetting on any change, so a process that is started and switches user within one
-  such interval, while nothing else changes, can be missed. A path in the scratch directory that
+  risk: a report that is group-writable is accepted, and the user ids are sampled, so a brief one
+  can be missed, which refuses rather than trusts. The runner looks closest when the report is
+  written: it checks the report path at least about every 4 ms, and when the file appears or its owner,
+  size or modification time changes it samples at once, searching the whole host for processes of
+  the command's session, and keeps sampling at the fast intervals until the file's owner has been
+  seen or is the caller. For the first second of the command, the start window, processes already
+  seen are re-checked every 1 ms and the host is searched for new ones every 4 ms. After it both
+  back off to every 100 ms while nothing changes; a new process, a new user id or a change of the
+  report file resets both. The command's leader process is sampled once more after it exits and
+  before it is reaped. Under the sandbox that final sample covers the sandbox process, not the
+  command, so a command that switches user, writes the report and exits at once can be missed,
+  which refuses a good report. What can be missed otherwise: a descendant that creates the report under another user and exits
+  before the next check of the path and the sample that follows it; a process that switches user
+  and exits without touching the report, on which no check depends; and a user that wrote nothing
+  but was handed a file by a change of owner, which is refused unless that user was seen. The
+  prepare step and a `go_test_json` run have no report whose owner is checked and are not sampled.
+  A path in the scratch directory that
   is not a regular file (for example a named pipe) is refused without being read.
 - `{base}` is allowed in `impacted` only. It is replaced by the full commit SHA of the base
   revision: `--base`, else the profile's `base`. `impacted` with neither is refused.

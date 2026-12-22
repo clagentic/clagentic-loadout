@@ -9,9 +9,10 @@ import sys
 from pathlib import Path
 
 import pytest
-from _repo_test_support import own_session_child_program, pid_is_gone, wait_for_file
+from _repo_test_support import make_repo, own_session_child_program, pid_is_gone, profile_text, wait_for_file
 
-from clagentic_loadout.repo_test import runner
+from clagentic_loadout.repo_test import runner, store
+from clagentic_loadout.repo_test.run_cmd import execute_run
 from clagentic_loadout.repo_test.runner import run_command
 
 _DROP_AND_EXIT = "import os; os.setgid(65534); os.setuid(65534)"
@@ -172,3 +173,77 @@ def test_without_waitid_a_timeout_still_ends_the_command(tmp_path: Path, monkeyp
 
     assert outcome.exit_code is None
     assert "timed out" in (outcome.problem or "")
+
+
+# What the watcher may find at the report path; none of it may be followed, opened, waited
+# on or counted as a user id the command ran as.
+_ROOT_ONLY = pytest.mark.skipif(os.geteuid() != 0, reason="giving a file to another user needs a root caller")
+_REPORT_PATH_ROWS = [
+    pytest.param("os.symlink('/nonexistent', path)", id="symlink"),
+    pytest.param("os.mkfifo(path)", id="fifo"),
+    pytest.param("os.mkdir(path)", id="directory"),
+    pytest.param("open(path, 'w').close(); time.sleep(0.1); os.unlink(path)", id="appears-and-disappears"),
+    pytest.param("open(path, 'w').close(); os.chown(path, 65534, 65534)", id="owned-by-an-unseen-user", marks=_ROOT_ONLY),
+]
+
+
+@pytest.mark.parametrize("action", _REPORT_PATH_ROWS)
+def test_looking_at_the_report_path_adds_no_user_id(tmp_path: Path, action: str) -> None:
+    code = f"import os, sys, time; path = sys.argv[1]; {action}; time.sleep(0.1)"
+    report = tmp_path / "junit.xml"
+
+    outcome = run_command(
+        [sys.executable, "-c", code, str(report)], tmp_path, tmp_path / "log.txt", 30, report_path=report
+    )
+
+    assert outcome.exit_code == 0, (tmp_path / "log.txt").read_text()
+    assert outcome.process_uids == frozenset({os.geteuid()})
+
+
+def _refused_pidfd(*_args: object) -> int:
+    raise OSError(errno.EPERM, "refused")
+
+
+@pytest.mark.parametrize(
+    "pidfd_open", [pytest.param(None, id="no-pidfd"), pytest.param(_refused_pidfd, id="pidfd-refused")]
+)
+def test_without_a_pidfd_the_exit_the_timeout_and_the_user_ids_are_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pidfd_open: object
+) -> None:
+    if pidfd_open is None:
+        monkeypatch.delattr(os, "pidfd_open", raising=False)
+    else:
+        monkeypatch.setattr(os, "pidfd_open", pidfd_open, raising=False)
+
+    ended = _run(tmp_path, [sys.executable, "-c", "raise SystemExit(5)"])
+    expired = _run(tmp_path, [sys.executable, "-c", "import time; time.sleep(60)"], timeout=0.5)
+
+    assert (ended.exit_code, ended.process_uids) == (5, frozenset({os.geteuid()}))
+    assert expired.timed_out and os.geteuid() in expired.process_uids
+
+
+@pytest.mark.parametrize(
+    "report_format,report_paths",
+    [pytest.param(None, [store.JUNIT_FILE], id="junit"), pytest.param("go-test-json", [], id="go-test-json")],
+)
+def test_only_a_run_with_a_report_to_check_is_sampled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report_format: str | None, report_paths: list[str]
+) -> None:
+    monkeypatch.setenv(store.REPORTS_DIR_ENV_VAR, str(tmp_path / "reports"))
+    watched: list[Path] = []
+    real = runner.UidWatcher
+
+    def recording(pid: int, report_path: Path) -> runner.UidWatcher:
+        watched.append(report_path)
+        return real(pid, report_path)
+
+    monkeypatch.setattr(runner, "UidWatcher", recording)
+    keys: dict[str, object] = {"prepare": [sys.executable, "-c", "pass"]}
+    if report_format:
+        keys.update(report_format=report_format, full=[sys.executable, "-c", "pass"], impacted=None, files=None)
+    repo = make_repo(tmp_path / "repo", profile=profile_text(**keys))
+
+    outcome = execute_run(mode="full", paths=[], repo_root=repo, base=None, timeout_seconds=30)
+
+    assert outcome.summary["prepare"]["exit_code"] == 0
+    assert [path.name for path in watched] == report_paths
