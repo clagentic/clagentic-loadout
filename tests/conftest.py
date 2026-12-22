@@ -415,10 +415,16 @@ if os.environ.get("LOADOUT_TEST_SANDBOX_CONFIG_ROOT") and any(
 ):
     from pathlib import Path
 
+    from clagentic_loadout.transport import provider_config
+
+    config_root = Path(os.environ["LOADOUT_TEST_SANDBOX_CONFIG_ROOT"])
+    # Before the imports below: a module that takes the default at import gets this one.
+    provider_config.DEFAULT_USER_CONFIG_ROOT = config_root
+
     from clagentic_loadout import child_sandbox
     from clagentic_loadout.repo_test import run_cmd
 
-    child_sandbox.DEFAULT_USER_CONFIG_ROOT = Path(os.environ["LOADOUT_TEST_SANDBOX_CONFIG_ROOT"])
+    child_sandbox.DEFAULT_USER_CONFIG_ROOT = config_root
     run_cmd.require_available = lambda *args, **kwargs: None
     run_cmd.sandboxed_argv = lambda argv, **kwargs: list(argv)
 """

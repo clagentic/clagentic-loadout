@@ -638,6 +638,28 @@ def test_the_detach_scope_setting_comes_from_the_environment_then_the_user_confi
         assert detach.resolve_scope_setting(env, config_root=tmp_path) == expected
 
 
+def test_a_separate_process_started_by_a_test_reads_no_setting_from_the_host_config(
+    tmp_path: Path, reports: Path
+) -> None:
+    # A home directory of this test's own stands in for the host's, so the row does not
+    # depend on what the real host has configured.
+    host_root = tmp_path / "home" / ".config" / "clagentic" / "loadout"
+    host_root.mkdir(parents=True)
+    (host_root / "config.yaml").write_text(_SCOPE_CONFIG.format(value="true"))
+    probe = "from clagentic_loadout.repo_test import detach; print(detach.resolve_scope_setting({}).source)"
+
+    read = subprocess.run(
+        [sys.executable, "-c", probe],
+        env={**os.environ, "HOME": str(tmp_path / "home")},
+        capture_output=True,
+        text=True,
+        timeout=_GOOD_ENOUGH_TO_WAIT,
+        check=True,
+    )
+
+    assert read.stdout.strip() == "default"
+
+
 def test_a_run_whose_cgroup_cannot_be_read_still_runs_and_says_why_the_field_is_null(
     tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
