@@ -127,9 +127,11 @@ own module namespace, never `provider_config`'s.
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import tempfile
+import time
 
 import pytest
 
@@ -521,12 +523,56 @@ def _init_git_repos_from_empty_template(monkeypatch, _empty_git_template_dir):
 _TMP_PATH_ATTR = "_loadout_tmp_path"
 
 
+# The errors of a tree that something else changed while it was being deleted.
+_CHANGED_WHILE_DELETING = (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST)
+# Waited only after a failed try, never before the first: 0.35 seconds in total.
+_CLEANUP_RETRY_WAITS = (0.05, 0.1, 0.2)
+_LEFTOVERS = pytest.StashKey[list]()
+
+
+def _remove_path(path):
+    """Delete *path*. Returns None once it is gone, or the last error when other
+    writes still keep it after every try. Any other error is raised."""
+    for wait in (*_CLEANUP_RETRY_WAITS, None):
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            return None
+        except OSError as error:
+            if not os.path.lexists(path):
+                return None
+            if error.errno not in _CHANGED_WHILE_DELETING:
+                raise
+            last = error
+        if wait is not None:
+            time.sleep(wait)
+    return last
+
+
 def _remove_tmp_path_and_siblings(tmp_path):
-    for doomed in [tmp_path, *tmp_path.parent.glob(f"{tmp_path.name}-*")]:
-        if doomed.is_dir() and not doomed.is_symlink():
-            shutil.rmtree(doomed)
-        elif doomed.exists() or doomed.is_symlink():
-            doomed.unlink()
+    """Returns (left behind, failed), each a list of "path: error" texts. Raises
+    nothing: this runs in a report hook, where an exception ends the session."""
+    left, failed = [], []
+    try:
+        doomed = [tmp_path, *tmp_path.parent.glob(f"{tmp_path.name}-*")]
+    except OSError as error:
+        return left, [f"{tmp_path.parent}: {error!r}"]
+    for path in doomed:
+        try:
+            error = _remove_path(path)
+        except Exception as raised:  # reported as this test's teardown failure, not hidden
+            failed.append(f"{path}: {raised!r}")
+        else:
+            if error is not None:
+                left.append(f"{path}: {error!r}")
+    return left, failed
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    for line in config.stash.get(_LEFTOVERS, []):
+        terminalreporter.write_line(line)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -549,8 +595,15 @@ def pytest_runtest_makereport(item, call):
     if tmp_path is None:
         return
     phases = [getattr(item, f"rep_{phase}", None) for phase in ("setup", "call", "teardown")]
-    if all(rep is not None and rep.passed for rep in phases):
-        _remove_tmp_path_and_siblings(tmp_path)
+    if not all(rep is not None and rep.passed for rep in phases):
+        return
+    left, failed = _remove_tmp_path_and_siblings(tmp_path)
+    item.config.stash.setdefault(_LEFTOVERS, []).extend(
+        f"tmp_path clean-up of {item.nodeid} left behind {entry}" for entry in left
+    )
+    if failed:
+        report.outcome = "failed"
+        report.longrepr = f"tmp_path clean-up of {item.nodeid} failed: " + "; ".join(failed)
 
 
 @pytest.fixture(autouse=True)
