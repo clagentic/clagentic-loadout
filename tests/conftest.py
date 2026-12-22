@@ -630,38 +630,55 @@ _PROCESS_END_GRACE_SECONDS = 5.0
 
 
 def _processes_using(tmp_path):
-    """Pids of the other processes whose command line or working directory is in
-    tmp_path or a `<tmp_path name>-*` sibling. A zombie has no command line."""
+    """{pid: command line} of the other processes whose command line or working
+    directory is in tmp_path or a `<tmp_path name>-*` sibling. A zombie has no
+    command line. Empty where there is no /proc."""
     pattern = re.compile(re.escape(str(tmp_path)) + r"(?!\w)")
-    found = []
-    for name in os.listdir("/proc"):
+    found = {}
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return found
+    for name in names:
         if not name.isdigit() or int(name) == os.getpid():
             continue
         try:
             with open(f"/proc/{name}/cmdline", "rb") as handle:
                 argv = handle.read().decode(errors="replace")
             if argv and (pattern.search(argv) or pattern.search(os.readlink(f"/proc/{name}/cwd"))):
-                found.append(int(name))
+                found[int(name)] = " ".join(argv.replace("\0", " ").split())[:160]
         except OSError:
             continue
     return found
 
 
 @pytest.fixture
-def processes_ended(tmp_path):
+def processes_ended(request, tmp_path):
     """For the modules whose tests start processes that can outlive them: the test
     does not end while one of them can still write in its directories. A detached
-    post-merge step records no pid, so they are found by what they run on."""
+    post-merge step records no pid, so they are found by what they run on. What is
+    still running after the grace time is killed and named in the run's summary."""
     yield
-    deadline = time.monotonic() + _PROCESS_END_GRACE_SECONDS
-    while pids := _processes_using(tmp_path):
-        if time.monotonic() >= deadline + _PROCESS_END_GRACE_SECONDS:
-            raise AssertionError(f"processes still use {tmp_path} after SIGKILL: {pids}")
-        if time.monotonic() >= deadline:
-            for pid in pids:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGKILL)
-        time.sleep(0.02)
+    started = time.monotonic()
+    deadline = started + _PROCESS_END_GRACE_SECONDS
+    killed, waited = {}, 0.0
+    try:
+        while found := _processes_using(tmp_path):
+            if time.monotonic() >= deadline + _PROCESS_END_GRACE_SECONDS:
+                raise AssertionError(f"processes still use {tmp_path} after SIGKILL: {found}")
+            if time.monotonic() >= deadline:
+                waited = waited or time.monotonic() - started
+                for pid, argv in found.items():
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGKILL)
+                        killed.setdefault(pid, argv)
+            time.sleep(0.02)
+    finally:
+        if killed:
+            named = "; ".join(f"pid {pid}: {argv}" for pid, argv in killed.items())
+            request.config.stash.setdefault(_LEFTOVERS, []).append(
+                f"{request.node.nodeid} waited {waited:.1f}s for its processes, then killed {named}"
+            )
 
 
 @pytest.fixture
