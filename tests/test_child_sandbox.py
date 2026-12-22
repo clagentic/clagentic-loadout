@@ -47,7 +47,7 @@ pytestmark = pytest.mark.real_child_sandbox
 # tried, so the verb's own parsed counts are the evidence; a case that did not go the
 # way the sandbox promises is written as a failure.
 PROBE = r'''
-import errno, os, socket, sys, time
+import errno, os, socket, stat, sys, time
 
 junit, mode, *args = sys.argv[1:]
 cases = []
@@ -156,12 +156,31 @@ elif mode == "foreign":
 for part in mode.split(","):
     if part == "home":
         home = os.environ["HOME"]
-        isolated = args[0] == "isolated"
+        isolated = args[0] != "host"
         # Host state a test reads under ~/.clagentic passes on the host and must fail when isolated.
         case("host_state_visible_" + args[0], os.path.exists(os.path.join(home, ".clagentic", "state")) != isolated)
         if isolated:
             case("home_is_empty", os.listdir(home) == [])
             case("home_is_under_the_run_directory", home.startswith(os.environ["TMPDIR"] + "/"))
+            bits = stat.S_IMODE(os.stat(home).st_mode)
+            case("home_is_writable_by_its_owner_only", bits == 0o711 and not bits & 0o022)
+        if args[0] == "other-user":
+            child = os.fork()
+            if child == 0:
+                os.setgid(65534)
+                os.setuid(65534)
+                missing = created = None
+                try:
+                    os.chdir(home)
+                    os.stat("absent")
+                except OSError as exc:
+                    missing = exc.errno
+                try:
+                    os.close(os.open(os.path.join(home, "planted"), os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+                except OSError as exc:
+                    created = exc.errno
+                os._exit(0 if (missing, created) == (errno.ENOENT, errno.EACCES) else 1)
+            case("another_user_enters_but_cannot_create", os.waitpid(child, 0)[1] == 0)
     elif part == "noov":
         case("override_not_applied", "EXAMPLE_ONE" not in os.environ)
     elif part == "envov":
@@ -494,6 +513,10 @@ def test_a_declared_cache_variable_is_a_cold_per_run_directory_and_an_undeclared
     ("options", "home_mode", "expected_isolated", "expected_names", "caller_env"),
     [
         (["--isolated-home"], "isolated", True, [], {}),
+        pytest.param(
+            ["--isolated-home"], "other-user", True, [], {},
+            marks=pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller"),
+        ),
         ([], "host", False, [], {}),
         (["--isolated-home", "--env", "EXAMPLE_ONE=value-one", "--env", "EXAMPLE_EMPTY="], "isolated", True,
          ["EXAMPLE_ONE", "EXAMPLE_EMPTY"], {}),

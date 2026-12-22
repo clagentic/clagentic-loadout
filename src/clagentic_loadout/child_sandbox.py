@@ -373,6 +373,8 @@ def parse_cache_env(value: object, where: str) -> tuple[str, ...]:
 
 #: Subdirectory of the writable directory that is the child's HOME under an isolated-home run.
 ISOLATED_HOME_SUBDIR = "home"
+#: Commands load configuration and code from HOME, so only its owner may create entries; others may still enter.
+ISOLATED_HOME_MODE = 0o711
 
 
 def parse_env_override(text: str) -> tuple[str, str]:
@@ -465,7 +467,7 @@ def _isolated_home_setup(out: OutputDir) -> str:
     home = out.work / ISOLATED_HOME_SUBDIR
     try:
         home.mkdir()
-        home.chmod(WORK_DIR_MODE)
+        home.chmod(ISOLATED_HOME_MODE)
     except OSError as exc:
         raise SandboxUnavailable(
             f"cannot create the isolated home directory {str(home)!r}: {exc}; nothing was run or recorded"

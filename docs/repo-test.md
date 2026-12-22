@@ -341,7 +341,8 @@ step.
 - `--isolated-home` sets the command's `HOME` to a fresh, empty directory inside the run's own
   writable directory (it goes with the run). A test that reads state under the real `HOME`
   (`~/.config`, `~/.cache` and the like) and passes on a host that has it then fails here, as it
-  would on a clean runner.
+  would on a clean runner. Only the user who started the run can write to that `HOME`, so a command
+  that switches to another user cannot.
 - `--env NAME=VALUE`, repeatable, sets `NAME` to `VALUE` in the command's environment, on top of
   the environment it would otherwise get (with `test.network` that is the allow list plus
   `env_passthrough`). `NAME` is upper-case letters, digits and `_`. `PATH`, `TMPDIR`, `HOME`
