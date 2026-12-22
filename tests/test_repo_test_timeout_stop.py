@@ -26,6 +26,8 @@ from clagentic_loadout.repo_test.spec import (
 )
 from clagentic_loadout.repo_test.verb import main
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
 _WAIT = 20.0
 

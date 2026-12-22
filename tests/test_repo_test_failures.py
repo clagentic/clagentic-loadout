@@ -17,6 +17,8 @@ from clagentic_loadout.repo_test.junit import ID_SCHEME, FailedCase
 from clagentic_loadout.repo_test.run_cmd import execute_run
 from clagentic_loadout.repo_test.verb import main
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 RUN = "20260101T000000Z-10"
 OTHER = "20260102T000000Z-11"
 

@@ -20,6 +20,8 @@ from clagentic_loadout.repo_test import detach, exits, liveness, store
 from clagentic_loadout.repo_test.run_cmd import RunRefused
 from clagentic_loadout.repo_test.verb import main
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
 
 # A test command that waits for a marker file, then writes a one-test report. The

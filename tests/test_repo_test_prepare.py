@@ -18,6 +18,8 @@ from clagentic_loadout.repo_test.verb import main
 from clagentic_loadout.review import profile_brief
 from clagentic_loadout.review import repo_profile as rp
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
 
 # Writes a passing report only when the prepare step's marker exists, and leaves

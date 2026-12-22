@@ -16,6 +16,8 @@ from clagentic_loadout.repo_test import exits, store
 from clagentic_loadout.repo_test.runner import TAIL_MAX_CHARS, describe_exit
 from clagentic_loadout.repo_test.verb import main
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
 
 _SIGPIPE_AFTER_REPORT = (

@@ -25,6 +25,8 @@ from clagentic_loadout.transport import provider_config
 from tests import _merge_support as ms
 from tests._gate_repo import CONFIRMABLE_GITHUB_ORIGIN, make_origin_confirmable
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 _PY = sys.executable
 _BASE = "main"
 _VALUES = "data/values.yaml"

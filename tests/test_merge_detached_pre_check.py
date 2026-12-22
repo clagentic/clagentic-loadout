@@ -25,6 +25,8 @@ from clagentic_loadout.merge.post_merge import PostMergeConfigError, validate_po
 from tests._gate_repo import GateRepo, commit_files, init_gate_repo
 from tests._support.gate_merge import run_gate_merge as _merge
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 _PY = sys.executable
 _SRC = str(Path(__file__).resolve().parents[1] / "src")
 _PENDING = verb.EXIT_PRE_CHECK_PENDING

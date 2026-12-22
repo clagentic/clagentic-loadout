@@ -127,9 +127,14 @@ own module namespace, never `provider_config`'s.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
+import re
 import shutil
+import signal
 import tempfile
+import time
 
 import pytest
 
@@ -592,12 +597,56 @@ def _init_git_repos_from_empty_template(monkeypatch, _empty_git_template_dir):
 _TMP_PATH_ATTR = "_loadout_tmp_path"
 
 
+# The errors of a tree that something else changed while it was being deleted.
+_CHANGED_WHILE_DELETING = (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST)
+# Waited only after a failed try, never before the first: 0.35 seconds in total.
+_CLEANUP_RETRY_WAITS = (0.05, 0.1, 0.2)
+_LEFTOVERS = pytest.StashKey[list]()
+
+
+def _remove_path(path):
+    """Delete *path*. Returns None once it is gone, or the last error when other
+    writes still keep it after every try. Any other error is raised."""
+    for wait in (*_CLEANUP_RETRY_WAITS, None):
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+            return None
+        except OSError as error:
+            if not os.path.lexists(path):
+                return None
+            if error.errno not in _CHANGED_WHILE_DELETING:
+                raise
+            last = error
+        if wait is not None:
+            time.sleep(wait)
+    return last
+
+
 def _remove_tmp_path_and_siblings(tmp_path):
-    for doomed in [tmp_path, *tmp_path.parent.glob(f"{tmp_path.name}-*")]:
-        if doomed.is_dir() and not doomed.is_symlink():
-            shutil.rmtree(doomed)
-        elif doomed.exists() or doomed.is_symlink():
-            doomed.unlink()
+    """Returns (left behind, failed), each a list of "path: error" texts. Raises
+    nothing: this runs in a report hook, where an exception ends the session."""
+    left, failed = [], []
+    try:
+        doomed = [tmp_path, *tmp_path.parent.glob(f"{tmp_path.name}-*")]
+    except OSError as error:
+        return left, [f"{tmp_path.parent}: {error!r}"]
+    for path in doomed:
+        try:
+            error = _remove_path(path)
+        except Exception as raised:  # reported as this test's teardown failure, not hidden
+            failed.append(f"{path}: {raised!r}")
+        else:
+            if error is not None:
+                left.append(f"{path}: {error!r}")
+    return left, failed
+
+
+def pytest_terminal_summary(terminalreporter, config):
+    for line in config.stash.get(_LEFTOVERS, []):
+        terminalreporter.write_line(line)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -620,8 +669,15 @@ def pytest_runtest_makereport(item, call):
     if tmp_path is None:
         return
     phases = [getattr(item, f"rep_{phase}", None) for phase in ("setup", "call", "teardown")]
-    if all(rep is not None and rep.passed for rep in phases):
-        _remove_tmp_path_and_siblings(tmp_path)
+    if not all(rep is not None and rep.passed for rep in phases):
+        return
+    left, failed = _remove_tmp_path_and_siblings(tmp_path)
+    item.config.stash.setdefault(_LEFTOVERS, []).extend(
+        f"tmp_path clean-up of {item.nodeid} left behind {entry}" for entry in left
+    )
+    if failed:
+        report.outcome = "failed"
+        report.longrepr = f"tmp_path clean-up of {item.nodeid} failed: " + "; ".join(failed)
 
 
 @pytest.fixture(autouse=True)
@@ -638,6 +694,62 @@ def _record_tmp_path_for_sibling_cleanup(request, tmp_path):
     diagnosis."""
     setattr(request.node, _TMP_PATH_ATTR, tmp_path)
     yield
+
+
+# How long a process a test started may take to end by itself before it is killed.
+_PROCESS_END_GRACE_SECONDS = 5.0
+
+
+def _processes_using(tmp_path):
+    """{pid: command line} of the other processes whose command line or working
+    directory is in tmp_path or a `<tmp_path name>-*` sibling. A zombie has no
+    command line. Empty where there is no /proc."""
+    pattern = re.compile(re.escape(str(tmp_path)) + r"(?!\w)")
+    found = {}
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return found
+    for name in names:
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{name}/cmdline", "rb") as handle:
+                argv = handle.read().decode(errors="replace")
+            if argv and (pattern.search(argv) or pattern.search(os.readlink(f"/proc/{name}/cwd"))):
+                found[int(name)] = " ".join(argv.replace("\0", " ").split())[:160]
+        except OSError:
+            continue
+    return found
+
+
+@pytest.fixture
+def processes_ended(request, tmp_path):
+    """For the modules whose tests start processes that can outlive them: the test
+    does not end while one of them can still write in its directories. A detached
+    post-merge step records no pid, so they are found by what they run on. What is
+    still running after the grace time is killed and named in the run's summary."""
+    yield
+    started = time.monotonic()
+    deadline = started + _PROCESS_END_GRACE_SECONDS
+    killed, waited = {}, 0.0
+    try:
+        while found := _processes_using(tmp_path):
+            if time.monotonic() >= deadline + _PROCESS_END_GRACE_SECONDS:
+                raise AssertionError(f"processes still use {tmp_path} after SIGKILL: {found}")
+            if time.monotonic() >= deadline:
+                waited = waited or time.monotonic() - started
+                for pid, argv in found.items():
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGKILL)
+                        killed.setdefault(pid, argv)
+            time.sleep(0.02)
+    finally:
+        if killed:
+            named = "; ".join(f"pid {pid}: {argv}" for pid, argv in killed.items())
+            request.config.stash.setdefault(_LEFTOVERS, []).append(
+                f"{request.node.nodeid} waited {waited:.1f}s for its processes, then killed {named}"
+            )
 
 
 @pytest.fixture

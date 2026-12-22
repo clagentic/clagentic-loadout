@@ -41,6 +41,8 @@ from clagentic_loadout.merge.post_merge import (
     validate_post_merge_steps,
 )
 
+pytestmark = pytest.mark.usefixtures("processes_ended")
+
 _PY = sys.executable
 
 
