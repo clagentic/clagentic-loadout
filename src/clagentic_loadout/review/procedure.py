@@ -3,7 +3,8 @@
 For a reviewer role, a pull request and an optional sealed spec, `procedure` pins the
 head and stages its files (the same host read and staging `stage` performs), creates a
 work directory and prints the finished command lines the reviewer runs, in order, to
-review, judge its drops, check them, stage its files for the post to keep, and post. It prints; it never
+review, judge its drops, check them, stage its files for the post to keep, stage the inputs
+the post reads (``stage-inputs``; the post takes no file path), and post. It prints; it never
 runs a line and it adds no refusal of its own beyond an unusable input.
 
 Every printed line is one physical line that runs as written: a flag name is a literal
@@ -48,6 +49,8 @@ STEP_RUN = "run"
 STEP_HITS = "hits"
 STEP_APPLY = "apply"
 STEP_CHECK = "check"
+STEP_STAGE_INPUTS = "stage_inputs"
+STEP_STAGE_INPUTS_REJECT = "stage_inputs_reject"
 STEP_POST_CLEAN = "post_clean"
 STEP_POST_BLOCKING = "post_blocking"
 STEP_POST_CLEAN_REJECT = "post_clean_reject"
@@ -261,16 +264,28 @@ def build_lines(inputs: ProcedureInputs) -> list[dict[str, str]]:
         "--findings", files["judged"],
     )
 
-    def post(status: str, *extra: str) -> list[str]:
+    def stage_inputs(*extra: str) -> list[str]:
+        # The post reads its input files only from the set this step stages for the
+        # caller, repository and pull request; the post lines below carry no file path.
         parts = [
-            "loadout-review", "post", "--caller", inputs.role, *_host_flags(inputs),
-            "--findings", files["judged"], "--status", status, "--dropped", files["dropped"],
+            "loadout-review", "stage-inputs", "--caller", inputs.role,
+            "--repo", inputs.repo, "--pr", str(inputs.pr),
+            "--findings", files["judged"], "--dropped", files["dropped"],
         ]
         if scanner is not None:
             parts += ["--scanner-input", scanner]
         if spec is not None:
-            parts += ["--spec-hash", spec, "--spec-coverage", files["coverage"]]
+            parts += ["--spec-coverage", files["coverage"]]
         return [*parts, *extra]
+
+    def post(status: str) -> list[str]:
+        parts = [
+            "loadout-review", "post", "--caller", inputs.role, *_host_flags(inputs),
+            "--status", status,
+        ]
+        if spec is not None:
+            parts += ["--spec-hash", spec]
+        return parts
 
     # Staged before the post, which keeps the staged set under the comment it verifies:
     # no step writes the evidence store from inside the reviewer's sandbox.
@@ -286,12 +301,18 @@ def build_lines(inputs: ProcedureInputs) -> list[dict[str, str]]:
     for path in kept:
         stage += ["--file", path]
     add(STEP_STAGE_EVIDENCE, *stage)
+    add(STEP_STAGE_INPUTS, *stage_inputs())
     add(STEP_POST_CLEAN, *post("clean"))
     add(STEP_POST_BLOCKING, *post("blocking"))
     if spec is not None:
-        reject = ("--reject-justification-file", files["reject_reason"])
-        add(STEP_POST_CLEAN_REJECT, *post("clean", *reject))
-        add(STEP_POST_BLOCKING_REJECT, *post("blocking", *reject))
+        # The reject reason is one more staged input, so the reject variants stage the
+        # whole set again with it before their post.
+        add(
+            STEP_STAGE_INPUTS_REJECT,
+            *stage_inputs("--reject-justification-file", files["reject_reason"]),
+        )
+        add(STEP_POST_CLEAN_REJECT, *post("clean"))
+        add(STEP_POST_BLOCKING_REJECT, *post("blocking"))
     add(STEP_TEARDOWN, "loadout-review", "teardown", "--manifest", files["manifest"])
     return steps
 

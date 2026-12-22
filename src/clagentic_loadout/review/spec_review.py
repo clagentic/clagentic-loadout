@@ -169,50 +169,50 @@ def load_spec_criterion_ids(
     ).criterion_ids
 
 
-def load_coverage(path: str, criterion_ids: Sequence[str]) -> list[dict[str, str]]:
-    """The coverage file at *path*, checked against *criterion_ids* (the spec's
-    acceptance criteria) and returned in spec order. Raises SpecReviewError when
-    it cannot be read, is malformed, or does not name each criterion exactly
-    once."""
+def parse_coverage(
+    raw: bytes, criterion_ids: Sequence[str], *, label: str
+) -> list[dict[str, str]]:
+    """The coverage document in *raw*, checked against *criterion_ids* (the spec's
+    acceptance criteria) and returned in spec order. Raises SpecReviewError, naming
+    *label*, when it is malformed or does not name each criterion exactly once."""
+    if len(raw) > _MAX_COVERAGE_BYTES:
+        raise SpecReviewError(
+            f"{label} is {len(raw)} bytes, larger than {_MAX_COVERAGE_BYTES}"
+        )
     try:
-        size = Path(path).stat().st_size
-        if size > _MAX_COVERAGE_BYTES:
-            raise SpecReviewError(
-                f"the coverage file {path!r} is {size} bytes, larger than {_MAX_COVERAGE_BYTES}"
-            )
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise SpecReviewError(f"cannot read the coverage file {path!r}: {exc}") from exc
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SpecReviewError(f"cannot read {label}: {exc}") from exc
     if not isinstance(data, list):
         raise SpecReviewError(
-            f"the coverage file {path!r} must be a JSON array of "
+            f"{label} must be a JSON array of "
             f'{{"criterion": ..., "status": ...}} objects, got {type(data).__name__}'
         )
     marked: dict[str, str] = {}
     for position, entry in enumerate(data, start=1):
         if not isinstance(entry, Mapping) or set(entry) != {"criterion", "status"}:
             raise SpecReviewError(
-                f"coverage entry {position} in {path!r} must be an object with exactly "
+                f"coverage entry {position} in {label} must be an object with exactly "
                 f"'criterion' and 'status', got {entry!r}"
             )
         criterion, status = entry["criterion"], entry["status"]
         if not isinstance(criterion, str) or criterion not in criterion_ids:
             raise SpecReviewError(
-                f"coverage entry {position} in {path!r} names {criterion!r}, which is not an "
+                f"coverage entry {position} in {label} names {criterion!r}, which is not an "
                 f"acceptance criterion of the spec (it has {list(criterion_ids)})"
             )
         if status not in COVERAGE_STATUSES:
             raise SpecReviewError(
-                f"coverage entry {position} in {path!r} marks {criterion!r} as {status!r}; "
+                f"coverage entry {position} in {label} marks {criterion!r} as {status!r}; "
                 f"expected one of {', '.join(COVERAGE_STATUSES)}"
             )
         if criterion in marked:
-            raise SpecReviewError(f"coverage in {path!r} marks {criterion!r} more than once")
+            raise SpecReviewError(f"coverage in {label} marks {criterion!r} more than once")
         marked[criterion] = status
     unmarked = [cid for cid in criterion_ids if cid not in marked]
     if unmarked:
         raise SpecReviewError(
-            f"coverage in {path!r} does not mark every acceptance criterion of the spec; "
+            f"coverage in {label} does not mark every acceptance criterion of the spec; "
             f"missing {unmarked}"
         )
     return [{"criterion": cid, "status": marked[cid]} for cid in criterion_ids]
@@ -239,9 +239,9 @@ def tags_for_fence(findings: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
 __all__ = [
     "SpecFacts",
     "SpecReviewError",
-    "load_coverage",
     "load_spec_criterion_ids",
     "load_spec_facts",
+    "parse_coverage",
     "render_call_sites_note",
     "render_removed_note",
     "tags_for_fence",

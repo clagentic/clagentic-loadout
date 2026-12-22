@@ -615,7 +615,7 @@ class TestCoverageFile:
             tmp_path, "c.json",
             [{"criterion": "ac-2", "status": "unmet"}, {"criterion": "ac-1", "status": "met"}],
         )
-        assert spec_review.load_coverage(str(path), CRITERIA) == [
+        assert spec_review.parse_coverage(path.read_bytes(), CRITERIA, label="c") == [
             {"criterion": "ac-1", "status": "met"},
             {"criterion": "ac-2", "status": "unmet"},
         ]
@@ -626,8 +626,10 @@ class TestCoverageFile:
     )
     def test_a_malformed_file_is_refused(self, tmp_path, document):
         with pytest.raises(spec_review.SpecReviewError):
-            spec_review.load_coverage(str(_write(tmp_path, "c.json", document)), CRITERIA)
+            spec_review.parse_coverage(
+                _write(tmp_path, "c.json", document).read_bytes(), CRITERIA, label="c"
+            )
 
-    def test_an_unreadable_file_is_refused_naming_it(self, tmp_path):
-        with pytest.raises(spec_review.SpecReviewError, match="absent.json"):
-            spec_review.load_coverage(str(tmp_path / "absent.json"), CRITERIA)
+    def test_an_undecodable_document_is_refused_naming_it(self):
+        with pytest.raises(spec_review.SpecReviewError, match="the-input"):
+            spec_review.parse_coverage(b"\xff", CRITERIA, label="the-input")

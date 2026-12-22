@@ -90,5 +90,6 @@ def test_an_unreadable_state_file_is_refused(env, tmp_path, capsys):
         "--findings", str(_findings(tmp_path)), "--status", "clean",
         "--state-file", str(tmp_path / "missing.json"), capsys=capsys,
     )
-    assert code == review_cli.EXIT_FINDINGS_INVALID
+    # Refused when the inputs are staged, so the post is never reached.
+    assert code == review_cli.EXIT_REFUSED
     assert env.opener_state["posted_body"] is None

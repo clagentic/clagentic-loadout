@@ -257,6 +257,75 @@ def _default_identity_matches_parsed_caller(request, monkeypatch):
         )
 
 
+#: The file flags `loadout-review post` takes no path for: `stage-inputs` does.
+_POST_STAGED_INPUT_FLAGS = (
+    "--findings", "--dropped", "--scanner-input", "--spec-coverage",
+    "--reject-justification-file", "--state-file", "--resolved-findings",
+)
+
+
+def _last_flag_value(argv: list[str], flag: str) -> str | None:
+    """The value of the last *flag* in *argv*, which is the one argparse keeps."""
+    for index in range(len(argv) - 2, -1, -1):
+        if argv[index] == flag:
+            return argv[index + 1]
+    return None
+
+
+def _wrap_review_main_with_input_staging(module):
+    """Return a wrapper around ``review.cli.main`` that, for a `post` call whose argv
+    still names input files, runs the real `stage-inputs` for them first and then the
+    real `post` without them: what the review procedure prints and a harness runs. A
+    refused staging is that call's result. Tests that are about the staging itself, or
+    about `post` refusing a named path, opt out with
+    `@pytest.mark.no_post_input_autostage` and call each verb as it is."""
+    real_main = module.main
+
+    def _wrapped_main(argv=None, **kwargs):
+        items = list(argv) if argv is not None else []
+        if not items or items[0] != "post":
+            return real_main(argv, **kwargs)
+        staged: list[str] = []
+        kept: list[str] = []
+        index = 0
+        while index < len(items):
+            if items[index] in _POST_STAGED_INPUT_FLAGS and index + 1 < len(items):
+                staged += items[index : index + 2]
+                index += 2
+                continue
+            kept.append(items[index])
+            index += 1
+        # A flag given twice means its last value, as argparse reads it.
+        repo = _last_flag_value(items, "--repo")
+        pr = _last_flag_value(items, "--pr")
+        if not staged or repo is None or pr is None:
+            return real_main(argv, **kwargs)
+        stage_argv = ["stage-inputs", "--repo", repo, "--pr", pr, *staged]
+        for flag in ("--caller", "--identity-dir"):
+            value = _last_flag_value(items, flag)
+            if value is not None:
+                stage_argv += [flag, value]
+        stage_kwargs = {
+            key: kwargs[key] for key in ("identity_provider", "config_root") if key in kwargs
+        }
+        code = real_main(stage_argv, **stage_kwargs)
+        if code != 0:
+            return code
+        return real_main(kept, **kwargs)
+
+    return _wrapped_main
+
+
+@pytest.fixture(autouse=True)
+def _stage_post_inputs_before_post(request, monkeypatch):
+    """Autouse repo-wide: see `_wrap_review_main_with_input_staging`."""
+    if "no_post_input_autostage" in request.node.keywords:
+        return
+    from clagentic_loadout.review import cli as review_cli
+
+    monkeypatch.setattr(review_cli, "main", _wrap_review_main_with_input_staging(review_cli))
+
+
 @pytest.fixture(autouse=True)
 def _isolate_real_attestation_chain(monkeypatch, tmp_path):
     """Autouse repo-wide, ALWAYS applied (no opt-out marker -- unlike
@@ -588,6 +657,11 @@ def pytest_configure(config: "pytest.Config") -> None:
         "identity-matches-caller default wrapper around every "
         "bind_caller-calling verb's main() (lr-82c385, extended lr-c75c9a) "
         "-- use the REAL, unwrapped resolve_identity chain instead.",
+    )
+    config.addinivalue_line(
+        "markers",
+        "no_post_input_autostage: call `loadout-review post` and `stage-inputs` as given, "
+        "without staging the input files a `post` argv names first.",
     )
     config.addinivalue_line(
         "markers",

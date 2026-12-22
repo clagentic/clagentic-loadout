@@ -543,7 +543,9 @@ class TestRejection:
 
         code, _, err = world.post([_finding()], *extra, spec=spec, capsys=capsys)
 
-        assert code == review_cli.EXIT_USAGE and needle in err
+        # An unreadable file is refused when the inputs are staged, before any post.
+        expected = review_cli.EXIT_REFUSED if case == "unreadable-file" else review_cli.EXIT_USAGE
+        assert code == expected and needle in err
         assert world.host.requests == [] and world.host.posted == []
 
 

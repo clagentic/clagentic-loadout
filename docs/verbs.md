@@ -761,10 +761,13 @@ judges them, and types one command to post its judgement:
 loadout-review run  --caller <role> --repo <owner/repo> --pr <n> [--platform github|forgejo]
                     [--profile <name>] [--out <dir>] [--repo-path <dir>]
                     [--prior-findings <path>] [--resolved-findings <path>]
-loadout-review post --caller <role> --repo <owner/repo> --pr <n> --findings <path>
+loadout-review stage-inputs --caller <role> --repo <owner/repo> --pr <n> --findings <path>
+                    [--dropped <path>] [--scanner-input <path>] [--spec-coverage <path>]
+                    [--reject-justification-file <path>] [--state-file <path>]
+                    [--resolved-findings <path>]
+loadout-review post --caller <role> --repo <owner/repo> --pr <n>
                     [--status clean|blocking] [--head-sha <sha>] [--base-sha <sha>]
-                    [--platform ...] [--repo-path <dir>] [--resolved-findings <path>]
-                    [--profile <name>] [--scanner-input <path>]
+                    [--platform ...] [--repo-path <dir>] [--profile <name>]
 loadout-review churn --caller <role> --repo <owner/repo> --pr <n> [--platform ...]
                     [--repo-path <dir>] [--profile <name>] [--spec-hash <sha256>]
 loadout-review open --caller <role> --repo <owner/repo> --pr <n> [--platform ...]
@@ -1170,6 +1173,13 @@ the findings a prior review left open. Such a fence is `fence_schema_version` **
 only when `passes_total` is above 1 (see the compatibility table); the review record
 (`loadout-record review`) gains `passes_total` and `stability`, and
 `passes_seen`/`passes_total` on each evaluated finding, at record `schema_version` 2.
+
+**Staged inputs.** `post` takes no path for any of its input files. Run `stage-inputs`
+first, with the file flags the post is built from; `post` then reads those inputs from the
+set that step staged and nothing else. Where this document says `post --findings`,
+`post --dropped`, `post --scanner-input`, `post --spec-coverage`,
+`post --reject-justification-file`, `post --state-file` or `post --resolved-findings`, it
+means the input of that name staged by `stage-inputs`. See "Staged review inputs" below.
 
 **`post`** stages the findings and posts them through the existing
 `loadout-review-post` structured-findings route (`--verdict-findings`), so the
@@ -1737,10 +1747,37 @@ verified comment cannot be taken back, so the evidence outcome never changes `po
 the user-level `review_evidence.dir` setting, then `<user config root>/state/review-evidence`;
 the permission rule is that of the review records store. Nothing prunes the store.
 
-**`post --reject-justification-file <path>`** reads the path as UTF-8, removes one
-trailing newline, and then behaves exactly as `--reject-justification` with that text.
-Giving both flags, or a file that cannot be read, is a usage error (exit **1**) before
-any host call, naming the flags or the resolved path.
+**Reject reason file.** The staged `reject_justification` input (`stage-inputs
+--reject-justification-file <path>`) is read as UTF-8, one trailing newline is removed, and
+`post` then behaves exactly as `--reject-justification` with that text. Giving both the
+staged input and `--reject-justification`, or a file that cannot be read when it is staged,
+is refused before any host call (exit **1** and **64**).
+
+### Staged review inputs
+
+**`stage-inputs --caller <role> [--identity-dir <path>] --repo <owner/name> --pr <n> --findings
+<path> [--dropped <path>] [--scanner-input <path>] [--spec-coverage <path>]
+[--reject-justification-file <path>] [--state-file <path>] [--resolved-findings <path>]`** is how
+the files a `post` is built from reach it. `post` is a gate-store verb that runs outside the shell
+sandbox, so it reads no path a caller names; `stage-inputs` stays inside the sandbox, where the
+sandbox's read bounds apply to what it can copy. It binds `--caller` as `post` does (a mismatch
+exits **7**, before any file is read), copies each named file, byte for byte, under a fixed name
+(`findings`, `dropped`, `scanner_input`, `spec_coverage`, `reject_justification`, `state`,
+`resolved_findings`) into a directory it computes from the bound caller, repository and pull
+request (mode `0700`, files `0600`, beside the staged review body), and writes a `manifest.json`
+holding each copy's size and sha256. A staged set replaces any earlier one for the same key as a
+whole. A missing or unreadable file, a file that is not a regular file, no `--findings`, or an
+unusable `--repo` or `--pr` exits **64** before anything is staged. Standard output is one JSON
+object: `result` (`staged`), `directory` and each file's `name`, `bytes` and `sha256`.
+
+`post` opens only that computed directory (no symlink followed; owned by the effective user, not
+group- or other-writable), takes each entry from one opened descriptor that is a regular file with
+a single link and owned by the effective user, and checks the bytes of every entry against the
+manifest before it reads any of them. It refuses before posting, with exit **34**, when nothing is
+staged, an input is missing, is not listed in the manifest, is listed but not staged, or does not
+match its manifest entry, naming the input and the staging step. A path given to `post` for any of
+the seven inputs is not read: `post` exits **1**, naming the flags and `stage-inputs`. A post that
+lands removes the staged set; a post that does not keeps it.
 
 Exit codes of the two subcommands: **0** done, **64** unusable input (`apply-drops` also
 **1** for a spec-mode flag given without its pair, or `--records` given with `--record`).
@@ -1768,8 +1805,10 @@ of `{step, line}`:
 | `apply` | `apply-drops` to `judged.json` and `dropped.json`, with `--records-out <work>/records.txt` (the records come from `--record` arguments appended to the line; see `records_input`) (with `--manifest`, so every drop carries `read_at`; with the scanner input, the coverage and the reject-reason file under a spec) | always |
 | `check` | `check-drops` against the manifest | always |
 | `stage_evidence` | `stage-evidence --caller <role> --file ...` for the findings, judged, dropped and records files, the coverage file under a spec and the scanner input; the post that lands keeps them | always |
-| `post_clean`, `post_blocking` | `post --caller <role> ... --status clean` and `--status blocking` | always |
-| `post_clean_reject`, `post_blocking_reject` | the matching post line plus `--reject-justification-file <reject-reason file>` | with `--spec-hash` |
+| `stage_inputs` | `stage-inputs --caller <role> --repo <repo> --pr <n> --findings <judged file> --dropped <dropped file>`, with the scanner input and, under a spec, `--spec-coverage <coverage file>`; the post that follows reads only these | always |
+| `post_clean`, `post_blocking` | `post --caller <role> ... --status clean` and `--status blocking` (with `--spec-hash`, under a spec); no input file is named | always |
+| `stage_inputs_reject` | the `stage_inputs` line plus `--reject-justification-file <reject-reason file>`, run before the reject posts | with `--spec-hash` |
+| `post_clean_reject`, `post_blocking_reject` | the same post lines, run after `stage_inputs_reject` | with `--spec-hash` |
 | `teardown` | `teardown --manifest <manifest>` | always |
 
 Every line is one physical line that runs as written: no placeholder, heredoc or shell
@@ -5525,9 +5564,9 @@ verdict for that head and records the rejection in the fence and the record. Eve
 (any author, any head): one rejection anywhere means full review for every later round,
 whatever the spec says, and `run` reports the pull request as `code`. An earlier verdict
 that cannot be read counts against the lighter path the same way.
-`--reject-justification-file PATH` takes the same reason from a UTF-8 file (one trailing
-newline removed), so the text never travels on a command line; it cannot be combined with
-`--reject-justification`.
+`stage-inputs --reject-justification-file PATH` stages the same reason from a UTF-8 file (one
+trailing newline removed), so the text never travels on a command line; `post` reads it from the
+staged set and it cannot be combined with `--reject-justification`.
 
 **The waiver line.** `loadout-merge` prints one line per reviewer fence that accepted a
 justification, on stderr as `merge: WAIVER -- <reviewer>: docs-only review waiver accepted:

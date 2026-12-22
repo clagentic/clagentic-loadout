@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from clagentic_loadout.merge.fence_syntax import find_fence_syntax
@@ -197,13 +196,13 @@ def parse_scanner_input(data: Any, *, reviewed_head: str, source: str = "scanner
     return ScannerInput(head, results)
 
 
-def load_scanner_input(path: str | Path, *, reviewed_head: str) -> ScannerInput:
-    """Read the scanner input file at *path* for the reviewed head."""
+def read_scanner_input(raw: bytes, *, reviewed_head: str, label: str) -> ScannerInput:
+    """The scanner input document in *raw* for the reviewed head; errors name *label*."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ScannerInputError(f"cannot read scanner input {str(path)!r}: {exc}") from exc
-    return parse_scanner_input(data, reviewed_head=reviewed_head, source=f"scanner input {str(path)!r}")
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ScannerInputError(f"cannot read {label}: {exc}") from exc
+    return parse_scanner_input(data, reviewed_head=reviewed_head, source=label)
 
 
 __all__ = [
@@ -212,6 +211,6 @@ __all__ = [
     "ScannerInput",
     "ScannerInputError",
     "ScannerResult",
-    "load_scanner_input",
     "parse_scanner_input",
+    "read_scanner_input",
 ]

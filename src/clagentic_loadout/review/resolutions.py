@@ -107,16 +107,26 @@ def parse_resolutions(data: Any) -> list[Resolution]:
     return [_entry(item, position) for position, item in enumerate(data, start=1)]
 
 
-def load_resolutions(path: str) -> list[Resolution]:
-    """Read and validate a resolved-findings file."""
+def read_resolutions(raw: bytes, *, label: str) -> list[Resolution]:
+    """Decode and validate the resolved-findings document in *raw*; errors name *label*."""
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ResolutionsError(f"cannot read resolved-findings file {path!r}: {exc}") from exc
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ResolutionsError(f"cannot read {label}: {exc}") from exc
     try:
         return parse_resolutions(data)
     except ResolutionsError as exc:
-        raise ResolutionsError(f"resolved-findings file {path!r}: {exc}") from exc
+        raise ResolutionsError(f"{label}: {exc}") from exc
+
+
+def load_resolutions(path: str) -> list[Resolution]:
+    """Read and validate a resolved-findings file."""
+    label = f"resolved-findings file {path!r}"
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as exc:
+        raise ResolutionsError(f"cannot read {label}: {exc}") from exc
+    return read_resolutions(raw, label=label)
 
 
 def split_resolved(
