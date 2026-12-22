@@ -5,7 +5,7 @@ per-release venv layout, verifies every console script on --help, atomically
 repoints the live venv symlink and keeps the previous release as the rollback
 target.
 
-Single implementation of the switch: this verb does NOT reimplement it. It
+For an install, this verb does NOT reimplement the switch. It
 drives the installer script shipped in the source checkout
 (scripts/install.sh, venv tier), so the release id, build, verification,
 switch and pruning rules live in exactly one place. The verb adds source
@@ -13,6 +13,10 @@ resolution, a dry-run plan, a nothing-to-switch short circuit and a JSON
 result. Data dir and bin dir are resolved by the installer itself
 (CLAGENTIC_LOADOUT_HOME / CLAGENTIC_LOADOUT_BIN_DIR, HOME-derived defaults,
 the empty-HOME fail-fast) and read back from its --print-plan output.
+
+`--previous --replacing RELEASE` is the one switch made here (update.restore):
+it returns live to the previous release without a source checkout, which the
+installer script needs.
 
 Reserved exit codes (the installer's own codes are never passed through):
 
@@ -24,6 +28,10 @@ Reserved exit codes (the installer's own codes are never passed through):
                              failed; the live release is untouched.
     4   EXIT_INSTALLER_ERROR the installer refused or died for another reason
                              (unresolvable HOME, no interpreter, killed).
+    5   EXIT_NOT_LIVE        --previous: the live release is not the one
+                             --replacing names; nothing changed.
+    6   EXIT_NO_PREVIOUS     --previous: no live link, or no recorded previous
+                             release that is on disk and usable; nothing changed.
 
 Channels (venv tier): the release goes to the channel named by --channel, else
 CLAGENTIC_LOADOUT_INSTALL_CHANNEL, else the update.channel user-config key, else
@@ -52,17 +60,28 @@ from clagentic_loadout.update.channel import (
     ResolvedChannel,
     resolve_channel,
 )
+from clagentic_loadout.update.data_dir import DataDirError, resolve_data_dir
+from clagentic_loadout.update.exits import (
+    EXIT_INSTALL_FAILED,
+    EXIT_INSTALLER_ERROR,
+    EXIT_NO_PREVIOUS,
+    EXIT_NO_SOURCE,
+    EXIT_NOT_LIVE,
+    EXIT_OK,
+    EXIT_USAGE,
+    UpdateError,
+)
+from clagentic_loadout.update.restore import (
+    live_release as _live_release,
+    release_commit as _release_commit,
+    restore_command_fields,
+    restore_previous,
+)
 from clagentic_loadout.transport.provider_config import (
     DEFAULT_USER_CONFIG_ROOT,
     USER_CONFIG_FILENAME,
     load_user_config_section,
 )
-
-EXIT_OK = 0
-EXIT_USAGE = 1
-EXIT_NO_SOURCE = 2
-EXIT_INSTALL_FAILED = 3
-EXIT_INSTALLER_ERROR = 4
 
 CONFIG_SECTION = "update"
 CONFIG_KEY_SOURCE = "source"
@@ -73,16 +92,6 @@ _INSTALLER_EXIT_INSTALL_FAILED = 3
 _INSTALLER_RELATIVE = Path("scripts") / "install.sh"
 _PLAN_KEYS = ("data_dir", "bin_dir", "release_id", "current_release")
 _PREVIOUS_RE = re.compile(r"\(previous: ([^)]*)\)")
-#: File at the root of each venv-tier release holding `commit=<sha>`.
-_SOURCE_COMMIT_FILE = "clagentic-loadout-source-commit"
-
-
-class UpdateError(Exception):
-    """A refusal carrying the exit code the verb returns for it."""
-
-    def __init__(self, message: str, exit_code: int) -> None:
-        super().__init__(message)
-        self.exit_code = exit_code
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
@@ -104,7 +113,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             f"live release alone, and --channel {LIVE_CHANNEL} installs straight "
             "to it. --promote NAME --build TEXT switches the live release to "
             "channel NAME's current release and records the build; it builds "
-            "nothing. Prints a JSON result on stdout. Exits "
+            "nothing. --previous --replacing RELEASE returns live to the previous "
+            "release recorded in the data dir, with no source and nothing built "
+            f"(exits {EXIT_NOT_LIVE} when live is not RELEASE, {EXIT_NO_PREVIOUS} "
+            "when there is no usable previous release). The result of a live "
+            "install or promotion holds the command that does it. Prints a JSON "
+            "result on stdout. Exits "
             f"{EXIT_NO_SOURCE} when no usable source resolves, "
             f"{EXIT_INSTALL_FAILED} when the build or verification fails, "
             f"{EXIT_INSTALLER_ERROR} when the installer errors for another reason."
@@ -157,6 +171,19 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         metavar="TEXT",
         help="With --promote: the build that was run on the channel's release "
         "before promoting. Recorded in the result and not run or checked.",
+    )
+    parser.add_argument(
+        "--previous",
+        action="store_true",
+        help="Switch the live release back to the previous one; needs --replacing. "
+        "Builds nothing and reads no source.",
+    )
+    parser.add_argument(
+        "--replacing",
+        default=None,
+        metavar="RELEASE",
+        help="With --previous: the release to take away from live, as a release id "
+        "or a full commit. Nothing changes when it is not the live release.",
     )
     parser.add_argument(
         "--config-root",
@@ -263,14 +290,6 @@ def read_plan(argv: list[str]) -> dict[str, str]:
     return plan
 
 
-def _live_release(data_dir: str) -> str | None:
-    live = Path(data_dir) / "venv"
-    if not live.is_symlink():
-        return None
-    target = str(Path(str(live.readlink())))
-    return target[len("venvs/"):] if target.startswith("venvs/") else None
-
-
 def _result(
     *,
     previous: str | None,
@@ -298,23 +317,6 @@ def _result(
         out["reason"] = reason
     out.update(extra or {})
     return out
-
-
-def _release_commit(data_dir: str, release: str | None) -> str | None:
-    """The full source commit recorded in release *release*, or None when the
-    release has no usable record (editable, no git metadata, missing)."""
-    if not release:
-        return None
-    record = Path(data_dir) / "venvs" / release / _SOURCE_COMMIT_FILE
-    try:
-        lines = record.read_text().splitlines()
-    except OSError:
-        return None
-    for line in lines:
-        key, sep, value = line.partition("=")
-        if sep and key == "commit" and value and value != "unknown":
-            return value
-    return None
 
 
 def _is_older_commit(source: Path, promoted: str | None, replaced: str | None) -> bool | None:
@@ -354,8 +356,45 @@ def _check_promote_usage(args: argparse.Namespace) -> None:
         raise UpdateError("--build is only meaningful with --promote", EXIT_USAGE)
 
 
+def _check_restore_usage(args: argparse.Namespace) -> None:
+    if not args.previous:
+        if args.replacing is not None:
+            raise UpdateError("--replacing is only meaningful with --previous", EXIT_USAGE)
+        return
+    if args.replacing is None or not args.replacing.strip():
+        raise UpdateError(
+            "--previous needs --replacing RELEASE naming the release to take away "
+            "from live (a release id or a full commit)",
+            EXIT_USAGE,
+        )
+    for flag, value in (
+        ("--source", args.source), ("--channel", args.channel), ("--promote", args.promote)
+    ):
+        if value is not None:
+            raise UpdateError(f"--previous and {flag} cannot be combined", EXIT_USAGE)
+
+
+def _run_restore(args: argparse.Namespace) -> tuple[int, dict]:
+    try:
+        data_dir = resolve_data_dir(args.data_dir, env=os.environ)
+    except DataDirError as exc:
+        raise UpdateError(str(exc), EXIT_INSTALLER_ERROR) from exc
+    return EXIT_OK, restore_previous(data_dir, args.replacing.strip(), dry_run=args.dry_run)
+
+
 def run_update(args: argparse.Namespace) -> tuple[int, dict | None]:
+    _check_restore_usage(args)
     _check_promote_usage(args)
+    if args.previous:
+        return _run_restore(args)
+    code, result = _run_install(args)
+    went_live = result.get("promotion") or result.get("channel") == LIVE_CHANNEL
+    if went_live and not result["dry_run"]:
+        result.update(restore_command_fields(result["data_dir"]))
+    return code, result
+
+
+def _run_install(args: argparse.Namespace) -> tuple[int, dict]:
     try:
         channel = None if args.promote else resolve_channel(
             args.channel, config_root=args.config_root, env=os.environ
