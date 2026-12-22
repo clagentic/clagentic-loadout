@@ -193,6 +193,10 @@ for part in mode.split(","):
         case("each_override_once", sum(e.startswith(b"EXAMPLE_ONE=") for e in raw) == 1
              and sum(e.startswith(b"EXAMPLE_EMPTY=") for e in raw) == 1)
         case("path_and_tmpdir_untouched", os.environ["TMPDIR"] != "value-one" and "PATH" in os.environ)
+    elif part in ("xdg", "xdgov"):
+        names = ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+        seen = {name: os.environ[name] for name in names if name in os.environ}
+        case("only_an_override_is_seen", seen == ({"XDG_DATA_HOME": "value-one"} if part == "xdgov" else {}))
 write_report()
 '''
 
@@ -205,6 +209,11 @@ WRITE_REFUSED = (
     "    sys.exit(0)\n"
     "sys.exit(1)\n"
 )
+
+_CALLER_XDG = {
+    name: "/example/host/" + name.lower()
+    for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+}
 
 _ONE_CASE_JUNIT ='<testsuites><testsuite><testcase classname="c" name="t"/></testsuite></testsuites>'
 
@@ -522,6 +531,9 @@ def test_a_declared_cache_variable_is_a_cold_per_run_directory_and_an_undeclared
          ["EXAMPLE_ONE", "EXAMPLE_EMPTY"], {}),
         # The supervisor's handoff variable, set by the caller and with no --env, applies nothing.
         ([], "host", False, [], {"CLAGENTIC_LOADOUT_TEST_ENV_OVERRIDES": '{"EXAMPLE_ONE": "value-one"}'}),
+        # XDG directories inherited from the caller would lead back into the host's home; an override still applies.
+        (["--isolated-home"], "isolated", True, [], _CALLER_XDG),
+        (["--isolated-home", "--env", "XDG_DATA_HOME=value-one"], "isolated", True, ["XDG_DATA_HOME"], _CALLER_XDG),
     ],
 )
 def test_isolated_home_and_env_overrides_reach_the_child_and_the_record_holds_names_only(
@@ -542,7 +554,10 @@ def test_isolated_home_and_env_overrides_reach_the_child_and_the_record_holds_na
     (home / ".clagentic" / "state").write_text("host state")
     for name, value in caller_env.items():
         monkeypatch.setenv(name, value)
-    modes = "home,envov" if expected_names else "home,noov" if caller_env else "home"
+    if caller_env.keys() >= _CALLER_XDG.keys():
+        modes = "home,xdgov" if expected_names else "home,xdg"
+    else:
+        modes = "home,envov" if expected_names else "home,noov" if caller_env else "home"
     keys = {"network": True} if network else {}
     repo = _probe_repo(tmp_path, modes, home_mode, **keys)
     launched: list[list[str]] = []

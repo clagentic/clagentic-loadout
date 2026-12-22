@@ -375,6 +375,8 @@ def parse_cache_env(value: object, where: str) -> tuple[str, ...]:
 ISOLATED_HOME_SUBDIR = "home"
 #: Commands load configuration and code from HOME, so only its owner may create entries; others may still enter.
 ISOLATED_HOME_MODE = 0o711
+#: Not inherited under an isolated HOME: each would lead a command back into the caller's real home.
+ISOLATED_HOME_DROPPED_ENV = ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
 
 
 def parse_env_override(text: str) -> tuple[str, str]:
@@ -649,7 +651,8 @@ def sandboxed_argv(
     *env_overrides* (names validated by ``parse_env_override``) are set on top of the
     child's environment, before the cache variables, so a declared cache directory
     still wins. With *isolated_home* HOME is a fresh empty directory under
-    ``out.work``, removed with it.
+    ``out.work``, removed with it, and the ``ISOLATED_HOME_DROPPED_ENV`` variables
+    are not inherited.
 
     The caller MUST start the returned command with ``start_new_session=True`` and
     stdin on ``/dev/null``: the flags no longer carry ``--new-session``, so the
@@ -660,6 +663,10 @@ def sandboxed_argv(
     environment = dict(os.environ if child_env is None else child_env)
     host_work = str(out.work)
     environment["TMPDIR"] = host_work
+    if isolated_home:
+        # Before the overrides are set, so an override of one of these still applies.
+        for name in ISOLATED_HOME_DROPPED_ENV:
+            environment.pop(name, None)
     environment.update(env_overrides or {})
     if isolated_home:
         environment["HOME"] = _isolated_home_setup(out)
