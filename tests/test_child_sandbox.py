@@ -118,11 +118,12 @@ elif mode == "symlink":
     sys.exit(0)
 elif mode == "tmpdir":
     case("tmpdir_is_output_dir", os.environ.get("TMPDIR") == os.path.dirname(junit))
-elif mode in ("dropped", "abs-tmp"):
+elif mode in ("dropped", "dropped-at-once", "abs-tmp"):
     import tempfile
-    if mode == "dropped":
+    if mode != "abs-tmp":
         os.setgid(65534)
         os.setuid(65534)
+    if mode == "dropped":
         # The runner samples process owners at intervals; a real test run outlives one.
         time.sleep(0.5)
     with tempfile.TemporaryDirectory() as scratch:
@@ -147,6 +148,22 @@ elif mode == "cache":
     else:
         case("callers_value_unchanged", value == caller)
         case("write_outside_the_work_dir_refused", create_refused(value))
+elif mode == "late-writer":
+    child = os.fork()
+    if child == 0:
+        # Long enough for every sampling interval to have backed off to its ceiling.
+        time.sleep(0.5)
+        os.setgid(65534)
+        os.setuid(65534)
+        case("written_by_a_descendant", True)
+        try:
+            write_report()
+        except SystemExit:
+            pass
+        time.sleep(0.05)
+        os._exit(0)
+    os.waitpid(child, 0)
+    sys.exit(0)
 elif mode == "foreign":
     with open(junit, "w") as handle:
         handle.write("<testsuites><testsuite><testcase classname='probe' name='x'/></testsuite></testsuites>")
@@ -264,6 +281,10 @@ def test_the_child_gets_the_output_directory_as_its_temp_directory(
             "dropped",
             marks=pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller"),
         ),
+        pytest.param(
+            "dropped-at-once",
+            marks=pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller"),
+        ),
         "abs-tmp",
     ],
 )
@@ -275,9 +296,33 @@ def test_a_command_that_drops_to_an_unprivileged_user_still_yields_a_report(
     assert code == exits.EXIT_OK, (err, summary.get("problem"))
     assert summary["counts"] == {"collected": 2, "passed": 2, "failed": 0, "skipped": 0}
     assert summary["report_verification"]["status"] == "verified"
-    if mode == "dropped":
+    if mode != "abs-tmp":
         assert 65534 in summary["report_verification"]["command_uids"]
     assert _listing(output_root()) == []
+
+
+# Bounded by its own deadline, so a killed test run leaves no load behind.
+_BUSY = "import time\nend = time.monotonic() + 600\nwhile time.monotonic() < end:\n    pass\n"
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller")
+def test_a_late_descendant_that_writes_the_report_as_another_user_is_seen_under_load(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _probe_repo(tmp_path, "late-writer")
+    load = [subprocess.Popen([sys.executable, "-c", _BUSY]) for _ in range(min(4, os.cpu_count() or 1))]
+    refused = []
+    try:
+        for repeat in range(50):
+            code, summary, err = _run(capsys, repo)
+            if code != exits.EXIT_OK or 65534 not in summary["report_verification"]["command_uids"]:
+                refused.append((repeat, code, summary.get("problem"), err))
+    finally:
+        for process in load:
+            process.kill()
+            process.wait()
+
+    assert refused == [], f"{len(refused)} of 50 refused"
 
 
 def test_a_checkout_under_tmp_stays_reachable_as_the_working_directory(
