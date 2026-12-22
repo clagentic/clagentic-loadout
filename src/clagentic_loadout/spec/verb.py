@@ -34,7 +34,9 @@ names it. The guidance section is the text the profile brief prints for a build 
 `seal` validates a finished draft, binds it to a branch head (--head, or the head
 of the repository at --repo-path), stores it as a content-addressed artifact under
 the specs root, and prints its hash with the copy to put in the pull request body.
-The copy is the artifact's own bytes. The sections the repo profile fills (class rules,
+The copy is one JSON object holding the spec hash, the acceptance criteria and the
+scope: what `show HASH --field acceptance_criteria --field scope` prints. The stored
+artifact is the record of the whole spec. The sections the repo profile fills (class rules,
 declared test commands, profile completeness) are taken from the profile of --repo-path
 at the bound head: a draft section that differs is replaced and named on stderr, the
 author's test plan is kept, and an invalid profile leaves the draft's sections with one
@@ -80,6 +82,7 @@ import argparse
 import datetime as dt
 import json
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from clagentic_loadout._version import get_version
@@ -129,6 +132,7 @@ EXIT_PROFILE_INVALID = 54
 EXIT_IO_FAILED = 55
 
 GUIDANCE_SOURCE = "profile brief, build role"
+_BODY_COPY_FIELDS = ("acceptance_criteria", "scope")
 _MAX_DRAFT_BYTES = 1024 * 1024
 
 
@@ -147,7 +151,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "loadout-spec -- the standard spec. `new` writes a draft for a role with the "
             "sections the repo profile can fill already filled, `seal` stores a finished "
             "draft as a content-addressed artifact bound to a branch head and prints its "
-            "hash and the pull request body copy, and `show` prints a sealed spec by hash "
+            "hash and the pull request body copy (the spec hash, acceptance_criteria and "
+            "scope), and `show` prints a sealed spec by hash "
             "after verifying it. A sealed spec is never edited: a change is a new draft "
             "that supersedes it, sealed again."
         ),
@@ -268,7 +273,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "seal",
         help="Seal a finished draft.",
         description="Validate a draft, bind it to a branch head, store it as an artifact, "
-        "and print its hash and the pull request body copy as one JSON object.",
+        "and print its hash and the pull request body copy as one JSON object. The copy "
+        "holds the spec hash, acceptance_criteria and scope.",
     )
     seal.add_argument("--file", required=True, help="The finished draft (JSON).")
     seal.add_argument(
@@ -736,23 +742,29 @@ def _seal(args: argparse.Namespace, root: Path, now: dt.datetime | None = None) 
                 "remedy_undecided": [entry["id"] for entry in undecided],
                 "call_sites_undisposed": unaddressed,
                 "removal_ledger_undisposed": unreplaced,
-                "pr_body_copy": sealed.data.decode("ascii"),
+                # Parsed from the stored bytes so nested key order matches `show`.
+                "pr_body_copy": _fields_text(
+                    sealed.spec_hash,
+                    model.parse_sealed(sealed.data, sealed.spec_hash),
+                    _BODY_COPY_FIELDS,
+                ),
             }
         )
     )
     return EXIT_OK
 
 
-def _selected_fields(stored: spec_store.StoredSpec, names: list[str]) -> dict[str, object]:
-    """``spec_hash`` and the top-level fields of the spec named in *names*."""
-    unknown = [name for name in names if name not in stored.doc]
+def _fields_text(spec_hash: str, doc: dict[str, object], names: Sequence[str]) -> str:
+    """One JSON line holding ``spec_hash`` and the top-level fields of *doc* named
+    in *names*. `show --field` and the pull request body copy are both this."""
+    unknown = [name for name in names if name not in doc]
     if unknown:
         raise SpecVerbError(
-            f"the spec {stored.spec_hash} has no field {', '.join(map(repr, unknown))}; "
-            f"its fields are: {', '.join(stored.doc)}",
+            f"the spec {spec_hash} has no field {', '.join(map(repr, unknown))}; "
+            f"its fields are: {', '.join(doc)}",
             EXIT_USAGE,
         )
-    return {"spec_hash": stored.spec_hash, **{name: stored.doc[name] for name in names}}
+    return json.dumps({"spec_hash": spec_hash, **{name: doc[name] for name in names}}) + "\n"
 
 
 def _show(args: argparse.Namespace, root: Path) -> int:
@@ -773,7 +785,7 @@ def _show(args: argparse.Namespace, root: Path) -> int:
         return EXIT_OK
     stored = _load(root, args.spec_hash, untrusted)
     if args.field:
-        text = json.dumps(_selected_fields(stored, args.field)) + "\n"
+        text = _fields_text(stored.spec_hash, stored.doc, args.field)
         if args.out is None:
             sys.stdout.write(text)
         else:

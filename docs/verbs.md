@@ -5127,11 +5127,12 @@ name is the sha256 of exactly those bytes, so the name proves the content. Becau
 `head_sha` and `sealed_at` are part of the content, the hash is bound to the head the
 spec was sealed at: the same draft sealed at another head is another hash.
 
-The pull request body carries a copy: `pr_body_copy` in the `seal` output is the
-artifact's own bytes, unchanged, so a reader can compare the body to `loadout-spec
-show HASH` byte for byte. Put it in the body as a fenced block (the fence is outside
-the copy) and state the hash beside it. The artifact, not the body copy, is the
-record: a spec is not a committed file.
+The pull request body carries a copy: `pr_body_copy` in the `seal` output is one JSON
+object holding `spec_hash`, `acceptance_criteria` and `scope`. It is what `loadout-spec
+show HASH --field acceptance_criteria --field scope` prints, so a reader can compare the
+body to that output. Put it in the body as a fenced block (the fence is outside the
+copy) and state the hash beside it. The stored artifact, not the body copy, is the
+record of the whole spec: a spec is not a committed file.
 
 The specs root is, in order: the `CLAGENTIC_LOADOUT_SPECS_DIR` environment variable,
 the user-level `specs.dir` setting, then `<user config root>/state/specs`. It is the

@@ -71,8 +71,8 @@ class SealedSpec:
 
 
 def canonical_bytes(doc: dict[str, Any]) -> bytes:
-    """The canonical serialization of *doc*: the bytes that are hashed, stored
-    and copied into a pull request body."""
+    """The canonical serialization of *doc*: the bytes that are hashed and
+    stored."""
     return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
