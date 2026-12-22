@@ -559,8 +559,9 @@ def finish_run(
         problem = None
         # The wait has a budget of its own, shared by the host slot and the checkout
         # lock; the run's timeout starts counting when its prepare step or command does.
+        wait_started = time.monotonic()
         deadline = (
-            None if prepared.lock_wait_seconds is None else time.monotonic() + prepared.lock_wait_seconds
+            None if prepared.lock_wait_seconds is None else wait_started + prepared.lock_wait_seconds
         )
         try:
             if prepared.host_slots:
@@ -574,8 +575,8 @@ def finish_run(
                 host_waited_seconds = exc.waited
             else:
                 waited_seconds = exc.waited
-            # The budget is shared, so the wait that used it is the whole of it.
-            total_waited = host_waited_seconds + waited_seconds
+            # Measured as the budget is: the two waits leave out the time between them.
+            total_waited = time.monotonic() - wait_started
             lock_wait_expired = {
                 "scope": exc.scope,
                 "waited_seconds": round(total_waited, 3),

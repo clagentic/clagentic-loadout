@@ -199,9 +199,10 @@ slot and the checkout lock. `0` means no bound. A value that is not a number of 
 or more is refused (exit `1`) with the value and its source named; nothing is run or recorded. A run
 whose wait passes a configured budget never started: it ends `not_started` (exit `73`, `counts`
 zero), not `timed_out`, with `problem` saying the tests were not run and naming the lock scope and
-the total seconds waited across both locks, and `lock_wait` recording `{scope, waited_seconds,
+the total seconds waited, and `lock_wait` recording `{scope, waited_seconds,
 host_waited_seconds, checkout_waited_seconds, budget_seconds, holders}` (`scope` the lock whose wait
-ran out, `waited_seconds` the total, the holders last seen). Every gate that requires a `complete` run treats it as not passing.
+ran out, `waited_seconds` the time from the start of the wait to its expiry, which includes the time
+between the two locks and so can exceed the two parts added, the holders last seen). Every gate that requires a `complete` run treats it as not passing.
 
 - **Per checkout.** The lock is keyed by the resolved repository root and held from the start
   of the prepare step until the test command ends (the test command alone when no prepare is
