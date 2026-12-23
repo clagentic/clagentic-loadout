@@ -586,3 +586,54 @@ class TestRecordedBlocksMatchedIndividually:
         evaluated[1] = {**evaluated[1], "message": "other"}
 
         assert len(unmatched_recorded_blocks([self._block_entry()], computed, evaluated)) == 1
+
+
+_WITHHELD_OPEN = {"dropped": 0, "open": 1}
+
+
+def _clean_fence_that_withholds_open() -> str:
+    """A CLEAN fence with a clean status that withholds one as open, which the
+    builder refuses to make, so it is written by hand."""
+    body = _fence("CLEAN", findings=[], withheld={"dropped": 1, "open": 0})
+    return body.replace('"open": 0', '"open": 1')
+
+
+#: (id, fence, gate keys, dispositions at the base). Without the number each of
+#: these but the last would pass or be judged by something else.
+WITHHELD_ROWS = [
+    ("a-disposition-clears-every-listed-finding",
+     lambda: _fence("BLOCKED", findings=[_finding()], withheld=_WITHHELD_OPEN),
+     {}, _disposition_file()),
+    ("degraded-and-allowed",
+     lambda: _fence("DEGRADED", findings=[], withheld=_WITHHELD_OPEN),
+     {"evaluator": {"allow_degraded": {NAME: True}}}, None),
+    ("records-clean-and-states-clean", _clean_fence_that_withholds_open, {}, None),
+    ("nothing-listed",
+     lambda: _fence("BLOCKED", findings=[], withheld=_WITHHELD_OPEN), {}, None),
+]
+
+
+@pytest.mark.parametrize(
+    "fence,gate,dispositions", [r[1:] for r in WITHHELD_ROWS], ids=[r[0] for r in WITHHELD_ROWS]
+)
+def test_a_fence_that_withholds_one_as_open_refuses_whatever_else_would_clear_it(
+    tmp_path, capsys, fence, gate, dispositions
+):
+    repo = _repo(tmp_path, dispositions=dispositions, **gate)
+
+    run = _merge([_comment(1, fence())], repo, capsys)
+
+    assert run.code == verb.EXIT_GATE_RESULT_BLOCKED, run.err
+    assert "comment #1" in run.err and "withholds 1 candidate(s) as open" in run.err
+
+
+def test_a_later_head_that_withholds_nothing_as_open_is_not_refused_for_the_earlier_one(
+    tmp_path, capsys
+):
+    repo = _repo(tmp_path)
+    earlier = _fence("BLOCKED", findings=[], head=OTHER_HEAD, withheld=_WITHHELD_OPEN, opened=[])
+    later = _fence("CLEAN", findings=[], withheld={"dropped": 1, "open": 0})
+
+    run = _merge([_comment(1, earlier), _comment(2, later)], repo, capsys)
+
+    assert run.code == verb.EXIT_OK, run.err

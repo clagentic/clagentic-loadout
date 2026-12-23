@@ -280,6 +280,12 @@ class TestClearanceThatClearsNothing:
         code, _ = _gate(platform, comments, repo, capsys)
         assert code == BLOCKED
 
+    def test_a_clearance_of_a_fence_that_withholds_one_as_open(self, platform, repo, capsys):
+        blocked = _blocked(withheld={"dropped": 0, "open": 1})
+        code, err = _gate(platform, _comments(blocked, _clearing(_claim())), repo, capsys)
+        assert code == BLOCKED
+        assert "withholds 1 candidate(s) as open" in err
+
     def test_one_of_two_findings_cleared(self, platform, repo, capsys):
         comments = _comments(_blocked(FINDING, OTHER), _clearing(_claim()))
         code, _ = _gate(platform, comments, repo, capsys)

@@ -82,6 +82,16 @@ fence_schema_version 3 fence adds:
                                          that removes it, and the gate ignores
                                          both
 
+WITHHELD field records candidates the reviewer kept out of the comment, and is
+what a fence_schema_version 11 fence adds. It holds two counts and nothing else:
+
+  withheld          {dropped, open}      how many candidates were withheld as
+                                         ruled out, and how many as held to be
+                                         real. A merge gate refuses a fence whose
+                                         open count is not zero.
+
+It is left out when both are zero.
+
 They are present together or not at all (policy_base_sha excepted). A fence at
 version 1 or 2 carries none of them and reads as NOT EVALUATED: its
 review_status was asserted by the poster, not computed.
@@ -186,6 +196,11 @@ PASSES_FENCE_SCHEMA_VERSION = 9
 #: neither stamps what it always did.
 DROPPED_READ_FENCE_SCHEMA_VERSION = 10
 
+#: Version stamped on a fence that carries the withheld counts. A superset of
+#: version 10: a reader below it refuses the unknown key, so it cannot read a
+#: verdict that holds a withheld candidate open as one that holds nothing.
+WITHHELD_FENCE_SCHEMA_VERSION = 11
+
 #: THE definition of the fence versions a reader accepts, and the one place a
 #: new version is added: one step constant above, one entry here. The fence
 #: regex below is derived from it; the review-result schema's enum and the
@@ -202,6 +217,7 @@ FENCE_SCHEMA_VERSIONS = (
     CLASS_FENCE_SCHEMA_VERSION,
     PASSES_FENCE_SCHEMA_VERSION,
     DROPPED_READ_FENCE_SCHEMA_VERSION,
+    WITHHELD_FENCE_SCHEMA_VERSION,
 )
 
 KEY_FENCE_SCHEMA_VERSION = "fence_schema_version"
@@ -229,6 +245,11 @@ KEY_READ_AT = "read_at"
 KEY_PROVEN = "proven"
 DROPPED_READ_KEYS = (KEY_READ_AT, KEY_PROVEN)
 KEY_RESOLVED = "resolved"
+KEY_WITHHELD = "withheld"
+#: The two states a candidate is withheld in, and the keys of the fence's counts.
+WITHHELD_DROPPED = "dropped"
+WITHHELD_OPEN = "open"
+WITHHELD_STATES = (WITHHELD_DROPPED, WITHHELD_OPEN)
 KEY_OUTSIDE_RANGE = "outside_range"
 KEY_RANGE = "range"
 KEY_ENGINES = "engines"
@@ -302,6 +323,7 @@ EVIDENCE_KEYS = (
     *EVALUATION_KEYS,
     *SPEC_KEYS,
     KEY_DOCS_ONLY,
+    KEY_WITHHELD,
 )
 
 RANGE_BASIS_BASE_HEAD = "base..head"
@@ -368,6 +390,9 @@ class FindingsState:
     #: The sealed spec the review ran against, when the fence says so. Read only
     #: to find the spec for a notice; the gate never reads it.
     spec_hash: str | None = None
+    #: How many candidates the reviewer withheld as open: counted against the
+    #: verdict and not shown. The merge gate refuses on any.
+    withheld_open: int = 0
 
     @property
     def evaluated(self) -> bool:
@@ -628,6 +653,16 @@ def _normalize_stability(value: Any) -> dict[str, Any]:
     return {KEY_PASSES_TOTAL: total, KEY_STABLE: value[KEY_STABLE], KEY_SEEN_IN_SOME_PASSES: partial}
 
 
+def _normalize_withheld(value: Any) -> dict[str, int]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{KEY_WITHHELD} must be a JSON object, got {type(value).__name__}")
+    _exact_keys(value, WITHHELD_STATES, KEY_WITHHELD)
+    return {
+        state: _count(value.get(state), f"{KEY_WITHHELD}.{state}", at_least=0)
+        for state in WITHHELD_STATES
+    }
+
+
 def normalize_findings_state(
     raw: Mapping[str, Any] | None, *, head_sha: str, review_status: str
 ) -> dict[str, Any]:
@@ -785,6 +820,16 @@ def normalize_findings_state(
         out[KEY_FENCE_SCHEMA_VERSION] = PASSES_FENCE_SCHEMA_VERSION
     if any(key in entry for entry in out.get(KEY_DROPPED, ()) for key in DROPPED_READ_KEYS):
         out[KEY_FENCE_SCHEMA_VERSION] = DROPPED_READ_FENCE_SCHEMA_VERSION
+    if KEY_WITHHELD in raw:
+        counts = _normalize_withheld(raw[KEY_WITHHELD])
+        if counts[WITHHELD_OPEN] and review_status == "clean":
+            raise ValueError(
+                f"{KEY_WITHHELD} holds {counts[WITHHELD_OPEN]} candidate(s) open on a clean "
+                "verdict; a verdict that holds one open is blocking"
+            )
+        if any(counts.values()):
+            out[KEY_WITHHELD] = counts
+            out[KEY_FENCE_SCHEMA_VERSION] = WITHHELD_FENCE_SCHEMA_VERSION
     return out
 
 
@@ -1123,7 +1168,13 @@ def state_from_fence(data: Mapping[str, Any]) -> FindingsState:
             if isinstance(data.get(KEY_SPEC_HASH), str) and _SPEC_HASH_RE.match(data[KEY_SPEC_HASH])
             else None
         ),
+        withheld_open=_withheld_open(data.get(KEY_WITHHELD)),
     )
+
+
+def _withheld_open(value: Any) -> int:
+    count = value.get(WITHHELD_OPEN) if isinstance(value, Mapping) else None
+    return int(count) if isinstance(count, (int, float)) and count > 0 else 0
 
 
 def _resolved_ids(state: FindingsState) -> set[str]:
@@ -1282,6 +1333,11 @@ __all__ = [
     "VERDICT_OUTCOMES",
     "DROPPED_READ_FENCE_SCHEMA_VERSION",
     "DROPPED_READ_KEYS",
+    "KEY_WITHHELD",
+    "WITHHELD_DROPPED",
+    "WITHHELD_FENCE_SCHEMA_VERSION",
+    "WITHHELD_OPEN",
+    "WITHHELD_STATES",
     "KEY_DROPPED",
     "KEY_PROVEN",
     "KEY_READ_AT",

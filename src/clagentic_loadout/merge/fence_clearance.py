@@ -21,7 +21,8 @@ ALL of the following hold; each is checked from trusted input, and a doubtful ca
 leaves the fence in force, so this adds a way to clear a block and never weakens
 one the old way refused:
 
-  - it is an evaluated BLOCKED fence that lists the findings it held open;
+  - it is an evaluated BLOCKED fence that lists the findings it held open and
+    withholds no candidate as open;
   - EVERY finding it lists is cleared, and the latest word on it in this role's
     later fences at the head is a clearance, not a re-raise;
   - each clearance carries evidence (a non-blank reason), is for this head, and,
@@ -176,6 +177,8 @@ def _eligible(fence: ReviewerVerdict) -> bool:
         and state.verdict_outcome == OUTCOME_BLOCKED
         and state.evaluated_findings is not None
         and bool(state.findings_open)
+        # One withheld as open is in no list a clearance could answer.
+        and not state.withheld_open
     )
 
 

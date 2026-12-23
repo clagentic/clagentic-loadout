@@ -24,6 +24,8 @@ disposition it applied.
 
 Decision table, for the fence outcome F and the gate's own outcome G:
 
+  F withholds a candidate as open      refuse, naming the number; decided first,
+                                       from the fence alone, and nothing clears it
   F STALE, or G STALE                  refuse, naming the heads
   F CLEAN, G anything else             refuse, naming the difference (an expired
                                        entry, a policy base that moved, a
@@ -550,6 +552,16 @@ def _apply_decision_table(
     state = verdict.state
     label = reviewer_name.upper()
     where = f"comment #{verdict.comment_id} on PR #{verdict.pr_number}"
+
+    # Ahead of everything that could let the fence pass: a withheld candidate is
+    # in no list, so no disposition, ruling or allowance can be shown to cover it.
+    if state.withheld_open:
+        raise VerdictBlockingError(
+            f"{label} BLOCKED merge — verdict ({where}) withholds {state.withheld_open} "
+            f"candidate(s) as open. They are not listed, so no disposition, ruling or "
+            f"merge.evaluator.allow_degraded applies to them; this ends only with a review at a "
+            f"new head."
+        )
 
     if not state.evaluated:
         if evaluator.require_evaluated:

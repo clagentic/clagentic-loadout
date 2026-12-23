@@ -42,6 +42,26 @@ class TestNormalize:
         out = _normalize({"findings_open": [_finding()]})
         assert out["fence_schema_version"] == FENCE_SCHEMA_VERSION == 2
 
+    @pytest.mark.parametrize(
+        "counts,status",
+        [
+            ({"dropped": 1}, "blocking"),
+            ({"dropped": 1, "open": -1}, "blocking"),
+            ({"dropped": True, "open": 0}, "blocking"),
+            ({"dropped": 1, "open": 0, "files": ["a.py"]}, "blocking"),
+            ([1, 0], "blocking"),
+            ({"dropped": 0, "open": 1}, "clean"),
+        ],
+        ids=["a-count-missing", "negative", "not-an-integer", "another-key", "not-an-object",
+             "open-on-clean"],
+    )
+    def test_malformed_withheld_counts_are_refused(self, counts, status):
+        with pytest.raises(ValueError):
+            _normalize({"withheld": counts}, status=status)
+
+    def test_withheld_counts_that_are_both_zero_are_left_out(self):
+        assert _normalize({"withheld": {"dropped": 0, "open": 0}}) == {}
+
     def test_all_four_fields_round_trip(self):
         out = _normalize(
             {
