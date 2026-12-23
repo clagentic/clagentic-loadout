@@ -47,7 +47,14 @@ from clagentic_loadout.push.verify_run import (
 from clagentic_loadout.verdict_record.emit import emit_record
 from clagentic_loadout.verdict_record.record import KIND_PUSH_VERIFY, gate_name, utc_timestamp
 from clagentic_loadout.verdict_record.store import records_at_head, records_root
-from tests._repo_test_support import own_session_child_program, pid_is_gone, profile_text, wait_for_file
+from tests._repo_test_support import (
+    add_submodule,
+    edit_submodule,
+    own_session_child_program,
+    pid_is_gone,
+    profile_text,
+    wait_for_file,
+)
 from tests._support.push_verb import (  # noqa: F401  (fixtures reused, not redefined)
     RecordingTokenProvider as _RecordingTokenProvider,
     RefusingTokenProvider as _RefusingTokenProvider,
@@ -1315,6 +1322,12 @@ def _tracked_then_dirty(repo, remote) -> None:
     _dirty(repo, remote)
 
 
+def _tracked_then_hidden_submodule_change(repo, remote) -> None:
+    add_submodule(repo, repo.parent / "inner")
+    _track_upstream_at_head(repo)
+    edit_submodule("submodule.sub.ignore")(repo)
+
+
 def _tracked_then_committed(repo, remote) -> None:
     _commit_ahead(repo)
 
@@ -1447,13 +1460,14 @@ class TestReuseOfPassedRecords:
             ("wrong_tree", _tracked, (), 1, "ran"),
             ("missing_entry", _tracked, (), 1, "ran"),
             ("ok", _tracked_then_dirty, (), 0, "skipped_dirty_tree"),
+            ("ok", _tracked_then_hidden_submodule_change, (), 0, "skipped_dirty_tree"),
             ("ok", _tracked_then_committed, (), 1, "ran"),
             ("ok", _nothing, (), 1, "ran"),
             ("ok", _tracked, ("--skip-verify",), 0, "skipped_flag"),
         ],
         ids=[
             "reused", "failed-record", "other-repo", "other-head", "other-tree",
-            "missing-entry", "dirty-tree", "commits-ahead", "no-upstream", "skip-verify",
+            "missing-entry", "dirty-tree", "hidden-submodule-change", "commits-ahead", "no-upstream", "skip-verify",
         ],
     )
     def test_update_pr_path(
@@ -2044,6 +2058,14 @@ def _remove_hidden_untracked(repo) -> None:
     _git_out(repo, "config", "--unset", "status.showUntrackedFiles")
 
 
+def _restore_submodule(setting):
+    def undo(repo) -> None:
+        (repo / "sub" / "inner.txt").write_text("inner\n")
+        _git_out(repo, "config", "--unset", setting)
+
+    return undo
+
+
 #: What changes in the checkout under a real recorded run, and is put back before the
 #: second call: (when, the change, the undo, what the run's problem says or None for a
 #: run that stays clean).
@@ -2065,6 +2087,14 @@ _CHANGED_UNDER_RUN = {
     ),
     "untracked-file-hidden-by-the-repo-config": (
         "running", _add_hidden_untracked, _remove_hidden_untracked,
+        "uncommitted changes, seen after the command ended",
+    ),
+    "submodule-edit-while-queued-ignored-by-the-submodule-setting": (
+        "queued", edit_submodule("submodule.sub.ignore"), _restore_submodule("submodule.sub.ignore"),
+        "uncommitted changes, seen after the locks were taken",
+    ),
+    "submodule-edit-while-running-ignored-by-the-diff-setting": (
+        "running", edit_submodule("diff.ignoreSubmodules"), _restore_submodule("diff.ignoreSubmodules"),
         "uncommitted changes, seen after the command ended",
     ),
     "head-moved-by-a-commit": (
@@ -2108,6 +2138,8 @@ class TestDetachedRunOfAChangedCheckout(TestDetachedRecorded):
         self, monkeypatch, capsys, tmp_path, name
     ):
         when, change, undo, problem = _CHANGED_UNDER_RUN[name]
+        if name.startswith("submodule-"):
+            add_submodule(self.repo, tmp_path / "inner")
         (tmp_path / "bin" / "clagentic-loadout").write_text(
             _REAL_TEST_VERB.replace("{python}", sys.executable)
         )
@@ -2180,6 +2212,7 @@ _FILES_ENTRIES = {
     "dash-named-after-dashes": (["--", "-x.py"], ["-x.py"], verb.EXIT_OK),
     "no-file": ([], ["other.py"], verb.EXIT_VERIFY_FAILED),
     "dot-slash-path": (["./tests/a.py"], ["tests/a.py"], verb.EXIT_OK),
+    "env-value-is-not-a-file": (["tests/a.py", "--env", "EXAMPLE_ONE=x"], ["tests/a.py"], verb.EXIT_OK),
 }
 
 

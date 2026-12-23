@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from _repo_test_support import make_repo, profile_text
+from _repo_test_support import git, make_repo, profile_text
 
 from clagentic_loadout import child_sandbox, gate_verbs
 from clagentic_loadout.child_sandbox import (
@@ -38,7 +38,7 @@ from clagentic_loadout.push import verify_run
 from clagentic_loadout.push.verify_config import VerifyEntry
 from clagentic_loadout.repo_checks import exits as checks_exits
 from clagentic_loadout.repo_checks.verb import main as checks_main
-from clagentic_loadout.repo_test import exits, store
+from clagentic_loadout.repo_test import exits, locks, run_cmd, store
 from clagentic_loadout.repo_test.verb import main
 
 pytestmark = pytest.mark.real_child_sandbox
@@ -47,7 +47,7 @@ pytestmark = pytest.mark.real_child_sandbox
 # tried, so the verb's own parsed counts are the evidence; a case that did not go the
 # way the sandbox promises is written as a failure.
 PROBE = r'''
-import errno, os, socket, sys, time
+import errno, os, socket, stat, sys, time
 
 junit, mode, *args = sys.argv[1:]
 cases = []
@@ -170,6 +170,53 @@ elif mode == "foreign":
         handle.write("<testsuites><testsuite><testcase classname='probe' name='x'/></testsuite></testsuites>")
     os.chown(junit, 65534, 65534)
     sys.exit(0)
+# Per-run options; a comma-joined mode runs each part, so one command can check both.
+for part in mode.split(","):
+    if part == "home":
+        home = os.environ["HOME"]
+        isolated = args[0] != "host"
+        # Host state a test reads under ~/.clagentic passes on the host and must fail when isolated.
+        case("host_state_visible_" + args[0], os.path.exists(os.path.join(home, ".clagentic", "state")) != isolated)
+        if isolated:
+            case("home_is_empty", os.listdir(home) == [])
+            case("home_is_under_the_run_directory", home.startswith(os.environ["TMPDIR"] + "/"))
+            bits = stat.S_IMODE(os.stat(home).st_mode)
+            case("home_is_writable_by_its_owner_only", bits == 0o711 and not bits & 0o022)
+        if args[0] == "other-user":
+            child = os.fork()
+            if child == 0:
+                os.setgid(65534)
+                os.setuid(65534)
+                missing = created = None
+                try:
+                    os.chdir(home)
+                    os.stat("absent")
+                except OSError as exc:
+                    missing = exc.errno
+                try:
+                    os.close(os.open(os.path.join(home, "planted"), os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+                except OSError as exc:
+                    created = exc.errno
+                os._exit(0 if (missing, created) == (errno.ENOENT, errno.EACCES) else 1)
+            case("another_user_enters_but_cannot_create", os.waitpid(child, 0)[1] == 0)
+    elif part == "noov":
+        case("override_not_applied", "EXAMPLE_ONE" not in os.environ)
+    elif part == "envov":
+        case("override_set", os.environ.get("EXAMPLE_ONE") == "value-one")
+        case("empty_override_set", os.environ.get("EXAMPLE_EMPTY") == "")
+        # The detached supervisor's handoff variable must not reach the child, and each
+        # override is in the child's own environment exactly once.
+        case("handoff_variable_absent", "CLAGENTIC_LOADOUT_TEST_ENV_OVERRIDES" not in os.environ)
+        raw = open("/proc/self/environ", "rb").read().split(b"\0")
+        case("each_override_once", sum(e.startswith(b"EXAMPLE_ONE=") for e in raw) == 1
+             and sum(e.startswith(b"EXAMPLE_EMPTY=") for e in raw) == 1)
+        case("path_and_tmpdir_untouched", os.environ["TMPDIR"] != "value-one" and "PATH" in os.environ)
+    elif part in ("xdg", "xdgov"):
+        names = ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+                 "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+        seen = {name: os.environ[name] for name in names if name in os.environ}
+        overridden = ("XDG_DATA_HOME", "XDG_RUNTIME_DIR") if part == "xdgov" else ()
+        case("only_an_override_is_seen", seen == dict.fromkeys(overridden, "value-one"))
 write_report()
 '''
 
@@ -182,6 +229,14 @@ WRITE_REFUSED = (
     "    sys.exit(0)\n"
     "sys.exit(1)\n"
 )
+
+_CALLER_XDG = {
+    name: "/example/host/" + name.lower()
+    for name in (
+        "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+    )
+}
 
 _ONE_CASE_JUNIT ='<testsuites><testsuite><testcase classname="c" name="t"/></testsuite></testsuites>'
 
@@ -221,8 +276,8 @@ def _probe_repo(tmp_path: Path, mode: str, *args: str, **test_keys: object) -> P
     return repo
 
 
-def _run(capsys: pytest.CaptureFixture[str], repo: Path) -> tuple[int, dict, str]:
-    code = main(["run", "full", "--repo-root", str(repo)])
+def _run(capsys: pytest.CaptureFixture[str], repo: Path, *extra: str) -> tuple[int, dict, str]:
+    code = main(["run", "full", "--repo-root", str(repo), *extra])
     out = capsys.readouterr()
     return code, (json.loads(out.out) if out.out.strip() else {}), out.err
 
@@ -486,6 +541,151 @@ def test_a_declared_cache_variable_is_a_cold_per_run_directory_and_an_undeclared
     assert match is not None, report
     assert not Path(match.group(1)).exists(), "the cache directory outlived the run"
     assert _listing(output_root()) == []
+
+
+@pytest.mark.parametrize("detach", [False, True])
+@pytest.mark.parametrize("network", [False, True])
+@pytest.mark.parametrize(
+    ("options", "home_mode", "expected_isolated", "expected_names", "caller_env"),
+    [
+        (["--isolated-home"], "isolated", True, [], {}),
+        pytest.param(
+            ["--isolated-home"], "other-user", True, [], {},
+            marks=pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller"),
+        ),
+        ([], "host", False, [], {}),
+        (["--isolated-home", "--env", "EXAMPLE_ONE=value-one", "--env", "EXAMPLE_EMPTY="], "isolated", True,
+         ["EXAMPLE_ONE", "EXAMPLE_EMPTY"], {}),
+        # The supervisor's handoff variable, set by the caller and with no --env, applies nothing.
+        ([], "host", False, [], {"CLAGENTIC_LOADOUT_TEST_ENV_OVERRIDES": '{"EXAMPLE_ONE": "value-one"}'}),
+        # XDG and session variables of the caller would lead back into the host's state; an override still applies.
+        (["--isolated-home"], "isolated", True, [], _CALLER_XDG),
+        (["--isolated-home", "--env", "XDG_DATA_HOME=value-one", "--env", "XDG_RUNTIME_DIR=value-one"],
+         "isolated", True, ["XDG_DATA_HOME", "XDG_RUNTIME_DIR"], _CALLER_XDG),
+    ],
+)
+def test_isolated_home_and_env_overrides_reach_the_child_and_the_record_holds_names_only(
+    tmp_path: Path,
+    reports: Path,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    options: list[str],
+    home_mode: str,
+    expected_isolated: bool,
+    expected_names: list[str],
+    caller_env: dict[str, str],
+    network: bool,
+    detach: bool,
+) -> None:
+    (home / ".clagentic").mkdir()
+    (home / ".clagentic" / "state").write_text("host state")
+    for name, value in caller_env.items():
+        monkeypatch.setenv(name, value)
+    if caller_env.keys() >= _CALLER_XDG.keys():
+        modes = "home,xdgov" if expected_names else "home,xdg"
+    else:
+        modes = "home,envov" if expected_names else "home,noov" if caller_env else "home"
+    keys = {"network": True} if network else {}
+    repo = _probe_repo(tmp_path, modes, home_mode, **keys)
+    launched: list[list[str]] = []
+    real_run_command = run_cmd.run_command
+
+    def recording_run_command(argv: list[str], *args: object, **kwargs: object) -> object:
+        launched.append(list(argv))
+        return real_run_command(argv, *args, **kwargs)
+
+    monkeypatch.setattr(run_cmd, "run_command", recording_run_command)
+
+    if detach:
+        # The supervisor is a fresh interpreter; it needs the import path pytest has.
+        src = str(Path(__file__).resolve().parents[1] / "src")
+        monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH", "")])))
+        code, started, err = _run(capsys, repo, "--detach", *options)
+        assert code == exits.EXIT_OK, err
+        assert started["isolated_home"] is expected_isolated and started["env_overrides"] == expected_names
+        assert main(["report", started["run_id"], "--wait", "120"]) == exits.EXIT_OK
+        summary = json.loads(capsys.readouterr().out)
+        code = exits.EXIT_OK if summary["state"] == "complete" else exits.EXIT_UNRUNNABLE
+    else:
+        code, summary, err = _run(capsys, repo, *options)
+        assert launched and not any("value-one" in part for argv in launched for part in argv)
+
+    assert code == exits.EXIT_OK, (summary.get("problem"), summary.get("failing_id_count"))
+    assert summary["counts"]["failed"] == 0 and summary["counts"]["passed"] >= 1
+    assert summary["isolated_home"] is expected_isolated and summary["env_overrides"] == expected_names
+    stored = "".join(p.read_bytes().decode(errors="replace") for p in reports.rglob("*") if p.is_file())
+    assert "value-one" not in stored
+    assert _listing(output_root()) == [], "the output directory outlived the run"
+
+
+def test_a_test_that_reads_host_state_under_home_fails_when_the_home_is_isolated(
+    tmp_path: Path, reports: Path, home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / ".clagentic").mkdir()
+    (home / ".clagentic" / "state").write_text("host state")
+    repo = _probe_repo(tmp_path, "home", "host")
+
+    code, summary, _ = _run(capsys, repo)
+    assert code == exits.EXIT_OK and summary["counts"]["failed"] == 0
+
+    # The isolated run also pins how HOME is created: under the widest umask, before any chmod.
+    modes: list[tuple[int, int]] = []
+    real_chmod, real_setup = Path.chmod, child_sandbox._isolated_home_setup
+
+    def recording_chmod(path: Path, mode: int) -> None:
+        created = stat.S_IMODE(path.stat().st_mode)
+        real_chmod(path, mode)
+        modes.append((created, stat.S_IMODE(path.stat().st_mode)))
+
+    def setup_under_the_widest_umask(out: OutputDir) -> str:
+        # Only the setup runs under it: the rest of a run is not what is measured here.
+        umask = os.umask(0)
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "chmod", recording_chmod)
+                return real_setup(out)
+        finally:
+            os.umask(umask)
+
+    monkeypatch.setattr(child_sandbox, "_isolated_home_setup", setup_under_the_widest_umask)
+    code, summary, _ = _run(capsys, repo, "--isolated-home")
+    assert code == exits.EXIT_TESTS_FAILED
+    assert summary["failing_id_count"] == 1, "the host-state case alone fails, as it would on a clean runner"
+    [(created, final)] = modes
+    assert not created & 0o022, f"group or others could write before the chmod: {created:04o}"
+    assert final == child_sandbox.ISOLATED_HOME_MODE
+
+
+@pytest.mark.usefixtures("processes_ended")
+def test_a_detached_run_with_options_whose_checkout_changes_while_it_waits_is_not_recorded_clean(
+    tmp_path: Path, reports: Path, home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / ".clagentic").mkdir()
+    (home / ".clagentic" / "state").write_text("host state")
+    repo = _probe_repo(tmp_path, "home,envov", "isolated")
+    # A run prepared clean, so that the later change is what makes it dirty.
+    git(repo, "add", "probe.py")
+    git(repo, "commit", "-q", "-m", "chore: add the probe")
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH", "")])))
+    options = ["--isolated-home", "--env", "EXAMPLE_ONE=value-one", "--env", "EXAMPLE_EMPTY="]
+    held = locks.Held()
+    locks.acquire_checkout(held, reports, repo.resolve(), None)
+    try:
+        code, started, err = _run(capsys, repo, "--detach", *options)
+        assert code == exits.EXIT_OK and started["dirty"] is False, err
+        (repo / "added.txt").write_text("new\n")
+    finally:
+        held.release()
+    assert main(["report", started["run_id"], "--wait", "120"]) == exits.EXIT_OK
+    summary = json.loads(capsys.readouterr().out)
+
+    # The probe ran with the options, and the run still says its tree was not the prepared one.
+    assert (summary["state"], summary["counts"]["failed"]) == ("complete", 0), summary.get("problem")
+    assert summary["isolated_home"] is True and summary["env_overrides"] == ["EXAMPLE_ONE", "EXAMPLE_EMPTY"]
+    assert summary["dirty"] is True
+    assert "uncommitted changes, seen after the locks were taken" in summary["problem"]
 
 
 def test_a_declared_cache_variable_overrides_a_passed_through_value_in_push_verification(
@@ -774,12 +974,14 @@ _CANARY_CHILD = (
 )
 
 
-@pytest.mark.parametrize("explicit_env", [False, True], ids=["caller-environment", "explicit-child-env"])
+@pytest.mark.parametrize("source", ["caller-environment", "explicit-child-env", "per-run-override"])
 def test_environment_values_reach_the_child_and_never_the_launchers_arguments(
-    monkeypatch: pytest.MonkeyPatch, explicit_env: bool
+    monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     canary_key, canary_value = "LOADOUT_CANARY_KEY", "canary-value-7f3a"
     child_env = {"PATH": os.environ["PATH"], canary_key: canary_value, "EMPTY_ONE": "", "SPACED": "a b\nc=d"}
+    explicit_env = source != "caller-environment"
+    overrides = {canary_key: child_env.pop(canary_key)} if source == "per-run-override" else {}
     if not explicit_env:
         for key, value in child_env.items():
             monkeypatch.setenv(key, value)
@@ -790,6 +992,7 @@ def test_environment_values_reach_the_child_and_never_the_launchers_arguments(
         out=out,
         network=False,
         child_env=child_env if explicit_env else None,
+        env_overrides=overrides,
     )
     proc = None
     try:
@@ -823,7 +1026,7 @@ def test_environment_values_reach_the_child_and_never_the_launchers_arguments(
         child_sandbox.close_args(argv)
         out.remove()
 
-    expected = {**(os.environ if not explicit_env else child_env), "TMPDIR": str(out.work)}
+    expected = {**(os.environ if not explicit_env else child_env), **overrides, "TMPDIR": str(out.work)}
     # PWD comes from the primitive's --chdir and LC_CTYPE from the interpreter's locale coercion.
     runtime_set = {"PWD", "LC_CTYPE"}
     expected = {k: v for k, v in expected.items() if k not in runtime_set}

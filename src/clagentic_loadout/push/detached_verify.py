@@ -123,7 +123,7 @@ START_TIMEOUT_SECONDS = 120
 LOCK_WAIT_SECONDS = START_TIMEOUT_SECONDS + 15
 _POLL_SECONDS = 0.2
 #: Options of `test run` that take a value, skipped when finding the mode.
-_VALUE_OPTIONS = frozenset({"--repo-root", "--base", "--timeout", "--expect-repo", "--expect-head"})
+_VALUE_OPTIONS = frozenset({"--repo-root", "--base", "--timeout", "--expect-repo", "--expect-head", "--env"})
 
 _STDERR_TAIL_CHARS = 400
 _DIGEST_LENGTH = 32
@@ -521,7 +521,10 @@ def resolve_entry(
         raise _refuse(entry, ctx, None, "not started", str(exc), retired=False) from exc
     digest = entry_digest(entry)
     path = _pointer_path(root, ctx, digest)
-    # Only the start gets these: they decide where the run is placed.
+    # Added for the start, where they decide where the run is placed. With the network off the
+    # test command inherits them too, as it gets its supervisor's whole environment (less the
+    # session variables under --isolated-home); with the network allowed it gets the allow list
+    # and what the test block's env_passthrough names.
     start_env = {**child_env, **{name: source[name] for name in PLACEMENT_ENV_VARS if name in source}}
     with _key_lock(path, entry, ctx):
         return _resolve_locked(entry, ctx, path, digest, reports, start_env)

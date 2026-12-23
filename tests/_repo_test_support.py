@@ -83,6 +83,29 @@ def git(repo: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
+def add_submodule(repo: Path, origin: Path) -> None:
+    """Commit a submodule `sub` of a new repository at *origin* into *repo*."""
+    origin.mkdir()
+    git(origin, "init", "-q")
+    (origin / "inner.txt").write_text("inner\n")
+    git(origin, "add", "inner.txt")
+    git(origin, "commit", "-q", "-m", "chore: inner")
+    # Git refuses a local clone for a submodule unless asked, here for this one call.
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(origin), "sub")
+    git(repo, "commit", "-q", "-m", "chore: add a submodule")
+
+
+def edit_submodule(setting: str):
+    """A change that edits the submodule `sub` under *setting* = all, which hides it
+    from a plain `git status`."""
+
+    def change(repo: Path) -> None:
+        git(repo, "config", setting, "all")
+        (repo / "sub" / "inner.txt").write_text("edited\n")
+
+    return change
+
+
 def profile_text(**test_keys: list[str] | str) -> str:
     runner = [sys.executable, "runner.py", "{junit}"]
     declared: dict[str, object] = {

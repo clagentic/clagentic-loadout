@@ -92,8 +92,9 @@ def tree_state(root: Path) -> tuple[str | None, bool | None]:
     """(head, dirty) of the work tree at *root*: the full SHA of HEAD and whether it
     has uncommitted changes or untracked, unignored files. None for what cannot be
     read."""
-    # Asked for explicitly: status.showUntrackedFiles=no would hide them.
-    status = _git(root, "status", "--porcelain", "--untracked-files=normal")
+    # Asked for explicitly: the repository's own status.showUntrackedFiles would hide untracked
+    # files, and its submodule.<name>.ignore or diff.ignoreSubmodules a changed submodule.
+    status = _git(root, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")
     return current_head(root), None if status is None else status != ""
 
 

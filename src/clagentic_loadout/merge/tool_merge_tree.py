@@ -133,7 +133,9 @@ def unsafe_tree_reason(
         return f"its HEAD is detached, not on the base branch {base_branch!r}"
     else:
         return f"its current branch could not be read (git exit {head.returncode})"
-    status = _git(["status", "--porcelain", "--untracked-files=no"], cwd=tree)
+    # Submodules are asked for explicitly: the repository's submodule.<name>.ignore or
+    # diff.ignoreSubmodules would hide a changed one.
+    status = _git(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"], cwd=tree)
     if status.returncode != 0:
         return f"its status could not be read (git exit {status.returncode})"
     if status.stdout.strip():

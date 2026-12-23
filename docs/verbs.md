@@ -2693,10 +2693,11 @@ PR does not contain; in that case nothing runs, no `## Verification` section is 
 and one stderr line names both SHAs (checkout HEAD and PR head). If the PR head cannot be
 read, verification is skipped the same way (never run against an unconfirmed SHA). Commit
 SHAs may be 40-hex (SHA-1) or 64-hex (SHA-256 object format). On `--update-pr` a checkout
-with uncommitted changes (tracked, staged or unstaged, or untracked non-ignored files) is
+with uncommitted changes (tracked, staged or unstaged, untracked non-ignored files, or a
+changed submodule, whatever the repository's own submodule ignore settings say) is
 treated the same way: nothing runs, no section is appended, and one stderr line gives the
-number of dirty entries as `git status --short` shows them (an untracked directory is one
-entry), labels the tree `untracked-only` when every entry is untracked, and lists the first
+number of dirty entries as `git status --short --ignore-submodules=none` shows them (an
+untracked directory is one entry), labels the tree `untracked-only` when every entry is untracked, and lists the first
 five entries with an `and M more` tail. The create path is unchanged by this gate. With no
 body supplied, the `## Verification` section (or the skip notice) is still written: it is
 appended to the PR's existing body, never replacing it, whatever body-mode flag was given.
@@ -2787,7 +2788,8 @@ The run is started, and its store read, with the entry's child environment (`env
 applies), so name `CLAGENTIC_LOADOUT_TEST_REPORTS_DIR` there when it is overridden. The start also
 gets `CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`, each
 only when set, so that the run is [placed](repo-test.md#starting-a-detached-supervisor-in-its-own-scope)
-as for any other `--detach`.
+as for any other `--detach`. An entry with `--isolated-home` keeps the last two from the
+[test command](repo-test.md#per-run-home-and-environment); the start still gets them.
 
 The next call reads the run through the test store:
 
@@ -3658,9 +3660,10 @@ repo needs it.
 **A checkout that is not clean on the base branch is never moved.** The sync above
 (`git checkout --detach`, then `git checkout -B <base>`) applies only when
 `--repo-path` is on the PR's base branch with no changes to tracked files
-(`git status --porcelain --untracked-files=no` empty); a clean checkout keeps today's
-behavior, including ending on the base branch at the merged commit. When it is on any
-other branch, is detached, or has tracked changes, `loadout-merge` and
+(`git status --porcelain --untracked-files=no --ignore-submodules=none` empty, so a changed
+submodule counts whatever the repository's own submodule ignore settings say); a clean
+checkout keeps today's behavior, including ending on the base branch at the merged commit.
+When it is on any other branch, is detached, or has tracked changes, `loadout-merge` and
 `loadout-post-merge` only fetch the merged commit and run the steps in a tool-owned
 detached `git worktree` of the same repository at the merged commit, under the merge
 trees directory (`CLAGENTIC_LOADOUT_MERGE_TREES_DIR`, then user config

@@ -1527,8 +1527,10 @@ def _dirty_tree(project_root: Path) -> DirtyTree | None:
     the state could not be read, which callers must not treat as clean."""
     import subprocess
 
+    # Submodules are asked for explicitly: the repository's submodule.<name>.ignore or
+    # diff.ignoreSubmodules would hide a changed one.
     probe = subprocess.run(
-        ["git", "status", "--porcelain", "--untracked-files=normal"],
+        ["git", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"],
         cwd=str(project_root), capture_output=True, text=True,
     )
     if probe.returncode != 0:
