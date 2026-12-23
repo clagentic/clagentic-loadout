@@ -803,9 +803,9 @@ def _credentialed_git_env(
 def _private_route(
     remote: str, *, push: bool, action: str, git_cwd: Path | None, temp_parent: str | None
 ) -> tuple[private_repo.Settings | None, tuple[str, ...]]:
-    """(settings, approved URLs) when this call uses the private repository;
+    """(settings, approved URLs) when this call uses a private repository;
     (None, ()) when the setting is off; (None, local URLs) when it is on and the
-    approved destinations are local, which get no credential."""
+    approved destinations are local, which run as without the setting."""
     settings = private_repo.load_settings()
     if not settings.enabled:
         return None, ()
@@ -815,12 +815,55 @@ def _private_route(
         return None, urls
     private_repo.require_supported_git(git_cwd)
     private_repo.announce(action, private=True)
+    private_repo.Checkout(git_cwd, _env_factory(temp_parent=temp_parent)).note_transport_settings()
     return settings, urls
 
 
 def _env_factory(*, temp_parent: str | None, force_trace: bool = False):
-    """What the private repository builds each command's environment with."""
+    """Builds the environment of one git command of the private path."""
     return lambda token: _credentialed_git_env(token, force_trace=force_trace, temp_parent=temp_parent)
+
+
+def _push_one_address(
+    open_repo,
+    checkout: private_repo.Checkout,
+    env_for,
+    remote: str,
+    url: str,
+    branch: str,
+    tip: str | None,
+    token: str,
+    *,
+    dry_run: bool,
+    verbose: bool,
+) -> tuple[subprocess.CompletedProcess, bool]:
+    """Read the remote's current commit, run the pre-push hook, push. Returns the
+    outcome of the last step run, and whether that step was the push itself."""
+    if tip is not None:
+        with open_repo() as repo, env_for(token) as env:
+            listing = repo.ls_remote(env, url, branch)
+        # 2: the remote has no such branch, which is not a failure.
+        if listing.returncode not in (0, 2):
+            return listing, False
+        remote_oid = next(
+            (
+                line.split("\t")[0]
+                for line in listing.stdout.splitlines()
+                if line.endswith(f"\trefs/heads/{branch}")
+            ),
+            None,
+        )
+        hook = checkout.run_pre_push_hook(remote, url, branch, tip, remote_oid)
+        if hook is not None and hook.returncode != 0:
+            # What `git push` itself ends with when its hook refuses.
+            refused = f"{hook.stderr}\n{_PUSH_FAILURE_SUMMARY_MARKER} to '{url}'\n"
+            return subprocess.CompletedProcess(hook.args, 1, hook.stdout, refused), False
+    # Each push address gets its own private repository, prepared right before its push.
+    with open_repo() as repo:
+        if tip is not None:
+            repo.set_branch(branch, tip)
+        with env_for(token) as env:
+            return repo.push(env, url, branch, dry_run=dry_run, verbose=verbose), True
 
 
 def _push_from_private_repo(
@@ -835,51 +878,51 @@ def _push_from_private_repo(
     verbose: bool,
     temp_parent: str | None,
 ) -> subprocess.CompletedProcess:
-    """One push per approved URL, as git does: read the remote's current commit,
-    run the pre-push hook, push. Returns the outcome shaped like the single
-    `git push` it stands for."""
+    """One push per approved URL, as git does. Returns the outcome shaped like
+    the single `git push` it stands for.
+
+    Raises GitPushError when a later address cannot be prepared after an earlier
+    one was already pushed to: that is a failed push, not a refusal."""
     env_for = _env_factory(temp_parent=temp_parent, force_trace=verbose)
-    with private_repo.open_private_repository(
-        git_cwd, settings, env_for, temp_parent=temp_parent
-    ) as repo:
-        tip = repo.branch_tip(branch)
-        if tip is not None:
-            repo.set_branch(branch, tip)
-        outcomes = []
-        for url in urls:
-            listing = None
-            if tip is not None:
-                with env_for(token) as env:
-                    listing = repo.ls_remote(env, url, branch)
-                # 2: the remote has no such branch, which is not a failure.
-                if listing.returncode not in (0, 2):
-                    outcomes.append(listing)
-                    continue
-                remote_oid = next(
-                    (
-                        line.split("\t")[0]
-                        for line in listing.stdout.splitlines()
-                        if line.endswith(f"\trefs/heads/{branch}")
-                    ),
-                    None,
-                )
-                hook = repo.run_pre_push_hook(remote, url, branch, tip, remote_oid)
-                if hook is not None and hook.returncode != 0:
-                    # What `git push` itself ends with when its hook refuses.
-                    outcomes.append(
-                        subprocess.CompletedProcess(
-                            hook.args,
-                            1,
-                            hook.stdout,
-                            f"{hook.stderr}\n{_PUSH_FAILURE_SUMMARY_MARKER} to '{url}'\n",
-                        )
-                    )
-                    continue
-            with env_for(token) as env:
-                pushed = repo.push(env, url, branch, dry_run=dry_run, verbose=verbose)
-            outcomes.append(pushed)
-            if pushed.returncode == 0 and tip is not None and not dry_run:
-                repo.record_pushed(remote, branch, tip)
+    checkout = private_repo.Checkout(git_cwd, env_for, temp_parent=temp_parent)
+
+    def open_repo():
+        return private_repo.open_private_repository(
+            git_cwd, settings, env_for, temp_parent=temp_parent
+        )
+
+    tip = checkout.branch_tip(branch)
+    outcomes = []
+    sent = False
+    for url in urls:
+        try:
+            outcome, pushed = _push_one_address(
+                open_repo, checkout, env_for, remote, url, branch, tip, token,
+                dry_run=dry_run, verbose=verbose,
+            )
+        except (RepoLocalConfigHazardError, OSError) as exc:
+            if not sent:
+                raise
+            cause = getattr(exc, "cause", type(exc).__name__)
+            raise GitPushError(
+                f"git push failed (exit 1, {SUB_CAUSE_UNKNOWN}): a push to an earlier push "
+                f"address of the remote had already run, and a later one could not be "
+                f"prepared, so nothing was sent to it. {cause}",
+                exit_code=1,
+                sub_cause=SUB_CAUSE_UNKNOWN,
+                raw_stderr="",
+                reject_reason=None,
+                remote_lines=(),
+                local_hook_lines=(),
+                reached_transport=True,
+                remote=remote,
+                refspec=f"{branch}:{branch}",
+                known_secrets=(token,),
+            ) from exc
+        outcomes.append(outcome)
+        sent = sent or (pushed and not dry_run)
+        if pushed and outcome.returncode == 0 and tip is not None and not dry_run:
+            checkout.record_pushed(remote, branch, tip)
 
     failed = [o for o in outcomes if o.returncode != 0]
     shown = failed or outcomes
@@ -982,7 +1025,8 @@ def git_fetch_with_token(
             with env_for(token) as env:
                 result = repo.fetch(env, urls[0], branch)
             if result.returncode == 0:
-                result = repo.transfer(remote, branch)
+                checkout = private_repo.Checkout(git_cwd, env_for, temp_parent=temp_parent)
+                result = checkout.transfer(remote, branch, repo.path)
     if result.returncode != 0:
         # git's fetch diagnostics quote the remote URL, which regex redaction
         # cannot be trusted to mask in every form (a path or query credential);

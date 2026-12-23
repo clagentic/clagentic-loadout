@@ -3,15 +3,13 @@ runs of `push.git_push`.
 
 Off by default. A USER-LEVEL config key (or environment variable) turns it on;
 a repository's own config cannot. With it on, each network git command runs
-from a private bare repository created for one call, which holds only the
-configuration written here and borrows the checkout's objects through an
-alternates file. Objects, refs and upstream reach the checkout through git
-commands that carry no credential, and the repository's pre-push hook runs as a
-step of its own.
+from a private bare repository with a fixed config, which borrows the
+checkout's objects through an alternates file (`PrivateRepository`). Objects,
+refs and upstream reach the checkout through separate git commands, and the
+repository's pre-push hook runs as a step of its own (`Checkout`).
 
-This module knows nothing about credentials: the caller passes an
-`env_factory(token)` context manager that builds the environment of one git
-command, so a token exists only for the command that was given it.
+The caller passes an `env_factory(token)` context manager that builds the
+environment of one git command; each step gets an environment of its own.
 """
 
 from __future__ import annotations
@@ -90,8 +88,13 @@ EnvFactory = Callable[[str | None], contextlib.AbstractContextManager]
 
 
 class FixedGitEnvRefusedError(RepoLocalConfigHazardError):
-    """The setting is unusable, or the checkout has a shape the private
-    repository cannot serve. Raised before any network command."""
+    """The setting is unusable, the checkout has a shape the private repository
+    cannot serve, or a step could not be prepared. `cause` says which; *remedy*
+    is added to the message for a refusal made before anything was sent."""
+
+    def __init__(self, cause: str, remedy: str = "") -> None:
+        super().__init__(f"{cause} {remedy}".rstrip())
+        self.cause = cause
 
 
 @dataclass(frozen=True)
@@ -165,7 +168,7 @@ def _git(args: list[str], *, env: dict, cwd: Path | str | None, stdin: str | Non
 def _require(result: subprocess.CompletedProcess, what: str) -> str:
     if result.returncode != 0:
         # git's own text is withheld: it can quote a remote location.
-        raise FixedGitEnvRefusedError(f"{what} failed (exit {result.returncode}). {_TURN_OFF}")
+        raise FixedGitEnvRefusedError(f"{what} failed (exit {result.returncode}).", _TURN_OFF)
     return result.stdout.strip()
 
 
@@ -195,15 +198,14 @@ def _tracking_ref(refspecs: list[str], ref: str) -> str | None:
 
 
 class PrivateRepository:
-    """One private bare repository for one call. Built by
-    `open_private_repository`; unusable after it closes."""
+    """One private bare repository. Built by `open_private_repository`;
+    unusable after it closes."""
 
-    def __init__(self, path: Path, git_cwd: Path | None, env_factory: EnvFactory) -> None:
+    def __init__(self, path: Path, env_factory: EnvFactory) -> None:
         self.path = path
-        self._git_cwd = git_cwd
         self._env_factory = env_factory
 
-    # -- network commands: each takes the environment made for it alone --------
+    # -- network commands: each runs in the environment made for it ------------
 
     def _network(self, env: dict, args: list[str]) -> subprocess.CompletedProcess:
         return _git(
@@ -228,24 +230,13 @@ class PrivateRepository:
     def push(
         self, env: dict, url: str, branch: str, *, dry_run: bool, verbose: bool
     ) -> subprocess.CompletedProcess:
-        args = ["push", url, f"{branch}:{branch}"]
+        ref = f"refs/heads/{branch}"
+        args = ["push", url, f"{ref}:{ref}"]
         if dry_run:
             args.append("--dry-run")
         if verbose:
             args.append("-v")
         return self._network(env, args)
-
-    # -- commands on the checkout: never given a token -------------------------
-
-    def _checkout(
-        self, args: list[str], *, stdin: str | None = None
-    ) -> subprocess.CompletedProcess:
-        with self._env_factory(None) as env:
-            return _git([*NO_EXECUTION_CONFIG, *args], env=env, cwd=self._git_cwd, stdin=stdin)
-
-    def branch_tip(self, branch: str) -> str | None:
-        result = self._checkout(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"])
-        return result.stdout.strip() if result.returncode == 0 else None
 
     def set_branch(self, branch: str, oid: str) -> None:
         """Name the commit being pushed inside the private repository."""
@@ -259,20 +250,43 @@ class PrivateRepository:
                 "naming the commit to push",
             )
 
-    def transfer(self, remote: str, source: str) -> subprocess.CompletedProcess:
-        """Bring what was fetched into the checkout, updating FETCH_HEAD and the
-        tracking ref the way a fetch of *remote* itself would."""
+
+class Checkout:
+    """The steps that run on the checkout itself."""
+
+    def __init__(
+        self, git_cwd: Path | None, env_factory: EnvFactory, *, temp_parent: str | None = None
+    ) -> None:
+        self._git_cwd = git_cwd
+        self._env_factory = env_factory
+        self._temp_parent = temp_parent
+
+    def _run(self, args: list[str], *, stdin: str | None = None) -> subprocess.CompletedProcess:
+        with self._env_factory(None) as env:
+            return _git([*NO_EXECUTION_CONFIG, *args], env=env, cwd=self._git_cwd, stdin=stdin)
+
+    def note_transport_settings(self) -> None:
+        with self._env_factory(None) as env:
+            _note_checkout_transport_settings(self._git_cwd, env)
+
+    def branch_tip(self, branch: str) -> str | None:
+        result = self._run(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"])
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    def transfer(self, remote: str, source: str, private: Path) -> subprocess.CompletedProcess:
+        """Bring what was fetched into *private* into the checkout, updating
+        FETCH_HEAD and the tracking ref the way a fetch of *remote* would."""
         alias = f"loadout-{uuid.uuid4().hex}"
         config = ["-c", "protocol.file.allow=always", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
-        config += ["-c", f"remote.{alias}.url={self.path}"]
+        config += ["-c", f"remote.{alias}.url={private}"]
         for spec in self._fetch_refspecs(remote):
             config += ["-c", f"remote.{alias}.fetch={spec}"]
-        return self._checkout([*config, "fetch", "--no-recurse-submodules", alias, source])
+        return self._run([*config, "fetch", "--no-recurse-submodules", alias, source])
 
     def _fetch_refspecs(self, remote: str) -> list[str]:
-        # A config key passed to git as one argument, never printed.
+        # A git config key, passed as one argument.
         key = ".".join(("remote", remote, "fetch"))
-        result = self._checkout(["config", "--get-all", key])
+        result = self._run(["config", "--get-all", key])
         return result.stdout.splitlines() if result.returncode == 0 else []
 
     def record_pushed(self, remote: str, branch: str, oid: str) -> None:
@@ -280,9 +294,9 @@ class PrivateRepository:
         tracking = _tracking_ref(self._fetch_refspecs(remote), f"refs/heads/{branch}")
         results = []
         if tracking is not None:
-            results.append(self._checkout(["update-ref", "-m", "update by push", tracking, oid]))
-        results.append(self._checkout(["config", f"branch.{branch}.remote", remote]))
-        results.append(self._checkout(["config", f"branch.{branch}.merge", f"refs/heads/{branch}"]))
+            results.append(self._run(["update-ref", "-m", "update by push", tracking, oid]))
+        results.append(self._run(["config", f"branch.{branch}.remote", remote]))
+        results.append(self._run(["config", f"branch.{branch}.merge", f"refs/heads/{branch}"]))
         if any(r.returncode != 0 for r in results):
             print(
                 f"git: WARNING -- the push of {branch!r} succeeded but its tracking ref or "
@@ -296,41 +310,42 @@ class PrivateRepository:
         self, remote: str, url: str, branch: str, oid: str, remote_oid: str | None
     ) -> subprocess.CompletedProcess | None:
         """Run the checkout's pre-push hook with what `git push` would give it,
-        or None when there is no hook. No token is involved."""
+        or None when there is no hook."""
         hook = self._pre_push_hook()
         if hook is None:
             return None
         stdin = self._hook_input(branch, oid, remote_oid)
         alias = f"loadout-hook-{uuid.uuid4().hex}"
-        config_file = self.path.parent / f"{alias}.config"
-        # A git alias, so git itself sets the hook's working directory and
-        # GIT_* environment, as it does for a push. The alias comes from a
-        # private global config file and puts that setting back before the hook
-        # starts.
-        with self._env_factory(None) as env:
-            _require(
-                _git(
-                    [
-                        "config",
-                        "--file",
-                        str(config_file),
-                        f"alias.{alias}",
-                        f"!GIT_CONFIG_GLOBAL={os.devnull}; export GIT_CONFIG_GLOBAL; exec",
-                    ],
-                    env=env,
-                    cwd=self.path,
-                ),
-                "preparing the pre-push hook run",
-            )
-            return _git(
-                ["-c", "credential.helper=", alias, str(hook), remote, url],
-                env={**env, "GIT_CONFIG_GLOBAL": str(config_file)},
-                cwd=self._git_cwd,
-                stdin=stdin,
-            )
+        with tempfile.TemporaryDirectory(prefix="loadout_hook_", dir=self._temp_parent) as temp:
+            config_file = Path(temp) / "config"
+            # A git alias, so git itself sets the hook's working directory and
+            # GIT_* environment, as it does for a push. The alias comes from a
+            # global config file of its own and puts that setting back before
+            # the hook starts.
+            with self._env_factory(None) as env:
+                _require(
+                    _git(
+                        [
+                            "config",
+                            "--file",
+                            str(config_file),
+                            f"alias.{alias}",
+                            f"!GIT_CONFIG_GLOBAL={os.devnull}; export GIT_CONFIG_GLOBAL; exec",
+                        ],
+                        env=env,
+                        cwd=temp,
+                    ),
+                    "preparing the pre-push hook run",
+                )
+                return _git(
+                    ["-c", "credential.helper=", alias, str(hook), remote, url],
+                    env={**env, "GIT_CONFIG_GLOBAL": str(config_file)},
+                    cwd=self._git_cwd,
+                    stdin=stdin,
+                )
 
     def _pre_push_hook(self) -> Path | None:
-        top = self._checkout(["rev-parse", "--show-toplevel"])
+        top = self._run(["rev-parse", "--show-toplevel"])
         root = Path(top.stdout.strip()) if top.returncode == 0 else Path(self._git_cwd or ".")
         # Without NO_EXECUTION_CONFIG: the question is where the hooks really are.
         with self._env_factory(None) as env:
@@ -344,9 +359,9 @@ class PrivateRepository:
         if remote_oid == oid:
             return ""
         if remote_oid is not None:
-            known = self._checkout(["cat-file", "-e", f"{remote_oid}^{{commit}}"])
+            known = self._run(["cat-file", "-e", f"{remote_oid}^{{commit}}"])
             if known.returncode == 0:
-                ancestor = self._checkout(["merge-base", "--is-ancestor", remote_oid, oid])
+                ancestor = self._run(["merge-base", "--is-ancestor", remote_oid, oid])
                 if ancestor.returncode != 0:
                     return ""
         ref = f"refs/heads/{branch}"
@@ -373,15 +388,14 @@ def _refuse_partial_clone(git_cwd: Path | None, env: dict, common: Path) -> None
     configured = _git(["config", "--name-only", "--get-regexp", _PARTIAL_CLONE_KEYS], env=env, cwd=git_cwd)
     if configured.stdout.strip() or any((common / "objects" / "pack").glob("*.promisor")):
         raise FixedGitEnvRefusedError(
-            f"this checkout is a partial clone, which the fixed git environment does not "
-            f"serve. {_TURN_OFF}"
+            "this checkout is a partial clone, which the fixed git environment does not serve.",
+            _TURN_OFF,
         )
 
 
 def _build(path: Path, git_cwd: Path | None, settings: Settings, env: dict, temp: Path) -> None:
     common = _common_git_dir(git_cwd, env)
     _refuse_partial_clone(git_cwd, env, common)
-    _note_checkout_transport_settings(git_cwd, env)
     object_format = _git(["config", "--get", "extensions.objectformat"], env=env, cwd=git_cwd)
     own = _own_env(env)
     template = temp / "template"
@@ -423,13 +437,13 @@ def open_private_repository(
     *,
     temp_parent: str | None = None,
 ):
-    """A PrivateRepository for one call, removed on exit."""
+    """A PrivateRepository for one step, removed on exit."""
     temp = Path(tempfile.mkdtemp(prefix="loadout_private_git_", dir=temp_parent))
     try:
         path = temp / "repo.git"
         with env_factory(None) as env:
             _build(path, git_cwd, settings, env, temp)
-        yield PrivateRepository(path, git_cwd, env_factory)
+        yield PrivateRepository(path, env_factory)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
 
@@ -437,6 +451,7 @@ def open_private_repository(
 __all__ = [
     "CONFIG_SECRET_KEYS",
     "CONFIG_SECTION",
+    "Checkout",
     "ENABLE_ENV_VAR",
     "FixedGitEnvRefusedError",
     "PrivateRepository",

@@ -256,7 +256,7 @@ def approved_urls(
 
 
 def is_local_destination(url: str) -> bool:
-    """True for a destination that needs no credential."""
+    """True for a local path or a file:// URL."""
     return _is_local(url)
 
 
