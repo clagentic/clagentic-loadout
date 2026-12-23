@@ -527,7 +527,8 @@ def _withhold_and_post(world, tmp_path, capsys, row, state, form="inline") -> tu
     """Run the printed lines up to the post, with PRIVATE added to the run's
     findings everywhere a run states a candidate, and withheld as *state*. The
     stub finding is finding 0, dropped or (under a spec) kept; finding 2 is a
-    copy of PRIVATE that is dropped, and the caller's rulings name it too."""
+    copy of PRIVATE that is dropped, finding 3 one that is kept, which only the
+    post can leave out, and the caller's rulings name it too."""
     spec = ROWS[row][1]
     payload, _ = _print(world, tmp_path, row, capsys)
     lines = {item["step"]: item["line"] for item in payload["lines"]}
@@ -536,7 +537,7 @@ def _withhold_and_post(world, tmp_path, capsys, row, state, form="inline") -> tu
     path = Path(files["findings"])
     document = json.loads(path.read_text(encoding="utf-8"))
     named = {key: PRIVATE[key] for key in ("file", "line", "rule_id", "message")}
-    document["findings"] += [PRIVATE, dict(PRIVATE)]
+    document["findings"] += [PRIVATE, dict(PRIVATE), dict(PRIVATE)]
     document["resolved"] = [{**named, "by": "reviewer"}]
     document["stability"] = {
         "passes_total": 2, "stable": False, "seen_in_some_passes": [{**named, "passes_seen": 1}],
@@ -544,7 +545,9 @@ def _withhold_and_post(world, tmp_path, capsys, row, state, form="inline") -> tu
     path.write_text(json.dumps(document), encoding="utf-8")
     records = [f"withhold 1 {state} zqreason", "drop 2 zqreason", "drop 0 not a defect"]
     if spec:
-        records[2:] = ["tag 0 in-spec", *(f"cover {cid} met" for cid in CRITERIA)]
+        records[2:] = [
+            "tag 0 in-spec", "tag 3 in-spec", *(f"cover {cid} met" for cid in CRITERIA),
+        ]
     apply = lines["apply"]
     if form == "file":
         written = tmp_path / "given-records.txt"
