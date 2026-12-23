@@ -228,6 +228,7 @@ from clagentic_loadout.repo_config import (
     DEFAULT_CONFIG_RELATIVE_PATH,
     LEGACY_CONFIG_RELATIVE_PATH,
     find_git_top_level,
+    find_main_git_tree,
 )
 from clagentic_loadout.transport.provider_config import load_user_config_section
 
@@ -1134,7 +1135,9 @@ def resolve_git_working_tree(
     git_top = find_git_top_level(repo_root)
     if git_top is None:
         return config_root / working_tree
-    if resolved != git_top:
+    # A linked worktree is declared by its main tree, the same binding the
+    # config resolver applies; the tree returned stays the worktree.
+    if resolved not in (git_top, find_main_git_tree(git_top)):
         raise PostMergeConfigError(
             f"{config_path}: {CONFIG_KEY_GIT_WORKING_TREE!r} value {working_tree!r} "
             f"resolves to {resolved}, which is not the git tree {git_top} of "
