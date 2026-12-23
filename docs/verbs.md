@@ -2673,12 +2673,15 @@ it on with `CLAGENTIC_LOADOUT_FIXED_GIT_ENV=1`, or in the user-level config file
 fixed_git_env:
   enabled: true
   proxy: http://proxy.example.com:3128   # optional
-  ca_file: /path/to/ca.pem               # optional
+  ca_file: /path/to/ca.pem               # optional, an absolute path
 ```
 
 The environment variable (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`) wins over the
-file. A repository's own config cannot turn the setting on or off. Any other value is
-refused. The verb says on stderr which path each network operation took.
+file. A repository's own config cannot turn the setting on or off. Any other value of
+`enabled` or of the variable is refused. `ca_file` is an absolute path, after `~` is
+expanded. With the setting on, the verb says on stderr which path each network operation
+took; no such line means the setting is off. A `proxy` with a user name needs a password
+too: git cannot ask for one here.
 
 What it does, for `loadout-push` and for the fetches of `loadout-merge` and
 `loadout-post-merge`:
