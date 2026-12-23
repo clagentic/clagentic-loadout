@@ -639,7 +639,8 @@ def _merge_at(world, tmp_path, capsys, head: str, *mode: str) -> tuple[int, str]
             merge_posts.append(json.loads(req.data.decode("utf-8"))["body"])
         return inner(req, timeout)
     argv = base_args(**{
-        "--pr": world.host.number, "--required-reviewer": f"{ROLE}:{ROLE}", "--repo-path": str(repo),
+        "--pr": world.host.number, "--required-reviewer": f"{ROLE}:{world.host.login}",
+        "--repo-path": str(repo),
     })
     capsys.readouterr()
     code = merge_verb.main(
@@ -698,6 +699,19 @@ def test_a_candidate_withheld_as_open_blocks_the_post_and_the_merge(
 SETTLE_REASON = "zqsettled by the ruling recorded at zqticket"
 
 
+@pytest.fixture
+def named_world(world, tmp_path) -> World:
+    """A world that declares the reviewer's login, which `open` and
+    `--settle-withheld` need; a GitHub one is derived from its app slug."""
+    if world.host.platform == "github":
+        (tmp_path / "user-config").mkdir(exist_ok=True)
+        (tmp_path / "user-config" / "config.yaml").write_text(
+            "github_app:\n  slugs:\n    reviewer: a-reviewer-app\n", encoding="utf-8"
+        )
+        world.host.login = "a-reviewer-app[bot]"
+    return world
+
+
 def _open_one(world, tmp_path, capsys):
     """A blocking post that withholds PRIVATE as open, and nothing else open."""
     payload, post = _withhold_and_post(world, tmp_path, capsys, "plain", "open")
@@ -740,8 +754,9 @@ def _open_listing(world, capsys) -> list[dict]:
 
 
 def test_the_same_reviewer_settles_an_open_one_and_only_numbers_and_ids_show(
-    world, tmp_path, capsys
+    named_world, tmp_path, capsys
 ):
+    world = named_world
     payload, first, withheld_id = _open_one(world, tmp_path, capsys)
     listed = _open_listing(world, capsys)
     assert [(item["id"], item["candidate"]["message"]) for item in listed] == [
@@ -817,8 +832,9 @@ SETTLE_REFUSALS = [
     "given,needle", [r[1:] for r in SETTLE_REFUSALS], ids=[r[0] for r in SETTLE_REFUSALS]
 )
 def test_a_settlement_that_does_not_fit_is_refused_before_the_comment(
-    world, tmp_path, capsys, given, needle
+    named_world, tmp_path, capsys, given, needle
 ):
+    world = named_world
     payload, _, withheld_id = _open_one(world, tmp_path, capsys)
 
     code, _, err = _later_post(world, tmp_path, capsys, payload, "clean", *given(withheld_id))
@@ -827,7 +843,8 @@ def test_a_settlement_that_does_not_fit_is_refused_before_the_comment(
     assert f"(open: {withheld_id})" in err and len(world.host.posted) == 1
 
 
-def test_an_id_already_settled_is_refused(world, tmp_path, capsys):
+def test_an_id_already_settled_is_refused(named_world, tmp_path, capsys):
+    world = named_world
     payload, _, withheld_id = _open_one(world, tmp_path, capsys)
     assert _later_post(world, tmp_path, capsys, payload, "clean", (withheld_id, "r"))[0] == 0
 
@@ -837,7 +854,8 @@ def test_an_id_already_settled_is_refused(world, tmp_path, capsys):
     assert len(world.host.posted) == 2
 
 
-def test_the_same_candidate_withheld_again_gets_another_id(world, tmp_path, capsys):
+def test_the_same_candidate_withheld_again_gets_another_id(named_world, tmp_path, capsys):
+    world = named_world
     ids = []
     for name in ("first", "second"):
         (tmp_path / name).mkdir()
