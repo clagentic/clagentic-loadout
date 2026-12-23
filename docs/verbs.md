@@ -2703,6 +2703,7 @@ What differs with it on:
 - proxy and certificate settings in the checkout's config are not used (a note says so).
   Use `proxy` and `ca_file` above, or the proxy and certificate environment variables git
   reads;
+- other settings in the checkout's config for these network commands are not read either, such as `push.gpgSign`, `push.followTags`, `push.pushOption` or `http.postBuffer`;
 - a partial clone is refused with nothing sent; turn the setting off for it;
 - git 2.32 or newer is needed.
 
