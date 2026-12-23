@@ -1716,8 +1716,9 @@ and `hits`, every scanner hit with its `sN` id, `scanner`, `file`, `line` and `r
 **64** names the line number (or the path, or for an inline record the `--record` argument
 number) of an unreadable or malformed file, an unknown record, an id that names no finding or
 hit, an id dropped or withheld twice (or both), a `withhold` without its state or reason,
-without `--withheld-out` or on a bare findings array, a tag on a dropped or withheld finding, a
-kept finding with no tag, or a spec record outside spec mode.
+without `--withheld-out`, on a bare findings array or on a document that already states
+`withheld_counts`, a tag on a dropped or withheld finding, a kept finding with no tag, or a
+spec record outside spec mode.
 
 **Withholding a candidate.** Three records remove a candidate from the findings; they differ
 in what the public comment says.
@@ -1746,8 +1747,11 @@ state the two counts under `withheld_counts`, which never reaches the comment or
 staged withheld input that is missing or holds other counts is exit **34**. A withheld scanner
 hit that the staged scanner input does not hold (by the same matching), or with no scanner
 input staged, is exit **32**, naming its position in the withheld input. Neither names the
-candidate's text. A `withhold` record on a bare findings array, which cannot state the counts,
-is refused by `apply-drops`.
+candidate's text. `apply-drops` refuses a `withhold` record on a bare findings array, which
+cannot state the counts, and on a document that already states them: every record goes on the
+findings document `run` wrote, in one step. A later pass with `drop` records only keeps the old
+counts, so `post` refuses it by the comparison. The withheld file is taken as `apply-drops` wrote
+it: a scanner hit is recognised by its `scanner` key.
 
 When an entry that is not withheld still shows the file and line of a withheld candidate,
 whatever its rule, `post` prints one notice for that candidate on stderr and posts.

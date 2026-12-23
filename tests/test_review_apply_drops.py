@@ -481,12 +481,20 @@ def test_a_withheld_finding_needs_no_spec_tag_and_cannot_take_one(area, capsys):
     assert code == REFUSED and "finding 1 is withheld and cannot be tagged" in err
 
 
-def test_a_withhold_record_on_a_bare_findings_array_is_refused(area, capsys):
+@pytest.mark.parametrize(
+    "document,needle",
+    [
+        (DOCUMENT["findings"], "a bare array cannot state"),
+        ({**DOCUMENT, "withheld_counts": {"dropped": 1, "open": 0}}, "already states withheld"),
+    ],
+    ids=["a-bare-array", "an-already-judged-document"],
+)
+def test_a_document_that_cannot_take_a_withhold_record_is_refused(area, capsys, document, needle):
     out = area.root / "withheld.json"
 
     code, _, err = area.apply(
-        "withhold 0 open r", "--withheld-out", str(out), capsys=capsys, document=DOCUMENT["findings"]
+        "withhold 0 open r", "--withheld-out", str(out), capsys=capsys, document=document
     )
 
-    assert code == REFUSED and "a bare array cannot state" in err
+    assert code == REFUSED and needle in err
     assert not out.exists() and not (area.root / "judged.json").exists()

@@ -347,6 +347,12 @@ def run_apply_drops(args: argparse.Namespace) -> int:
                 "document (an object with a 'findings' array): a bare array cannot state how "
                 "many candidates were withheld"
             )
+        if records.withholds and KEY_WITHHELD_COUNTS in document:
+            raise ApplyError(
+                f"{records.at(records.withholds[0].line)}: the findings document already states "
+                "withheld candidates; give every record at once, on the findings document `run` "
+                "wrote"
+            )
         dropped, withheld = _check_removals(records, findings, hits)
         dropped_positions = {n for kind, n in (d.target for d in records.drops) if kind == "finding"}
         withheld_positions = {

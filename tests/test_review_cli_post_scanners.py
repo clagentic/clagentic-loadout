@@ -792,6 +792,7 @@ class TestAWithheldScannerHit:
             ("no-withheld-input", review_cli.EXIT_INPUT_NOT_STAGED, "do not agree"),
             ("fewer-withheld", review_cli.EXIT_INPUT_NOT_STAGED, "do not agree"),
             ("judged-without-counts", review_cli.EXIT_INPUT_NOT_STAGED, "do not agree"),
+            ("drop-only-second-pass", review_cli.EXIT_INPUT_NOT_STAGED, "do not agree"),
             ("hit-reworded", review_cli.EXIT_FINDINGS_INVALID, "withheld candidate(s) [1]"),
             ("hit-gone", review_cli.EXIT_FINDINGS_INVALID, "withheld candidate(s) [2]"),
             ("no-scanner-input", review_cli.EXIT_FINDINGS_INVALID, "withheld candidate(s) [1, 2]"),
@@ -811,6 +812,17 @@ class TestAWithheldScannerHit:
             withheld = withheld[:1]
         elif change == "judged-without-counts":
             del judged["withheld_counts"]
+        elif change == "drop-only-second-pass":
+            # It keeps the counts and writes an empty withheld file of its own.
+            again, empty = world.root / "judged-again.json", world.root / "withheld-again.json"
+            assert review_cli.main([
+                "apply-drops", "--findings", world.write("judged-first.json", judged),
+                "--judged-out", str(again), "--dropped-out", str(world.root / "dropped-again.json"),
+                "--withheld-out", str(empty),
+            ]) == 0
+            capsys.readouterr()
+            judged = json.loads(again.read_text("utf-8"))
+            withheld = json.loads(empty.read_text("utf-8"))
         elif change == "hit-reworded":
             scanners = [_scanner(hits=[{**first, "message": "zqinside again"}, second])]
         elif change == "hit-gone":
