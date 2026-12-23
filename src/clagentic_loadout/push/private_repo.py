@@ -180,10 +180,9 @@ def _own_env(env: dict) -> dict:
 
 
 def _tracking_ref(refspecs: list[str], ref: str) -> str | None:
-    """The tracking ref a remote's fetch refspecs give *ref*, or None."""
-    for spec in refspecs:
-        if spec.startswith("^") and spec[1:] == ref:
-            return None
+    """The tracking ref a push records for *ref* under a remote's fetch
+    refspecs, or None. As in git, a negative refspec (no destination) does not
+    take a pushed ref out."""
     for spec in refspecs:
         src, _, dst = spec.lstrip("+").partition(":")
         if not dst:
@@ -393,6 +392,38 @@ def _refuse_partial_clone(git_cwd: Path | None, env: dict, common: Path) -> None
         )
 
 
+def _quoted(value: str) -> str:
+    """*value* as a quoted git config value. Inside the quotes git keeps blanks,
+    `#` and `;` as they are."""
+    for plain, escaped in (("\\", "\\\\"), ('"', '\\"'), ("\n", "\\n"), ("\t", "\\t")):
+        value = value.replace(plain, escaped)
+    return f'"{value}"'
+
+
+def _write_config(path: Path, wanted: list[tuple[str, str]], env: dict) -> None:
+    """Add *wanted* to the config `init` wrote, in an owner-only file. A file,
+    because a value of the user-level setting is not for a command line."""
+    config = path / "config"
+    entries = []
+    for key, value in wanted:
+        section, _, name = key.partition(".")
+        entries.append(f"[{section}]\n\t{name} = {_quoted(value)}\n")
+    draft = path / "config.new"
+    handle = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        out.write(config.read_text(encoding="utf-8") + "".join(entries))
+    os.replace(draft, config)
+
+    listed = _git(["config", "--file", str(config), "--list", "-z"], env=env, cwd=path)
+    read = dict(entry.partition("\n")[::2] for entry in listed.stdout.split("\0") if entry)
+    for key, value in wanted:
+        if listed.returncode != 0 or read.get(key.lower()) != value:
+            # The key only: a value can carry a password.
+            raise FixedGitEnvRefusedError(
+                f"configuring the private repository ({key}) failed.", _TURN_OFF
+            )
+
+
 def _build(path: Path, git_cwd: Path | None, settings: Settings, env: dict, temp: Path) -> None:
     common = _common_git_dir(git_cwd, env)
     _refuse_partial_clone(git_cwd, env, common)
@@ -410,11 +441,7 @@ def _build(path: Path, git_cwd: Path | None, settings: Settings, env: dict, temp
         wanted.append(("http.proxy", settings.proxy))
     if settings.ca_file:
         wanted.append(("http.sslCAInfo", os.path.abspath(os.path.expanduser(settings.ca_file))))
-    for key, value in wanted:
-        _require(
-            _git(["config", "--file", str(path / "config"), key, value], env=own, cwd=path),
-            f"configuring the private repository ({key})",
-        )
+    _write_config(path, wanted, own)
 
     (path / "objects" / "info").mkdir(parents=True, exist_ok=True)
     (path / "objects" / "info" / "alternates").write_text(f"{common / 'objects'}\n", encoding="utf-8")
