@@ -738,7 +738,7 @@ def test_a_later_address_that_cannot_be_prepared_is_a_failed_push(
     assert code == verb.EXIT_PUSH_FAILED, err
     envelope = json.loads(next(line for line in err.splitlines() if line.startswith("{")))
     assert envelope["reached_transport"] is True
-    assert "an earlier push address" in err and "Nothing was sent" not in err
+    assert "an earlier push address" in err and "This step sent nothing" not in err
     assert host.server_ref("refs/heads/feature")
 
 
@@ -811,12 +811,26 @@ def test_only_the_user_level_setting_chooses_the_path(user, env, on, host, monke
     assert ("from a private repository" in err) is on
 
 
+_PROXY_CONFIG = "fixed_git_env:\n  enabled: true\n  proxy: '{}'\n"
+
+
 @pytest.mark.parametrize(
-    ("env", "user"),
-    [("maybe", ""), (None, "fixed_git_env:\n  enabled: 'yes please'\n")],
-    ids=["environment", "user-config"],
+    ("env", "user", "named"),
+    [
+        ("maybe", "", private_repo.ENABLE_ENV_VAR),
+        (None, "fixed_git_env:\n  enabled: 'yes please'\n", "fixed_git_env.enabled"),
+        (None, "fixed_git_env:\n  enabled: true\n  ca_file: relative-ca.pem\n", "fixed_git_env.ca_file"),
+        (None, _PROXY_CONFIG.format("http://proxyname@proxy.invalid:3128"), "fixed_git_env.proxy"),
+        (None, _PROXY_CONFIG.format("proxyname@proxy.invalid:3128"), "fixed_git_env.proxy"),
+        (None, _PROXY_CONFIG.format("http://@proxy.invalid:3128"), "fixed_git_env.proxy"),
+        (None, _PROXY_CONFIG.format("http://proxyname@x:y@proxy.invalid:3128"), "fixed_git_env.proxy"),
+        (None, _PROXY_CONFIG.format("http://proxyname@proxy.invalid:3128/a:b@c"), "fixed_git_env.proxy"),
+    ],
+    ids=["environment", "user-config", "relative-ca-file", "proxy-name-only",
+         "proxy-name-only-no-scheme", "proxy-empty-name", "proxy-second-at",
+         "proxy-at-after-path"],
 )
-def test_an_unreadable_setting_value_is_refused(env, user, host, monkeypatch, capsys):
+def test_an_unreadable_setting_value_is_refused(env, user, named, host, monkeypatch, capsys):
     monkeypatch.delenv(private_repo.ENABLE_ENV_VAR, raising=False)
     if env is not None:
         monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, env)
@@ -825,7 +839,103 @@ def test_an_unreadable_setting_value_is_refused(env, user, host, monkeypatch, ca
 
     _out, err = capsys.readouterr()
     assert code == verb.EXIT_HERMETICITY_FAILED, err
+    assert named in err and "This step sent nothing." in err
+    assert "proxyname" not in err and "proxy.invalid" not in err
     assert host.server.requests == []
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["http://proxy.invalid:3128", "http://user:@proxy.invalid:3128", "user:word@proxy.invalid:3128"],
+    ids=["no-name", "empty-password", "name-and-password"],
+)
+def test_a_complete_proxy_address_is_read(address, setting_on):
+    root = provider_config.DEFAULT_USER_CONFIG_ROOT
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.yaml").write_text(_PROXY_CONFIG.format(address), encoding="utf-8")
+
+    assert private_repo.load_settings().proxy == address
+
+
+@pytest.mark.parametrize(
+    ("address", "secret"),
+    [
+        ("://user:PROXY-SECRET-value@h", "PROXY-SECRET-value"),
+        ("http://user:PROXY-SECRET/value@127.0.0.1:1", "PROXY-SECRET"),
+    ],
+    ids=["no-scheme", "delimiter-in-password"],
+)
+def test_the_user_level_proxy_is_masked_in_what_is_shown(address, secret, host, setting_on, capsys):
+    _user_config(host.server, yaml.safe_dump({"fixed_git_env": {"proxy": address}}))
+    shown = []
+    for dry_run in (False, True):
+        with pytest.raises(git_push.GitPushError) as excinfo:
+            git_push.git_push_with_token("origin", "feature", TOKEN, host.repo, dry_run=dry_run)
+        shown += [str(excinfo.value), excinfo.value.raw_stderr]
+    listed = git_push.git_ls_remote_with_token("origin", "feature", TOKEN, host.repo)
+    shown += [listed.stdout, listed.stderr, *capsys.readouterr()]
+
+    assert listed.returncode != 0
+    assert not [text for text in shown if secret in text]
+
+
+def test_the_read_back_id_is_not_masked(host, setting_on, monkeypatch):
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
+    tip = host.server_ref("refs/heads/feature")
+    # A password that is part of the id; the server is reached without the proxy.
+    _user_config(host.server, _PROXY_CONFIG.format(f"http://user:{tip[5:9]}@127.0.0.1:1"))
+
+    listed = git_push.git_ls_remote_with_token("origin", "feature", TOKEN, host.repo)
+
+    assert listed.returncode == 0 and listed.stdout.split()[0] == tip
+
+
+# -- a failure after the push ------------------------------------------------
+
+
+def test_a_checkout_that_cannot_be_written_after_the_push_is_a_warning(
+    host, setting_on, monkeypatch, capsys
+):
+    real = git_push._credentialed_git_env
+
+    def fails_once_pushed(value, **kwargs):
+        if value is None and host.server_ref("refs/heads/feature"):
+            raise OSError("no space left")
+        return real(value, **kwargs)
+
+    monkeypatch.setattr(git_push, "_credentialed_git_env", fails_once_pushed)
+
+    git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
+
+    assert "succeeded but its tracking ref" in capsys.readouterr().err
+    assert host.server_ref("refs/heads/feature")
+
+
+@pytest.mark.parametrize(
+    ("failure", "said"),
+    [("git", "This step sent nothing."), ("system", "could not be run (OSError)")],
+    ids=["git-fails", "system-error"],
+)
+def test_a_read_back_that_cannot_be_prepared_is_reported_truly(
+    failure, said, host, setting_on, monkeypatch, capsys
+):
+    real = private_repo._git
+
+    def fails_once_pushed(args, **kwargs):
+        if "init" in args and host.server_ref("refs/heads/feature"):
+            if failure == "system":
+                raise OSError("no space left")
+            return subprocess.CompletedProcess(args, 1, "", "")
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(private_repo, "_git", fails_once_pushed)
+
+    _push(host, monkeypatch)
+
+    _out, err = capsys.readouterr()
+    assert said in err and "Nothing was sent" not in err
+    assert host.server_ref("refs/heads/feature")
 
 
 @pytest.mark.parametrize(

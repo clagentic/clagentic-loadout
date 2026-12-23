@@ -128,6 +128,8 @@ def test_m1_m2_m3_a_steered_tracking_remote_refuses_the_merge_before_any_request
     assert len(provider.resolved_for) == 1
     assert listener.url not in out + err and AMBIENT not in out + err
     assert "refusing before any git network call" in err
+    if kind == "scheme":
+        assert "other than the platform host" in err
 
 
 @pytest.mark.parametrize("kind", ["url", "branch-remote"])
@@ -221,6 +223,8 @@ def test_m5_post_merge_with_a_steered_remote_is_refused_before_any_request(
 
     out, err = capsys.readouterr()
     assert code == post_merge_verb.EXIT_USAGE, err
+    if kind == "scheme":
+        assert "other than the platform host" in err
     assert _no_credential_reached(listener)
     assert git(tmp_path, "rev-parse", "HEAD") == head_before
     assert git(tmp_path, "symbolic-ref", "--short", "HEAD") == "main"

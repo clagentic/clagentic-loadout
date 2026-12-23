@@ -97,18 +97,6 @@ def test_m6_the_merge_result_clone_and_the_tracked_gate_read_refuse_a_steered_re
     assert _no_credential_reached(listener)
 
 
-@pytest.mark.parametrize("setting", ["0", "1"], ids=["setting-off", "setting-on"])
-def test_a_fetch_url_differing_from_the_anchor_in_scheme_only_is_refused(
-    setting, tmp_path, monkeypatch
-):
-    monkeypatch.setenv("CLAGENTIC_LOADOUT_FIXED_GIT_ENV", setting)
-    tree = _tree_with_remote(tmp_path, f"http://github.com:443/{_REPO_PATH_SUFFIX}")
-    auth = MergeFetchAuth(anchor_url="https://github.com", token=TOKEN)
-
-    with pytest.raises(CommitFetchDeniedError, match="other than the platform host"):
-        ensure_commit_present(tree, MISSING_SHA, base_branch="main", fetch_auth=auth)
-
-
 @pytest.mark.parametrize(
     "url",
     ["ssh://git@github.com/some-owner/some-repo.git", "git@github.com:some-owner/some-repo.git",
