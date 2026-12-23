@@ -281,7 +281,7 @@ def parse_withheld(raw: bytes | None, *, label: str) -> Withheld:
         return Withheld()
     try:
         data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise WithheldError(f"cannot read {label}: {exc}") from exc
     if not isinstance(data, list):
         raise WithheldError(f"{label} must be a JSON array of withheld candidates")

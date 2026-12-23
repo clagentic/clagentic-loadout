@@ -795,6 +795,7 @@ class TestAWithheldScannerHit:
             ("fewer-withheld", review_cli.EXIT_INPUT_NOT_STAGED, "is not the file"),
             ("judged-without-digest", review_cli.EXIT_INPUT_NOT_STAGED, "is not the file"),
             ("emptied-withheld-file", review_cli.EXIT_INPUT_NOT_STAGED, "is not the file"),
+            ("a-number-json-cannot-read", review_cli.EXIT_FINDINGS_INVALID, "cannot read"),
             ("another-pass-same-counts", review_cli.EXIT_INPUT_NOT_STAGED, "is not the file"),
             ("hit-reworded", review_cli.EXIT_FINDINGS_INVALID, "withheld candidate(s) [1]"),
             ("hit-gone", review_cli.EXIT_FINDINGS_INVALID, "withheld candidate(s) [2]"),
@@ -818,6 +819,8 @@ class TestAWithheldScannerHit:
         elif change == "emptied-withheld-file":
             # `apply-drops` refuses the second pass that would do this.
             withheld.write_text("[]", encoding="utf-8")
+        elif change == "a-number-json-cannot-read":
+            withheld.write_text("[" + "9" * 5000 + "]", encoding="utf-8")
         elif change == "another-pass-same-counts":
             _, withheld = _withhold(
                 world, _HITS, [_reviewer_note()], records[0].replace("zqreason", "other"),

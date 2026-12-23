@@ -800,15 +800,26 @@ def test_the_same_reviewer_settles_an_open_one_and_only_numbers_and_ids_show(
         assert [text for text in private if text in printed] == []
 
 
+@pytest.mark.parametrize(
+    "earlier",
+    [None, "[" + "9" * 5000 + "]", "[" * 100_000],
+    ids=["cannot-be-written", "an-earlier-one-with-a-long-number", "an-earlier-one-too-deep"],
+)
 def test_a_companion_that_cannot_be_written_is_reported_and_the_post_stands(
-    world, tmp_path, capsys, monkeypatch
+    world, tmp_path, capsys, monkeypatch, earlier
 ):
     from clagentic_loadout.verdict_record import companion as companion_module
 
     def refuse(*args, **kwargs):
         raise OSError("no space")
 
-    monkeypatch.setattr(companion_module, "write_into_head_dir", refuse)
+    if earlier is None:
+        monkeypatch.setattr(companion_module, "write_into_head_dir", refuse)
+    else:
+        # The one the first comment of this host would take.
+        kept = review_records_root() / world.host.head_sha / "9000.private.json"
+        kept.parent.mkdir(parents=True)
+        kept.write_text(earlier, encoding="utf-8")
 
     _, post = _withhold_and_post(world, tmp_path, capsys, "plain", "open")
     code, result, err = post("blocking")
@@ -818,6 +829,8 @@ def test_a_companion_that_cannot_be_written_is_reported_and_the_post_stands(
     record = load_review_record(review_records_root(), str(result["verified_id"]))
     assert record["withheld"]["companion"] == result["companion"]
     assert result["withheld"][0]["message"] == PRIVATE["message"]
+    if earlier is not None:
+        assert result["verified_id"] == 9000 and kept.read_text(encoding="utf-8") == earlier
 
 
 #: (id, the --settle-withheld arguments given the open id, what the refusal says,

@@ -76,7 +76,7 @@ def write_companion(
             untrusted_roots=untrusted_roots,
             mode=PRIVATE_FILE_MODE,
         )
-    except (StoreError, OSError, TypeError, ValueError) as exc:
+    except (StoreError, OSError, TypeError, ValueError, RecursionError) as exc:
         reason = f"no private companion was written for comment {comment_id}: {exc}"
         print(f"loadout-review: WARNING -- {reason}", file=sys.stderr)
         return {"written": False, "reason": reason}
@@ -126,7 +126,7 @@ def _load(path: Path) -> Any:
         raise CompanionUnreadableError("there is no private companion of that comment") from exc
     except PermissionError as exc:
         raise CompanionUnreadableError("this user may not read the private companion") from exc
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise CompanionUnreadableError(f"the private companion cannot be read: {exc}") from exc
     return data
 
