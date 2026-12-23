@@ -205,12 +205,14 @@ def read_remote_head(
         # git's ls-remote diagnostics quote the remote URL, and *remote* is
         # whatever config holds (a URL, or a name written as `<secret>@host/path`),
         # so neither is printed: only the ref and the exit code are.
+        explanation = getattr(result, "explanation", "")
         raise RemoteReadbackError(
             f"post-push remote readback FAILED -- `git ls-remote` of "
             f"refs/heads/{ref} exited {result.returncode}; git's output is "
             f"withheld because it can quote the remote URL. This is NOT a "
             f"local read fallback -- the caller cannot report a remote fact "
             f"this process did not itself confirm."
+            + (f" {explanation}" if explanation else "")
         )
 
     line = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""

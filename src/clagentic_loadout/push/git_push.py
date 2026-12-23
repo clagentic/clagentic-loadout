@@ -9,7 +9,8 @@ verbatim, not identity to strip:
     the remote URL.
   - GIT_ASKPASS points at a tiny generated shell script that reads the token
     from that file — git calls the script once per credential prompt; the
-    token never appears in a log line git itself emits.
+    token never appears in a log line git itself emits. The script answers
+    only git's prompts for the approved addresses (see push.git_login).
   - HOME is isolated to an empty per-call temp dir for the push subprocess.
     GIT_ASKPASS does NOT take precedence over ~/.netrc or
     ~/.git-credentials for http(s) remotes — libcurl resolves those BEFORE
@@ -187,6 +188,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from clagentic_loadout.push import private_repo
@@ -203,6 +205,12 @@ from clagentic_loadout.push.git_hermeticity import (
     check_git_version,
     check_repo_local_config_hazards,
     neutralize_ambient_git_env,
+)
+from clagentic_loadout.push.git_login import (
+    Login,
+    checkout_proxy_arguments,
+    empty_proxy_passwords,
+    make_askpass_script,
 )
 from clagentic_loadout.push.push_failure_labels import (
     NON_FAST_FORWARD_HINT,
@@ -633,32 +641,6 @@ def _classify_push_failure(stderr: str, stdout: str = "") -> str:
     return SUB_CAUSE_UNKNOWN
 
 
-def make_askpass_script(token_path: str) -> str:
-    """Build the GIT_ASKPASS shell script text.
-
-    The script reads the token from *token_path* at call time rather than
-    embedding the value inline, so the token is never present in the script
-    file's own text, in process argv, or in any human-readable env dump of
-    the parent process. git invokes the script once per credential prompt,
-    passing the prompt string as $1: "Username" prompts get a fixed
-    placeholder username, "Password" prompts get the token file's contents.
-
-    PUBLIC (not underscore-prefixed): this is the single source of truth for
-    GIT_ASKPASS-script construction across this package's token-injected git
-    pushes — any caller pushing an explicit refspec via a token (rather than
-    a bare local branch push) reuses this primitive instead of a second
-    private copy.
-    """
-    return (
-        "#!/bin/sh\n"
-        'case "$1" in\n'
-        "  *Username*) echo x-access-token ;;\n"
-        f'  *Password*) cat "{token_path}" ;;\n'
-        "  *) echo '' ;;\n"
-        "esac\n"
-    )
-
-
 #: Command-scope override prepended to every credentialed git invocation
 #: (lr-a868d2): defense-in-depth alongside the env-level neutralization in
 #: `neutralize_ambient_git_env` -- NOT sufficient alone (see
@@ -681,32 +663,58 @@ def _destination_git_env(
     git_cwd: Path | None,
     force_trace: bool = False,
     temp_parent: str | None = None,
+    login: Login,
 ):
-    """The git environment for a call to *remote*: token-carrying only when the
+    """The git environment and leading git options for a call to *remote*:
+    token-carrying only when the
     destination is not local. A local or file:// push runs the destination
     repository's hooks with this process's environment, so a credentialed
     environment (GIT_ASKPASS and the token file it reads) must never reach one;
     a local transport needs no credential. *push* selects the push or the fetch
     destination set. A set mixing local and network destinations raises
-    DestinationDeniedError."""
+    DestinationDeniedError. A token-carrying call answers logins for the
+    approved addresses of *remote*, and *login* records what it declined."""
     carried = (
         None
         if destinations_are_local(remote, push=push, git_cwd=git_cwd, temp_parent=temp_parent)
         else token
     )
-    with _credentialed_git_env(carried, force_trace=force_trace, temp_parent=temp_parent) as env:
-        yield env
+    addresses = (
+        ()
+        if carried is None
+        else approved_urls(remote, push=push, git_cwd=git_cwd, temp_parent=temp_parent)
+    )
+    with _credentialed_git_env(
+        carried,
+        force_trace=force_trace,
+        temp_parent=temp_parent,
+        addresses=addresses,
+        login=login,
+    ) as env:
+        options = list(_HERMETIC_ARGV_PREFIX)
+        if carried is not None:
+            options += checkout_proxy_arguments(env, git_cwd, remote, addresses, login)
+        yield env, options
 
 
 @contextlib.contextmanager
 def _credentialed_git_env(
-    token: str | None, *, force_trace: bool = False, temp_parent: str | None = None
+    token: str | None,
+    *,
+    force_trace: bool = False,
+    temp_parent: str | None = None,
+    addresses: Sequence[str] = (),
+    login: Login | None = None,
 ):
     """Construct the isolated, token-injected, HERMETIC environment every
     credentialed git subprocess in this module runs under, and yield it.
 
     *token* None builds the same hermetic environment with NO credential: no
     token file, no GIT_ASKPASS (see `_destination_git_env`).
+
+    With a token, only logins for *addresses* are answered, a proxy variable
+    that has a user name and no password gets an empty one, and *login* (when
+    given) records both.
 
     *force_trace* (lr-68039e): set True to enable GIT_TRACE the SAME way the
     CLAGENTIC_LOADOUT_PUSH_GIT_TRACE env var already does below --
@@ -751,6 +759,7 @@ def _credentialed_git_env(
     regardless of what the caller did inside it. It is created under
     *temp_parent* (None: the temporary directory).
     """
+    login = login or Login()
     tmp_dir = tempfile.mkdtemp(prefix="loadout_push_", dir=temp_parent)
     try:
         isolated_home = os.path.join(tmp_dir, "home")
@@ -765,9 +774,11 @@ def _credentialed_git_env(
                 f.write(token)
             os.chmod(token_file, 0o600)
 
+            note_file = os.path.join(tmp_dir, "declined")
             with open(askpass_file, "w") as f:
-                f.write(make_askpass_script(token_file))
+                f.write(make_askpass_script(token_file, addresses, note_file))
             os.chmod(askpass_file, 0o700)
+            login.watch(Path(note_file))
 
         # Neutralize the ambient surface FIRST (global/system config scope,
         # ambient askpass/SSH env vars, config-injection channel) -- this
@@ -778,6 +789,8 @@ def _credentialed_git_env(
         if askpass_file is not None:
             env["GIT_ASKPASS"] = askpass_file
         env["GIT_TERMINAL_PROMPT"] = "0"
+        if token is not None and empty_proxy_passwords(env):
+            login.emptied_proxy_password = True
         # Empty HOME: removes ~/.netrc / ~/.git-credentials / ~/.gitconfig
         # as discoverable credential sources, making GIT_ASKPASS the sole
         # source libcurl can find for this subprocess.
@@ -797,6 +810,8 @@ def _credentialed_git_env(
 
         yield env
     finally:
+        if token is not None:
+            login.keep()
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
@@ -819,9 +834,22 @@ def _private_route(
     return settings, urls
 
 
-def _env_factory(*, temp_parent: str | None, force_trace: bool = False):
-    """Builds the environment of one git command of the private path."""
-    return lambda token: _credentialed_git_env(token, force_trace=force_trace, temp_parent=temp_parent)
+def _env_factory(
+    *,
+    temp_parent: str | None,
+    force_trace: bool = False,
+    addresses: Sequence[str] = (),
+    login: Login | None = None,
+):
+    """Builds the environment of one git command of the private path. A command
+    given the token answers logins for *addresses*."""
+    return lambda token: _credentialed_git_env(
+        token,
+        force_trace=force_trace,
+        temp_parent=temp_parent,
+        addresses=addresses,
+        login=login,
+    )
 
 
 def _push_one_address(
@@ -884,6 +912,7 @@ def _push_from_private_repo(
     dry_run: bool,
     verbose: bool,
     temp_parent: str | None,
+    login: Login,
 ) -> subprocess.CompletedProcess:
     """One push per approved URL, as git does. Returns the outcome shaped like
     the single `git push` it stands for: the output of every address in order,
@@ -891,7 +920,9 @@ def _push_from_private_repo(
 
     Raises GitPushError when a later address cannot be prepared after an earlier
     one was already pushed to: that is a failed push, not a refusal."""
-    env_for = _env_factory(temp_parent=temp_parent, force_trace=verbose)
+    env_for = _env_factory(
+        temp_parent=temp_parent, force_trace=verbose, addresses=urls, login=login
+    )
     checkout = private_repo.Checkout(git_cwd, env_for, temp_parent=temp_parent)
 
     def open_repo():
@@ -1033,19 +1064,25 @@ def git_fetch_with_token(
     settings, urls = _private_route(
         remote, push=False, action="the fetch", git_cwd=git_cwd, temp_parent=temp_parent
     )
+    login = Login()
     if settings is None:
         with _destination_git_env(
-            remote, None if urls else token, push=False, git_cwd=git_cwd, temp_parent=temp_parent
-        ) as env:
+            remote,
+            None if urls else token,
+            push=False,
+            git_cwd=git_cwd,
+            temp_parent=temp_parent,
+            login=login,
+        ) as (env, options):
             result = subprocess.run(
-                ["git", *_HERMETIC_ARGV_PREFIX, "fetch", "--", remote, branch],
+                ["git", *options, "fetch", "--", remote, branch],
                 capture_output=True,
                 text=True,
                 env=env,
                 cwd=str(git_cwd) if git_cwd is not None else None,
             )
     else:
-        env_for = _env_factory(temp_parent=temp_parent)
+        env_for = _env_factory(temp_parent=temp_parent, addresses=urls, login=login)
         with private_repo.open_private_repository(
             git_cwd, settings, env_for, temp_parent=temp_parent
         ) as repo:
@@ -1058,11 +1095,20 @@ def git_fetch_with_token(
         # git's fetch diagnostics quote the remote URL, which regex redaction
         # cannot be trusted to mask in every form (a path or query credential);
         # the remote and git's text are withheld rather than filtered.
+        explanation = login.explanation(result.stderr)
         raise GitFetchError(
             f"git fetch of {branch!r} from the tracking remote exited "
             f"{result.returncode}; git's output is withheld because it can "
             f"quote the remote URL"
+            + (f". {explanation}" if explanation else "")
         )
+
+
+class LsRemoteResult(subprocess.CompletedProcess):
+    """The outcome of `git_ls_remote_with_token`. `explanation` is fixed text
+    saying which login a failed read lacked, or ""."""
+
+    explanation = ""
 
 
 def git_ls_remote_with_token(
@@ -1086,31 +1132,40 @@ def git_ls_remote_with_token(
     settings, urls = _private_route(
         remote, push=False, action="the remote read", git_cwd=git_cwd, temp_parent=temp_parent
     )
+    login = Login()
     if settings is None:
         with _destination_git_env(
-            remote, None if urls else token, push=False, git_cwd=git_cwd, temp_parent=temp_parent
-        ) as env:
+            remote,
+            None if urls else token,
+            push=False,
+            git_cwd=git_cwd,
+            temp_parent=temp_parent,
+            login=login,
+        ) as (env, options):
             result = subprocess.run(
-                ["git", *_HERMETIC_ARGV_PREFIX, "ls-remote", "--exit-code", "--", remote, f"refs/heads/{ref}"],
+                ["git", *options, "ls-remote", "--exit-code", "--", remote, f"refs/heads/{ref}"],
                 capture_output=True,
                 text=True,
                 env=env,
                 cwd=str(git_cwd) if git_cwd is not None else None,
             )
     else:
-        env_for = _env_factory(temp_parent=temp_parent)
+        env_for = _env_factory(temp_parent=temp_parent, addresses=urls, login=login)
         with private_repo.open_private_repository(
             git_cwd, settings, env_for, temp_parent=temp_parent
         ) as repo:
             with env_for(token) as env:
                 result = repo.ls_remote(env, urls[0], ref)
         result = private_repo.without_proxy_secrets(result, settings, mask_stdout=False)
-    return subprocess.CompletedProcess(
+    read = LsRemoteResult(
         result.args,
         result.returncode,
         stdout=redact_push_secrets(result.stdout, known_secrets=(token,)),
         stderr=redact_push_secrets(result.stderr, known_secrets=(token,)),
     )
+    if result.returncode != 0:
+        read.explanation = login.explanation(result.stderr)
+    return read
 
 
 #: Shapes of git's OWN push output lines. A pre-push hook writes to the same
@@ -1249,6 +1304,7 @@ def git_push_with_token(
             return urls
         return push_locations(remote, git_cwd=git_cwd, temp_parent=temp_parent)
 
+    login = Login()
     if settings is None:
         environment = _destination_git_env(
             remote,
@@ -1257,10 +1313,11 @@ def git_push_with_token(
             git_cwd=git_cwd,
             force_trace=verbose,
             temp_parent=temp_parent,
+            login=login,
         )
     else:
-        environment = contextlib.nullcontext()
-    with environment as env:
+        environment = contextlib.nullcontext((None, []))
+    with environment as (env, options):
         refspec = f"{branch}:{branch}"
         if settings is not None:
             result = _push_from_private_repo(
@@ -1273,9 +1330,10 @@ def git_push_with_token(
                 dry_run=dry_run,
                 verbose=verbose,
                 temp_parent=temp_parent,
+                login=login,
             )
         else:
-            push_cmd = ["git", *_HERMETIC_ARGV_PREFIX, "push", "--set-upstream"]
+            push_cmd = ["git", *options, "push", "--set-upstream"]
             if dry_run:
                 push_cmd.append("--dry-run")
             if verbose:
@@ -1311,6 +1369,14 @@ def git_push_with_token(
             # this function) is what redacts every field before it is ever
             # stored on the raised object -- see that class's own docstring.
             sub_cause = _classify_push_failure(result.stderr, result.stdout)
+            explanation = login.explanation(result.stderr)
+            # A declined login hides nothing of a pre-push hook that git runs.
+            # Without one, the lines ahead of git's summary are git's own.
+            hidden = login.declined and private_repo.Checkout(
+                git_cwd, _env_factory(temp_parent=temp_parent)
+            ).pre_push_hook() is None
+            if hidden and sub_cause == SUB_CAUSE_LOCAL_HOOK_REJECTED:
+                sub_cause = SUB_CAUSE_UNKNOWN
 
             # A 403 means the host accepted the credential's authentication,
             # so a wrong-platform credential is excluded: no mismatch hint.
@@ -1350,7 +1416,10 @@ def git_push_with_token(
                 reject_reason = _mask(reject_reason)
             masked_remote_lines = tuple(_mask(line) for line in _extract_remote_lines(result.stderr))
             masked_local_hook_lines = tuple(
-                _mask(line) for line in _extract_local_hook_lines(result.stderr, result.stdout)
+                _mask(line)
+                for line in (
+                    [] if hidden else _extract_local_hook_lines(result.stderr, result.stdout)
+                )
             )
             reached_transport = _has_to_line(result.stderr)
 
@@ -1390,6 +1459,7 @@ def git_push_with_token(
             message = (
                 f"git push failed (exit {result.returncode}, {sub_cause}); git's own "
                 f"output is withheld because it can quote the remote URL."
+                f"{' ' + explanation if explanation else ''}"
                 f"{shown_lines_note}{mismatch_hint}{remedy_note}{facts_note}"
             )
 

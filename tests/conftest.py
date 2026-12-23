@@ -133,17 +133,21 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import tempfile
 import time
+import urllib.parse
 
 import pytest
 
 from clagentic_loadout.acquire import verb as acquire_verb
 from clagentic_loadout.ci import verb as ci_verb
 from clagentic_loadout.merge import close_verb as merge_close_verb
+from clagentic_loadout.merge import fetch_transport as merge_fetch_transport
 from clagentic_loadout.merge import post_merge_verb as merge_post_merge_verb
 from clagentic_loadout.merge import tag_release_verb as merge_tag_release_verb
 from clagentic_loadout.merge import verb as merge_verb
+from clagentic_loadout.push import destination_guard
 from clagentic_loadout.push import verb as push_verb
 from clagentic_loadout.review import verb as review_verb
 from clagentic_loadout.transport import (
@@ -291,6 +295,27 @@ _SUITE_GIT_HOSTS: tuple[str, ...] = (
     "some-self-hosted-forgejo.example.org:3000",
     "x",
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_merge_read_leaves_the_suite(monkeypatch):
+    """Autouse repo-wide: loadout-merge's read before it merges connects only to a
+    server a test started on the loopback. Aimed at any other http(s) address,
+    the invented authorities included, it is answered as a failed read."""
+    real = merge_fetch_transport.git_ls_remote_with_token
+
+    def read(remote, ref, token, git_cwd=None, **kwargs):
+        for url in destination_guard.approved_urls(remote, push=False, git_cwd=git_cwd):
+            parts = urllib.parse.urlsplit(url)
+            if parts.scheme in ("http", "https") and (
+                parts.hostname not in ("127.0.0.1", "localhost")
+                or parts.port is None
+                or parts.netloc.rpartition("@")[2] in _SUITE_GIT_HOSTS
+            ):
+                return subprocess.CompletedProcess([], 128, "", "")
+        return real(remote, ref, token, git_cwd, **kwargs)
+
+    monkeypatch.setattr(merge_fetch_transport, "git_ls_remote_with_token", read)
 
 
 @pytest.fixture(autouse=True)

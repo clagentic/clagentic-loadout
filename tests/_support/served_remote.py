@@ -15,13 +15,13 @@ from tests.test_push_guard_fetch_hermetic import _AuthenticatedGitServer, _http_
 
 #: Where the base branch's fetch goes: a local path (the fixture as it is), or
 #: the same repository over HTTP with the setting off or on.
-_NEEDS_HTTP_BACKEND = pytest.mark.skipif(
+NEEDS_HTTP_BACKEND = pytest.mark.skipif(
     not _http_backend_available(), reason="git http-backend is not installed on this host"
 )
 TRACKING_REMOTES = [
     "local",
-    pytest.param("served-setting-off", marks=_NEEDS_HTTP_BACKEND),
-    pytest.param("served-setting-on", marks=_NEEDS_HTTP_BACKEND),
+    pytest.param("served-setting-off", marks=NEEDS_HTTP_BACKEND),
+    pytest.param("served-setting-on", marks=NEEDS_HTTP_BACKEND),
 ]
 
 

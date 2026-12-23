@@ -655,6 +655,45 @@ A refusal exits `7` and names only the category, never the remote value.
 Destinations are resolved without global or system git config, as the
 credentialed git call itself runs.
 
+git names the address in every login it asks for. A login prompt is answered
+only when it names an approved address, for a push, a fetch and a read-back, with
+`fixed_git_env` off or on:
+
+- the scheme, host and port must be those of an approved address, under any user
+  name or none; a prompt that carries a path, a second `@`, a `?` or a `#` is
+  declined;
+- both git's wording and the double-quoted one that a program started by a
+  pre-push hook uses, as Git LFS does, are answered;
+- the host name may be written in another case, the default port may be written
+  out or left out, and an `http` address on its default port is also answered as
+  `https` on its default port, never the other way;
+- every other request is declined, and the failure says that a proxy or another
+  host asked for a login and got none. A pre-push hook that git runs keeps its
+  lines and its label in that failure.
+
+A proxy written with a user name and no password is handed to git with an empty
+password, in the environment of the git call that holds the token and, for a
+proxy in the checkout's config, as `-c remote.<name>.proxy=` on that call. git
+then asks nobody for that password: a proxy that is bypassed or never asks for a
+login works, and one that does ask ends the call with a message that it wants its
+password. A proxy with a password, or without a user name, is left as it is. A
+checkout whose push addresses resolve to different proxies, one of them without a
+password, is refused before anything is sent. A proxy in the checkout's config
+with a user name, no password and the git host's own address is refused before
+anything is sent.
+
+`loadout-merge` reads the base branch's tracking remote once before it merges,
+when its post-merge steps will need a fetch from it, and also with
+`--report-only`. A login that read asks for and does not get refuses the merge. A
+fetch that fails after the merge says that the pull request is merged and nothing
+was installed, and that `loadout-post-merge` finishes it.
+
+Upgrading: a remote whose host sends git to another name or port needs the new
+address; a proxy that wants a login needs its password; a proxy without a
+password in the main checkout is used for its submodules too; a proxy in a
+checkout's config with a user name, no password and the git host's own address is
+no longer accepted.
+
 The optional `fixed_git_env` setting gives the git runs of the push a fixed hook and
 config environment; see [verbs.md](verbs.md#fixed-git-environment--optional-default-off).
 

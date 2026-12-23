@@ -688,7 +688,12 @@ from clagentic_loadout.merge.tool_merge_tree import (
     tool_merge_tree,
     unsafe_tree_reason,
 )
-from clagentic_loadout.merge.fetch_transport import MergeFetchAuth, require_fetch_destination
+from clagentic_loadout.merge.fetch_transport import (
+    MergeFetchAuth,
+    MergeFetchDeniedError,
+    require_fetch_destination,
+    unanswered_login,
+)
 from clagentic_loadout.platform_detect import DEFAULT_GITHUB_HOSTNAME, PLATFORM_FORGEJO, PLATFORM_GITHUB
 from clagentic_loadout.repo_config import TRACKED_GATE_RELATIVE_PATH, find_git_top_level
 from clagentic_loadout.task_id_guard import (
@@ -1031,6 +1036,29 @@ def _require_anchored_fetch_destination(
         gate_tree = repo_path
     for tree in dict.fromkeys((gate_tree, repo_path)):
         require_fetch_destination(tree, base_branch, fetch_auth)
+
+
+def _refuse_unanswered_login_before_merge(
+    args: argparse.Namespace, base_branch: str, fetch_auth: MergeFetchAuth
+) -> None:
+    """Refuse, before the server-side merge, when the post-merge steps have to
+    fetch from a remote that asks for a login it does not get: the pull request
+    would be merged with nothing installed."""
+    if args.skip_post_merge or not args.repo_path or not _post_merge_sync_enabled(args.repo_path):
+        return
+    try:
+        declared = resolve_git_working_tree(args.repo_path)
+        steps = load_post_merge_steps(args.repo_path)
+    except PostMergeConfigError:
+        return
+    if not steps:
+        return
+    git_tree = str(declared) if declared is not None else args.repo_path
+    explanation = unanswered_login(git_tree, base_branch, fetch_auth)
+    if explanation:
+        raise MergeFetchDeniedError(
+            f"{explanation} Refused before merging, so PR #{args.pr_number} was NOT merged."
+        )
 
 
 def _refuse_tool_tree_steps_before_merge(
@@ -2669,6 +2697,8 @@ def _run(
     if args.repo_path and not args.skip_post_merge:
         require_confirmed_tree_for_steps(config_binding, args.repo_path)
 
+    _refuse_unanswered_login_before_merge(args, resolve_base_branch(pr_info), fetch_auth)
+
     # --report-only stops here: every gate above ran exactly as a real merge
     # would, and a refusal already exited with its own code. Nothing below
     # mutates the host, the tree or any task state.
@@ -3035,6 +3065,11 @@ def _run(
             # below can safely test it regardless of how early inside the
             # `try` a failure occurs.
             tree_checked_out = False
+            # Added to a sync failure: the merge above has already happened.
+            merged_not_installed = (
+                f" PR #{args.pr_number} is merged and nothing was installed; "
+                f"loadout-post-merge finishes it."
+            )
             # A checkout that is not on the base branch, or has changes to tracked
             # files, belongs to someone: its branch, HEAD and files are never moved.
             # The merged commit is fetched only, and the steps run in a tool-owned
@@ -3053,7 +3088,7 @@ def _run(
                 )
             except TreeSyncError as exc:
                 _fail(
-                    f"post-merge working-tree sync FAILED -- {exc}",
+                    f"post-merge working-tree sync FAILED -- {exc}{merged_not_installed}",
                     code=EXIT_POST_MERGE_FAILED,
                 )
             # The steps run at the base branch tip read now, never at an older merge
@@ -3096,7 +3131,7 @@ def _run(
                         )
                     except TreeSyncError as exc:
                         _fail(
-                            f"post-merge working-tree sync FAILED -- {exc}",
+                            f"post-merge working-tree sync FAILED -- {exc}{merged_not_installed}",
                             code=EXIT_POST_MERGE_FAILED,
                         )
                     tree_checked_out = True
@@ -3381,7 +3416,7 @@ def _run(
                             )
                         except TreeSyncError as exc:
                             _fail(
-                                f"post-merge working-tree sync FAILED -- {exc}",
+                                f"post-merge working-tree sync FAILED -- {exc}{merged_not_installed}",
                                 code=EXIT_POST_MERGE_FAILED,
                             )
                         tree_checked_out = True

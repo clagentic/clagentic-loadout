@@ -33,6 +33,7 @@ from clagentic_loadout.push.git_hermeticity import (
     RepoLocalConfigHazardError,
     check_git_version,
 )
+from clagentic_loadout.push.git_login import with_empty_password
 from clagentic_loadout.push.push_redaction import redact_push_secrets, redact_remote_locations
 from clagentic_loadout.transport.provider_config import load_user_config_section
 
@@ -136,16 +137,12 @@ def load_settings(config_root: str | Path | None = None) -> Settings:
             )
         values[key] = value
     proxy = values[KEY_PROXY]
-    if enabled and proxy is not None:
-        # As git splits it: up to the first delimiter, user name and password before the first `@`.
-        authority = re.split(r"[/?#]", proxy.split("://", 1)[-1], maxsplit=1)[0]
-        userinfo, at, _ = authority.partition("@")
-        if at and ":" not in userinfo:
-            # The value is not echoed.
-            raise FixedGitEnvRefusedError(
-                f"{CONFIG_SECTION}.{KEY_PROXY} in the user-level config has a user name but no "
-                f"password; git cannot ask for one here. Write both, or neither. {_TURN_OFF}"
-            )
+    if enabled and proxy is not None and with_empty_password(proxy) is not None:
+        # The value is not echoed.
+        raise FixedGitEnvRefusedError(
+            f"{CONFIG_SECTION}.{KEY_PROXY} in the user-level config has a user name but no "
+            f"password; git cannot ask for one here. Write both, or neither. {_TURN_OFF}"
+        )
     ca_file = values[KEY_CA_FILE]
     if enabled and ca_file is not None:
         values[KEY_CA_FILE] = os.path.expanduser(ca_file)
@@ -371,7 +368,7 @@ class Checkout:
     ) -> subprocess.CompletedProcess | None:
         """Run the checkout's pre-push hook with what `git push` would give it,
         or None when there is no hook."""
-        hook = self._pre_push_hook()
+        hook = self.pre_push_hook()
         if hook is None:
             return None
         stdin = self._hook_input(branch, oid, remote_oid)
@@ -404,7 +401,8 @@ class Checkout:
                     stdin=stdin,
                 )
 
-    def _pre_push_hook(self) -> Path | None:
+    def pre_push_hook(self) -> Path | None:
+        """The pre-push hook git runs for this checkout, or None."""
         top = self._run(["rev-parse", "--show-toplevel"])
         root = Path(top.stdout.strip()) if top.returncode == 0 else Path(self._git_cwd or ".")
         # Without NO_EXECUTION_CONFIG: the question is where the hooks really are.
