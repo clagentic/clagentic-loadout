@@ -12,8 +12,8 @@
   "properties": {
     "schema_version": {
       "type": "integer",
-      "enum": [1, 2],
-      "description": "Version of this record shape. 2 marks the record of a review of more than one independent pass, which states passes_total and stability; every other record is version 1."
+      "enum": [1, 2, 3],
+      "description": "Version of this record shape. 2 marks the record of a review of more than one independent pass, which states passes_total and stability; 3 marks a record that holds withheld candidates, with or without the pass fields; every other record is version 1."
     },
     "passes_total": {
       "type": "integer",
@@ -93,6 +93,28 @@
       "type": "array",
       "items": {"type": "object"},
       "description": "The findings the review dropped, each with its reason."
+    },
+    "withheld": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dropped", "open", "open_ids", "settled_ids", "companion"],
+      "description": "OPTIONAL, version 3. The candidates the review withheld from the posted comment, or settled: counts and ids only. Their text, and the reasons for settling, are in the private companion file beside the record, which only the user that wrote it can read.",
+      "properties": {
+        "dropped": {"type": "integer", "minimum": 0, "description": "Withheld as ruled out."},
+        "open": {"type": "integer", "minimum": 0, "description": "Withheld as held to be real."},
+        "open_ids": {"type": "array", "items": {"type": "string"}, "description": "The id of each withheld as open."},
+        "settled_ids": {"type": "array", "items": {"type": "string"}, "description": "The ids this review settled."},
+        "companion": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["written"],
+          "description": "Whether the private companion was written, and why not.",
+          "properties": {
+            "written": {"type": "boolean", "description": "True when the companion file was written."},
+            "reason": {"type": "string", "minLength": 1, "description": "Why it was not written."}
+          }
+        }
+      }
     },
     "chunks": {
       "type": ["array", "null"],

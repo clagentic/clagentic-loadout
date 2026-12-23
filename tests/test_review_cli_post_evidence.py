@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -457,6 +458,47 @@ def test_post_without_a_staged_set_reports_none_staged_and_changes_nothing_else(
 
     assert payload["evidence"] == {"result": "none_staged"}
     assert payload["result"] == "posted" and not _evidence_root().exists()
+
+
+@pytest.mark.parametrize("withheld,mode", [(False, 0o644), (True, 0o600)],
+                         ids=["nothing-withheld", "a-candidate-withheld"])
+def test_the_kept_set_of_a_review_that_withheld_is_owner_only(env, tmp_path, capsys, withheld, mode):
+    document = {
+        "owner": "some-owner", "repo": "some-repo", "pr_number": int(PR), "head_sha": HEAD_SHA,
+        "findings": [_blocking()],
+    }
+    judged, out = tmp_path / "judged.json", tmp_path / "withheld.json"
+    assert review_cli.main([
+        "apply-drops", "--findings", str(_write(tmp_path, "run.json", document)),
+        "--judged-out", str(judged), "--dropped-out", str(tmp_path / "dropped.json"),
+        "--withheld-out", str(out), *(["--record", "withhold 0 open r"] if withheld else []),
+    ]) == 0
+    # A readable set already kept under the comment gives the new files nothing.
+    kept = _evidence_root() / HEAD_SHA / COMMENT_ID
+    kept.mkdir(parents=True)
+    (kept / "findings.json").write_text("earlier", encoding="utf-8")
+    os.chmod(kept / "findings.json", 0o644)
+    _stage(tmp_path, capsys)
+    umask = os.umask(0)
+
+    code, payload = env.post(
+        "--findings", str(judged), "--withheld", str(out), "--status", "blocking", capsys=capsys
+    )
+    os.umask(umask)
+
+    def modes() -> set[int]:
+        return {stat.S_IMODE(path.stat().st_mode) for path in kept.iterdir()}
+
+    assert code == 0 and payload["evidence"]["result"] == "kept", payload
+    assert modes() == {mode} and len(list(kept.iterdir())) == len(STAGED)
+    # Kept again by hand, the set follows what the review record states.
+    again = [arg for name in STAGED for arg in ("--file", str(tmp_path / "to-stage" / name))]
+    assert review_cli.main(
+        ["keep-evidence", "--caller", "reviewer", "--repo", "some-owner/some-repo", "--pr", PR,
+         "--head-sha", HEAD_SHA, *again],
+        identity_provider=identity_provider("reviewer"), config_root=env.cfg,
+    ) == 0
+    assert modes() == {mode}
 
 
 def _plant_symlink_entry(staged: Path, tmp_path: Path) -> str:

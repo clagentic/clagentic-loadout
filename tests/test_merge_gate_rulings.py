@@ -444,3 +444,16 @@ class TestEveryFenceOfARole:
                 evaluator=EvaluatorGate(), ruling_scope=None,
             )
 
+
+
+def test_a_ruling_that_clears_every_listed_finding_does_not_clear_one_withheld_as_open(
+    repo, use_registry, capsys
+):
+    use_registry([ruling(kind="false_positive")])
+    withheld = {"dropped": 0, "open": 1, "open_ids": ["wh-0123456789ab"], "settled_ids": []}
+    fence = _fence("BLOCKED", findings=[_finding()], withheld=withheld)
+
+    run = _gate(sorted(PLATFORMS)[0], [_comment(1, fence)], repo, capsys)
+
+    assert run.code == verb.EXIT_GATE_RESULT_BLOCKED, run.err
+    assert "withholds 1 candidate(s) as open" in run.err

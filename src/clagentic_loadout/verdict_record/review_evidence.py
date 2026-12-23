@@ -12,6 +12,10 @@ variable, the user-level ``review_evidence.dir`` setting, then
 ``<user config root>/state/review-evidence``; the same resolution, permission rule
 and atomic writer as the review records store.
 
+The files of a review that withheld or settled a candidate hold its text, so they
+are readable by the user that wrote them and no other; another review's files take
+the store's mode.
+
 Files are copied byte for byte. Keeping evidence for a comment that already has
 some replaces the whole earlier copy, never merges into it: the new copy is built
 beside the old one and swapped in, so a failure at any step leaves the earlier copy
@@ -68,10 +72,13 @@ def describe_files(files: Mapping[str, bytes]) -> list[dict[str, Any]]:
     ]
 
 
-def keep_files(root: Path, head_sha: str, comment_id: str, files: Mapping[str, bytes]) -> Path:
+def keep_files(
+    root: Path, head_sha: str, comment_id: str, files: Mapping[str, bytes], *, mode: int = FILE_MODE
+) -> Path:
     """Store *files* (file name to content) as the evidence of *comment_id* at
     *head_sha* and return the directory. An earlier copy for the same comment is
-    replaced as a whole; it survives any failure. Raises StoreError when
+    replaced as a whole; it survives any failure. Each file is created at *mode*,
+    so a copy it replaces gives it none of its own. Raises StoreError when
     *comment_id* is not decimal digits, *head_sha* is not a full sha, a name is
     not a plain file name, or the copy cannot be written."""
     # Imported here, not at module level, for the reason artifact_store gives.
@@ -88,14 +95,14 @@ def keep_files(root: Path, head_sha: str, comment_id: str, files: Mapping[str, b
         if final.is_symlink() or (final.exists() and not final.is_dir()):
             raise StoreError(f"{str(final)!r} is not a directory, refusing to replace it")
         staged = head / f".{comment_id}.{uuid.uuid4().hex}.new"
-        mode = stat.S_IMODE(head.stat().st_mode)
-        staged.mkdir(mode=mode)
+        directory_mode = stat.S_IMODE(head.stat().st_mode)
+        staged.mkdir(mode=directory_mode)
         try:
-            os.chmod(staged, mode)
+            os.chmod(staged, directory_mode)
             for name, data in files.items():
                 target = staged / name
-                write_bytes_atomic(target, data, mode=FILE_MODE)
-                os.chmod(target, FILE_MODE)
+                write_bytes_atomic(target, data, mode=mode)
+                os.chmod(target, mode)
             _swap_in(staged, final, head, comment_id)
         except BaseException:
             shutil.rmtree(staged, ignore_errors=True)

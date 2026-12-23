@@ -19,7 +19,7 @@ message removes only the finding with the same message; one without a message
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 
@@ -28,19 +28,49 @@ def candidate_id(entry: Mapping[str, Any]) -> str:
     return f"{entry.get('file')}:{entry.get('line')}:{entry.get('rule_id')}"
 
 
-def _is_dropped(finding: Mapping[str, Any], dropped_by_id: Mapping[str, set[str] | None]) -> bool:
-    """Whether *finding* is a dropped candidate. Two candidates can share
-    ``file:line:rule_id`` (and a fingerprint), so the message tells them apart
-    when the dropped entry carries one. A dropped entry without a message, or a
-    finding without one, can only be matched by location."""
+def _as_is(message: str) -> str:
+    return message
+
+
+def messages_by_id(
+    entries: Iterable[Any], *, form: Callable[[str], str] = _as_is
+) -> dict[str, set[str] | None]:
+    """For each location id of *entries*: the messages there, each as *form* gives
+    it, or None when any entry there carries no message and so can only match by
+    location. Entries that are not mappings are left alone."""
+    by_id: dict[str, set[str] | None] = {}
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        key = candidate_id(entry)
+        message = entry.get("message")
+        messages = by_id.get(key, set())
+        if not isinstance(message, str):
+            by_id[key] = None
+        elif messages is not None:
+            messages.add(form(message))
+            by_id[key] = messages
+    return by_id
+
+
+def is_listed(
+    finding: Mapping[str, Any],
+    by_id: Mapping[str, set[str] | None],
+    *,
+    form: Callable[[str], str] = _as_is,
+) -> bool:
+    """Whether *finding* is one of the candidates *by_id* (messages_by_id) lists.
+    Two candidates can share ``file:line:rule_id`` (and a fingerprint), so the
+    message tells them apart when the listed entry carries one. An entry without
+    a message, or a finding without one, can only be matched by location."""
     key = candidate_id(finding)
-    if key not in dropped_by_id:
+    if key not in by_id:
         return False
-    messages = dropped_by_id[key]
+    messages = by_id[key]
     message = finding.get("message")
     if messages is None or not isinstance(message, str):
         return True
-    return message in messages
+    return form(message) in messages
 
 
 def drop_overlapping(
@@ -53,25 +83,12 @@ def drop_overlapping(
     One stderr notice per removed candidate. Entries that are not mappings are
     left alone; their own validation reports them. With nothing to remove the
     same list is returned, untouched."""
-    # Per location id: the messages of the dropped entries there, or None when
-    # any of them carries no message and so can only match by location.
-    dropped_by_id: dict[str, set[str] | None] = {}
-    for entry in dropped:
-        if not isinstance(entry, Mapping):
-            continue
-        key = candidate_id(entry)
-        message = entry.get("message")
-        messages = dropped_by_id.get(key, set())
-        if not isinstance(message, str):
-            dropped_by_id[key] = None
-        elif messages is not None:
-            messages.add(message)
-            dropped_by_id[key] = messages
+    dropped_by_id = messages_by_id(dropped)
     if not dropped_by_id:
         return findings
     kept: list[dict[str, Any]] = []
     for finding in findings:
-        if isinstance(finding, Mapping) and _is_dropped(finding, dropped_by_id):
+        if isinstance(finding, Mapping) and is_listed(finding, dropped_by_id):
             print(
                 f"{prog}: notice: candidate {candidate_id(finding)} is in both --findings "
                 "and --dropped; the drop is honoured",
@@ -82,4 +99,4 @@ def drop_overlapping(
     return kept
 
 
-__all__ = ["candidate_id", "drop_overlapping"]
+__all__ = ["candidate_id", "drop_overlapping", "is_listed", "messages_by_id"]

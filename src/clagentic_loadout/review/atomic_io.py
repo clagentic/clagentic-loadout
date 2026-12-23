@@ -40,6 +40,14 @@ def write_json_atomic(path: Path, data: Any) -> None:
     write_bytes_atomic(path, json.dumps(data, indent=2, sort_keys=True).encode("utf-8"))
 
 
+def create_private_dir(path: Path) -> None:
+    """ensure_private_dir for a directory this call creates. One already at
+    *path* was made by someone else and keeps its mode. Raises OSError on
+    failure."""
+    if not path.is_dir():
+        ensure_private_dir(path)
+
+
 def ensure_private_dir(path: Path) -> None:
     """Create *path* (and any missing parents) so that *path* itself is owner
     only, created at that mode. A directory that already exists wider, from an

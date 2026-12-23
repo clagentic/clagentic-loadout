@@ -414,6 +414,13 @@ shapes are non-blocking because the evaluator can check them itself:
    `file:line:rule_id`), and the posted comment and fence list it as dropped with the
    reason.
 
+A candidate whose text must not be posted is withheld instead (`apply-drops`,
+`withhold <id> <dropped|open> <reason>`; see [verbs.md](verbs.md#applying-drops-and-keeping-evidence)).
+It is removed from the findings before evaluation. One withheld as `dropped` changes nothing
+else; with one withheld as `open` the outcome is never CLEAN, although the evaluator is not
+given the candidate. The same reviewer can settle it later at the same head
+(`post --settle-withheld`).
+
 What stays blocking: an in-range finding with a floor category on an exposed path, or with
 facts that score at or above the threshold, blocks whatever severity or rule_id it carries;
 a finding with absent or invalid facts is worst case and makes the outcome DEGRADED. A

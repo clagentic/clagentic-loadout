@@ -592,6 +592,37 @@ established from trusted input, and an absent, unknown, unrecognised or unverifi
 resolves to the worst case. The gate is a one-way barrier: it adds refusals and never clears
 a block on its own authority.
 
+### A withheld candidate
+
+A fence may state that the reviewer kept candidates out of the comment (`withheld`: counts and
+random ids; `fence_schema_version` 11). For each fence of a role at the head, the gate first
+works out which ids withheld as `open` **no later fence of the same role at the same head
+settles** (`settled_ids`). An id settled by the same or an earlier fence, by another role or
+at another head is not settled.
+
+- **One or more left:** the gate refuses the merge, naming the reviewer, the comment, the
+  number and the ids. It decides this first, from the fences alone: the status and outcome the
+  fence records, a disposition or ruling that clears every listed finding, a clearance by the
+  same reviewer and `merge.evaluator.allow_degraded` change nothing, because a withheld
+  candidate is in no list that any of them could cover. Two ways out: the same reviewer
+  settles the ids in a later verdict at this head (`loadout-review post --settle-withheld`),
+  or a review at a new head.
+- **None left:** the fence is judged as if it had withheld nothing as open. Its listed findings
+  need their own way as for any fence (a disposition, a ruling, a clearance), its own
+  recomputation at the live base must be clean and not degraded, and a recorded BLOCKED whose
+  only reason was the withheld candidates no longer holds the merge.
+
+The merge, and a `--report-only` run, print how many withheld candidates were settled at the
+head, their ids and the comments that settled them, and the merge attestation carries the same
+line (`Settled withheld candidates`). Numbers and ids only.
+
+A reviewer alone can settle a withheld security finding, which it cannot do for a shown one:
+a shown one needs an entry on the base branch, and such an entry would publish the place. By
+procedure it does so only after the caller's ruling (see
+[verbs.md](verbs.md#applying-drops-and-keeping-evidence)). As for every fence, all of this
+applies to the required reviewer roles. Candidates withheld as `dropped` change nothing at the
+gate.
+
 ### Policy is read at the live base
 
 Dispositions and the repo profile (whose posture keys are the stakes) are read from the PR's **live base revision**, where the base is the
@@ -708,7 +739,7 @@ Every one of these must hold, or the earlier fence stays in force exactly as bef
 
 | Condition | Why |
 |---|---|
-| The earlier fence is evaluated, BLOCKED, carries its `evaluated_findings`, and lists its `findings_open`. | Without them nothing can be checked. |
+| The earlier fence is evaluated, BLOCKED, carries its `evaluated_findings`, lists its `findings_open` and withholds no candidate as open that is still unsettled. | Without them nothing can be checked. |
 | **Every** finding it lists is cleared, and the latest word on each, among the role's later fences at the head, is a clearance and not a re-raise. | One finding left open keeps the block. |
 | Each clearance is by the same role (the platform login decides authorship), is for this head, and has a non-blank `evidence` (or `reason`). | A clearance by another reviewer, at another head or without evidence clears nothing. |
 | When the block states a `fingerprint`, the clearance states the same one. | A clearance without one cannot be shown to be for that finding, so it does not answer a fingerprinted block. |

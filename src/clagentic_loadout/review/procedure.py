@@ -28,6 +28,7 @@ from typing import Any
 
 from clagentic_loadout._version import get_version
 from clagentic_loadout.platform_detect import PLATFORM_FORGEJO
+from clagentic_loadout.review.atomic_io import create_private_dir
 from clagentic_loadout.review.profile_spec_section import show_line
 from clagentic_loadout.review.stage_manifest import MANIFEST_NAME
 
@@ -38,6 +39,7 @@ FINDINGS_NAME = "findings.json"
 RECORDS_NAME = "records.txt"
 JUDGED_NAME = "judged.json"
 DROPPED_NAME = "dropped.json"
+WITHHELD_NAME = "withheld.json"
 COVERAGE_NAME = "coverage.json"
 REJECT_REASON_NAME = "reject-reason.txt"
 RECORD_FLAG = "--record"
@@ -132,7 +134,7 @@ class ProcedureInputs:
 def kept_file_names(spec_hash: str | None) -> tuple[str, ...]:
     """The file names `stage-evidence` is given, which must differ from one another
     and from the scanner input's own name."""
-    names = [FINDINGS_NAME, JUDGED_NAME, DROPPED_NAME, RECORDS_NAME]
+    names = [FINDINGS_NAME, JUDGED_NAME, DROPPED_NAME, WITHHELD_NAME, RECORDS_NAME]
     if spec_hash is not None:
         names.append(COVERAGE_NAME)
     return tuple(names)
@@ -207,6 +209,7 @@ def work_files(inputs: ProcedureInputs) -> dict[str, str | None]:
         "records": str(work / RECORDS_NAME),
         "judged": str(work / JUDGED_NAME),
         "dropped": str(work / DROPPED_NAME),
+        "withheld": str(work / WITHHELD_NAME),
         "coverage": str(work / COVERAGE_NAME) if spec else None,
         "reject_reason": str(work / REJECT_REASON_NAME) if spec else None,
         "scanner_input": inputs.scanner_input,
@@ -251,7 +254,7 @@ def build_lines(inputs: ProcedureInputs) -> list[dict[str, str]]:
         "loadout-review", "apply-drops",
         "--findings", files["findings"], "--records-out", files["records"],
         "--judged-out", files["judged"], "--dropped-out", files["dropped"],
-        "--manifest", files["manifest"],
+        "--withheld-out", files["withheld"], "--manifest", files["manifest"],
     ]
     if scanner is not None:
         apply += ["--scanner-input", scanner]
@@ -271,6 +274,7 @@ def build_lines(inputs: ProcedureInputs) -> list[dict[str, str]]:
             "loadout-review", "stage-inputs", "--caller", inputs.role,
             "--repo", inputs.repo, "--pr", str(inputs.pr),
             "--findings", files["judged"], "--dropped", files["dropped"],
+            "--withheld", files["withheld"],
         ]
         if scanner is not None:
             parts += ["--scanner-input", scanner]
@@ -293,7 +297,9 @@ def build_lines(inputs: ProcedureInputs) -> list[dict[str, str]]:
         "loadout-review", "stage-evidence", "--caller", inputs.role, "--repo", inputs.repo,
         "--pr", str(inputs.pr), "--head-sha", inputs.head_sha,
     ]
-    kept = [files["findings"], files["judged"], files["dropped"], files["records"]]
+    kept = [
+        files["findings"], files["judged"], files["dropped"], files["withheld"], files["records"],
+    ]
     if spec is not None:
         kept.append(files["coverage"])
     if scanner is not None:
@@ -325,15 +331,24 @@ def records_input() -> dict[str, str]:
         "rule": (
             f"append one shell-quoted {RECORD_FLAG} argument per record to the {STEP_APPLY} "
             f"line; with no records the line runs as printed. The {STEP_APPLY} step writes "
-            "the records it used to the records file."
+            "the records it used to the records file. A candidate whose text must not be "
+            "posted takes 'withhold <id> <dropped|open> <reason>' instead of drop: the "
+            "comment states only how many are withheld, and an open one blocks. A later post "
+            "at the same head settles an open one with --settle-withheld <id> <reason>: never "
+            "on a reviewer's own judgement, only after the caller's ruling, and the reason "
+            "names where that ruling is recorded. A reason in a --record or --settle-withheld "
+            "argument can be read by other local users and kept in a shell history, so write "
+            "no text of the candidate there."
         ),
     }
 
 
 def create_work_area(inputs: ProcedureInputs) -> None:
     """Create the work directory. No records file is created: `apply-drops` writes
-    records.txt itself (--records-out), and the hits step runs with no records."""
-    inputs.work_dir.mkdir(parents=True, exist_ok=True)
+    records.txt itself (--records-out), and the hits step runs with no records.
+    A directory made here is owner only: the files written in it hold what the
+    engine and the reviewer said."""
+    create_private_dir(inputs.work_dir)
 
 
 __all__ = [

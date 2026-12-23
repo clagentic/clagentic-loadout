@@ -4,6 +4,7 @@ A UTF-8 text file, one record per line, blank lines ignored; the inline form is 
 record per ``--record`` argument, parsed by the same code::
 
     drop <id> <reason>
+    withhold <id> <dropped|open> <reason>
     tag <n> <in-spec|out-of-spec|fix-caused>
     cover <criterion-id> <met|unmet>
     reject <text>
@@ -11,23 +12,24 @@ record per ``--record`` argument, parsed by the same code::
 Only the fixed leading fields are split off; everything after them is kept as a
 string, byte for byte, and never reaches a shell, eval or template. ``id`` is a
 finding's zero-based position in the findings array, or ``sN``, the 1-based number
-of a scanner hit. This module parses and checks the shape of each record; whether
-an id names something is the caller's check, against the findings and the hits.
+of a scanner hit; `withhold` takes the same ids as `drop`. This module parses and
+checks the shape of each record; whether an id names something is the caller's
+check, against the findings and the hits.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from clagentic_loadout.merge.fence_state import COVERAGE_STATUSES, SPEC_TAGS
+from clagentic_loadout.merge.fence_state import COVERAGE_STATUSES, SPEC_TAGS, WITHHELD_STATES
 from clagentic_loadout.review.docs_only_review import DocsOnlyError, check_reason
 
 _RECORD_RE = re.compile(r"\A(\S+)(?:[ \t]+(.*))?\Z")
 _FINDING_ID_RE = re.compile(r"\A[0-9]{1,9}\Z")
 _HIT_ID_RE = re.compile(r"\As([1-9][0-9]{0,8})\Z")
-_KEYWORDS = ("drop", "tag", "cover", "reject")
+_KEYWORDS = ("drop", "tag", "cover", "reject", "withhold")
 
 
 class RecordsError(ValueError):
@@ -39,6 +41,15 @@ class Drop:
     line: int
     #: ``("finding", position)`` or ``("hit", number)``.
     target: tuple[str, int]
+    reason: str
+
+
+@dataclass(frozen=True)
+class Withhold:
+    line: int
+    target: tuple[str, int]
+    #: One of merge.fence_state.WITHHELD_STATES.
+    state: str
     reason: str
 
 
@@ -75,6 +86,7 @@ class Records:
     unit: str = "line"
     #: The records as text: the file's own text, or the inline records one per line.
     text: str = ""
+    withholds: tuple[Withhold, ...] = ()
 
     def ref(self, number: int) -> str:
         """Record *number* as a short reference inside a longer message."""
@@ -143,10 +155,7 @@ def parse_arguments(values: list[str]) -> Records:
     )
     kept = [value for value in values if value.strip()]
     text = "".join(f"{value}\n" for value in kept)
-    return Records(
-        records.path, records.drops, records.tags, records.covers, records.rejects,
-        records.label, records.unit, text,
-    )
+    return replace(records, text=text)
 
 
 def _parse(
@@ -156,6 +165,7 @@ def _parse(
     tags: list[Tag] = []
     covers: list[Cover] = []
     rejects: list[Reject] = []
+    withholds: list[Withhold] = []
     for number, raw in items:
         line = raw[:-1] if raw.endswith("\r") else raw
         if not line.strip():
@@ -183,6 +193,18 @@ def _parse(
             if not value.strip():
                 raise RecordsError(f"{where}: drop {first} needs a reason")
             drops.append(Drop(number, _target(first, where), value))
+        elif keyword == "withhold":
+            parts = _RECORD_RE.match(value)
+            state = parts.group(1) if parts else ""
+            reason = (parts.group(2) or "") if parts else ""
+            if state not in WITHHELD_STATES:
+                raise RecordsError(
+                    f"{where}: withhold {first} needs one of {list(WITHHELD_STATES)} before "
+                    f"its reason, got {state!r}"
+                )
+            if not reason.strip():
+                raise RecordsError(f"{where}: withhold {first} {state} needs a reason")
+            withholds.append(Withhold(number, _target(first, where), state, reason))
         elif keyword == "tag":
             if not _FINDING_ID_RE.match(first):
                 raise RecordsError(f"{where}: {first!r} is not a finding position (0, 1, ...)")
@@ -195,7 +217,10 @@ def _parse(
                     f"{where}: cover status must be one of {list(COVERAGE_STATUSES)}, got {value!r}"
                 )
             covers.append(Cover(number, first, value))
-    return Records(path, tuple(drops), tuple(tags), tuple(covers), tuple(rejects), label, unit, text)
+    return Records(
+        path, tuple(drops), tuple(tags), tuple(covers), tuple(rejects), label, unit, text,
+        tuple(withholds),
+    )
 
 
 __all__ = [
@@ -205,6 +230,7 @@ __all__ = [
     "RecordsError",
     "Reject",
     "Tag",
+    "Withhold",
     "parse_arguments",
     "parse_records",
 ]

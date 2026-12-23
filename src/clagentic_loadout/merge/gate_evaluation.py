@@ -24,6 +24,11 @@ disposition it applied.
 
 Decision table, for the fence outcome F and the gate's own outcome G:
 
+  F withholds a candidate as open      refuse, naming the number and ids; decided
+    that no later fence settles        first, from the fences alone, and nothing
+                                       else clears it
+  F BLOCKED only by withheld ones,     pass
+    all settled; G CLEAN
   F STALE, or G STALE                  refuse, naming the heads
   F CLEAN, G anything else             refuse, naming the difference (an expired
                                        entry, a policy base that moved, a
@@ -551,6 +556,18 @@ def _apply_decision_table(
     label = reviewer_name.upper()
     where = f"comment #{verdict.comment_id} on PR #{verdict.pr_number}"
 
+    # Ahead of everything that could let the fence pass: a withheld candidate is
+    # in no list, so no disposition, ruling or allowance can be shown to cover it.
+    if state.withheld_open:
+        ids = ", ".join(state.withheld_ids) or "none stated"
+        raise VerdictBlockingError(
+            f"{label} BLOCKED merge — verdict ({where}) withholds {state.withheld_open} "
+            f"candidate(s) as open that no later verdict settles (ids: {ids}). They are not "
+            f"listed, so no disposition, ruling, clearance or merge.evaluator.allow_degraded "
+            f"applies to them. Two ways out: the same reviewer settles them in a later verdict "
+            f"at this head (`loadout-review post --settle-withheld`), or a review at a new head."
+        )
+
     if not state.evaluated:
         if evaluator.require_evaluated:
             raise VerdictNotEvaluatedError(
@@ -653,6 +670,24 @@ def _apply_decision_table(
         and bool(state.findings_open)
         and not unmatched
     )
+    # A recorded block whose only reason was candidates withheld as open: they
+    # are all settled, the fence lists nothing open, and the gate's own
+    # computation finds nothing blocking or degraded.
+    if (
+        fence_outcome == OUTCOME_BLOCKED
+        and gate_outcome == OUTCOME_CLEAN
+        and state.withheld_released
+        and not state.findings_open
+    ):
+        return GateEvaluation(
+            reviewer=reviewer_name,
+            evaluated=True,
+            fence_outcome=fence_outcome,
+            gate_outcome=gate_outcome,
+            notices=_ruling_notices(label, where, computed, applied_rulings, unapplied_rulings),
+            **ruling_fields,
+        )
+
     if cleared_by_disposition:
         notices: list[str] = []
         if applied:

@@ -12,7 +12,7 @@ opened descriptor that is checked (regular file, no symlink, one link, owned by 
 effective user) before a byte is read, and checks the bytes against the manifest. Its
 inputs are parsed from those verified bytes in memory.
 
-The seven inputs and the fixed name each is staged under::
+The inputs and the fixed name each is staged under::
 
     findings             --findings
     dropped              --dropped
@@ -21,6 +21,7 @@ The seven inputs and the fixed name each is staged under::
     reject_justification --reject-justification-file
     state                --state-file
     resolved_findings    --resolved-findings
+    withheld             --withheld
 
 Exit codes of `stage-inputs`: 0 staged; 64 refused (an unusable --repo or --pr, a file
 that is missing, unreadable or not a regular file, or no --findings), with nothing
@@ -79,6 +80,7 @@ INPUTS: tuple[StagedInput, ...] = (
     StagedInput("reject_justification", "--reject-justification-file", "reject_justification_file"),
     StagedInput("state", "--state-file", "state_file"),
     StagedInput("resolved_findings", "--resolved-findings", "resolved_findings"),
+    StagedInput("withheld", "--withheld", "withheld"),
 )
 _BY_NAME = {item.name: item for item in INPUTS}
 
@@ -125,7 +127,7 @@ def add_stage_inputs_parser(
         help="Stage the files a `post` reads, under fixed names, for that post.",
         description="Copies each named file, byte for byte, under its fixed name "
         "(findings, dropped, scanner_input, spec_coverage, reject_justification, state, "
-        "resolved_findings) into a staging directory computed from the bound caller, --repo "
+        "resolved_findings, withheld) into a staging directory computed from the bound caller, --repo "
         "and --pr (mode 0700, files 0600), with a manifest of each copy's size and sha256, "
         "replacing any earlier staged set for the same key as a whole. `loadout-review post` "
         "for the same caller, repository and pull request reads these inputs only from that "
@@ -169,6 +171,14 @@ def add_stage_inputs_parser(
         "Cannot be combined with a scanners_run entry in --state-file.",
     )
     stage.add_argument("--resolved-findings", default=None, help=resolved_help)
+    stage.add_argument(
+        "--withheld",
+        default=None,
+        help="The candidates kept out of the comment, as `apply-drops --withheld-out` writes "
+        "them. `post` states only how many there are, and refuses 'clean' while one is open. "
+        "Required when the findings file states that candidates were withheld: `post` refuses "
+        "a set in which this is not the file those findings were written with.",
+    )
     stage.add_argument(
         "--spec-coverage",
         default=None,

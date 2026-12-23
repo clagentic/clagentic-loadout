@@ -115,6 +115,10 @@ def _gate(platform, comments, repo, capsys, *, name=NAME, login=LOGIN, head=HEAD
 BLOCKED = verb.EXIT_GATE_RESULT_BLOCKED
 
 
+_WITHHELD = {"dropped": 0, "open": 1, "open_ids": ["wh-0123456789ab"], "settled_ids": []}
+_SETTLES = {"dropped": 0, "open": 0, "open_ids": [], "settled_ids": ["wh-0123456789ab"]}
+
+
 @pytest.mark.parametrize("platform", sorted(PLATFORMS))
 class TestProcessRecordRule:
     """The policy names the rule as process record: the reviewer's clearance is enough."""
@@ -126,6 +130,13 @@ class TestProcessRecordRule:
         assert code == verb.EXIT_OK, err
         assert "superseded by the reviewer's own clearance" in err
         assert f"{FINDING_ID} cleared by comment #2 (cleared_claim): the record is in the PR body" in err
+
+    def test_a_clearance_supersedes_once_the_withheld_id_is_settled(self, platform, tmp_path, capsys):
+        repo = _repo(tmp_path, _profile(rule_ids=["R1"]))
+        comments = _comments(_blocked(withheld=_WITHHELD), _clearing(_claim(), withheld=_SETTLES))
+        code, err = _gate(platform, comments, repo, capsys)
+        assert code == verb.EXIT_OK, err
+        assert "superseded by the reviewer's own clearance" in err
 
     def test_the_rule_is_matched_as_a_pattern(self, platform, tmp_path, capsys):
         repo = _repo(tmp_path, _profile(rule_ids=["R*"]))
@@ -279,6 +290,12 @@ class TestClearanceThatClearsNothing:
         comments = _comments(_blocked(), _clearing(_claim()), _blocked())
         code, _ = _gate(platform, comments, repo, capsys)
         assert code == BLOCKED
+
+    def test_a_clearance_of_a_fence_that_withholds_one_as_open(self, platform, repo, capsys):
+        blocked = _blocked(withheld=_WITHHELD)
+        code, err = _gate(platform, _comments(blocked, _clearing(_claim())), repo, capsys)
+        assert code == BLOCKED
+        assert "withholds 1 candidate(s) as open" in err
 
     def test_one_of_two_findings_cleared(self, platform, repo, capsys):
         comments = _comments(_blocked(FINDING, OTHER), _clearing(_claim()))

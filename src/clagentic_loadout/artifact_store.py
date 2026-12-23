@@ -113,15 +113,16 @@ def write_into_head_dir(
     kind: StoreKind,
     description: str,
     untrusted_roots: Sequence[Path] = (),
+    mode: int = FILE_MODE,
 ) -> Path:
-    """Store *payload* as *file_name* under the directory of *head_sha* and
-    return its path. *description* names the thing written in the failure
-    message. Raises StoreError when the root is a refused location or the file
-    cannot be written."""
+    """Store *payload* as *file_name* under the directory of *head_sha*, with
+    *mode* from its creation, and return its path. *description* names the thing
+    written in the failure message. Raises StoreError when the root is a refused
+    location or the file cannot be written."""
     refuse_untrusted(root, untrusted_roots, kind)
     directory = head_dir(root, head_sha)
     try:
-        return _write_once(root, directory, file_name, payload)
+        return _write_once(root, directory, file_name, payload, mode)
     except OSError as exc:
         raise StoreError(
             f"cannot write {description} under {str(root)!r} "
@@ -179,7 +180,9 @@ def _prepare_head_dir(root: Path, directory: Path) -> None:
         os.chmod(directory, head_mode)
 
 
-def _write_once(root: Path, directory: Path, file_name: str, payload: bytes) -> Path:
+def _write_once(
+    root: Path, directory: Path, file_name: str, payload: bytes, mode: int
+) -> Path:
     # Imported here, not at module level: the review package imports the review
     # verb, which writes records, so a module-level import would make importing
     # this store first (for example from the push verb) a circular import.
@@ -187,8 +190,8 @@ def _write_once(root: Path, directory: Path, file_name: str, payload: bytes) -> 
 
     _prepare_head_dir(root, directory)
     target = directory / file_name
-    write_bytes_atomic(target, payload, mode=FILE_MODE)
-    os.chmod(target, FILE_MODE)
+    write_bytes_atomic(target, payload, mode=mode)
+    os.chmod(target, mode)
     return target
 
 
