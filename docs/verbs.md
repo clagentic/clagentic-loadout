@@ -2368,7 +2368,7 @@ verb. Platform is auto-detected from the git remote
 injection uses `GIT_ASKPASS` with an isolated `HOME`; no token ever
 appears in an argv, a log line, or a shell string.
 
-The token is given only when git asks for a login of an approved address; see
+A login prompt is answered only when it names an approved address; see
 [integration.md](integration.md#token-destination-push). A failure says when a
 proxy or another host asked for a login and got none, or when a proxy wants its
 password; `loadout-merge` looks for either before it merges. Upgrading: a remote

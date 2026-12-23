@@ -1451,3 +1451,49 @@ def test_a_pre_push_hook_is_given_the_address_as_written(setting, host, monkeypa
 
     assert code == verb.EXIT_OK, capsys.readouterr().err
     assert host.server_ref("refs/heads/feature")
+
+
+# -- a pre-push hook that asks for a login -------------------------------------
+
+
+def _hook_asks(word: str, address: str) -> str:
+    """A shell substitution that asks as a program a hook starts does."""
+    return f'$("$GIT_ASKPASS" "{word} for \\"{address}\\"")'
+
+
+#: (hook, given the git host and port; the exit code of the push)
+_HOOK_LOGINS = {
+    "approved-address": (
+        lambda at: (
+            f'[ "{_hook_asks("Username", f"http://{at}")}" = x-access-token ] && '
+            f'[ "{_hook_asks("Password", f"http://x-access-token@{at}")}" = {TOKEN} ]'
+        ),
+        verb.EXIT_OK,
+    ),
+    "declined-address": (
+        lambda at: (
+            'echo "the hook says no"\n'
+            f': "{_hook_asks("Password", "http://other.invalid")}"\nexit 1'
+        ),
+        verb.EXIT_PUSH_FAILED,
+    ),
+}
+
+
+@pytest.mark.parametrize(("hook", "expected"), _HOOK_LOGINS.values(), ids=_HOOK_LOGINS.keys())
+def test_a_pre_push_hook_that_asks_for_a_login(hook, expected, host, monkeypatch, capsys):
+    _script(host.repo / ".git/hooks/pre-push", hook(host.server.authority))
+    monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, "0")
+
+    code = _push(host, monkeypatch)
+
+    _out, err = capsys.readouterr()
+    assert code == expected, err
+    assert TOKEN not in err
+    if expected == verb.EXIT_OK:
+        assert host.server_ref("refs/heads/feature")
+        return
+    envelope = json.loads(next(line for line in err.splitlines() if line.startswith("{")))
+    assert envelope["sub_cause"] == "local-hook-rejected"
+    assert "the hook says no" in envelope["local_hook_lines"]
+    assert _DECLINED_SAID in err

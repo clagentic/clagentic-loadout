@@ -1370,9 +1370,12 @@ def git_push_with_token(
             # stored on the raised object -- see that class's own docstring.
             sub_cause = _classify_push_failure(result.stderr, result.stdout)
             explanation = login.explanation(result.stderr)
-            # After a declined login, the lines ahead of git's summary are git's
-            # own, not a hook's.
-            if login.declined and sub_cause == SUB_CAUSE_LOCAL_HOOK_REJECTED:
+            # A declined login hides nothing of a pre-push hook that git runs.
+            # Without one, the lines ahead of git's summary are git's own.
+            hidden = login.declined and private_repo.Checkout(
+                git_cwd, _env_factory(temp_parent=temp_parent)
+            ).pre_push_hook() is None
+            if hidden and sub_cause == SUB_CAUSE_LOCAL_HOOK_REJECTED:
                 sub_cause = SUB_CAUSE_UNKNOWN
 
             # A 403 means the host accepted the credential's authentication,
@@ -1415,7 +1418,7 @@ def git_push_with_token(
             masked_local_hook_lines = tuple(
                 _mask(line)
                 for line in (
-                    [] if login.declined else _extract_local_hook_lines(result.stderr, result.stdout)
+                    [] if hidden else _extract_local_hook_lines(result.stderr, result.stdout)
                 )
             )
             reached_transport = _has_to_line(result.stderr)

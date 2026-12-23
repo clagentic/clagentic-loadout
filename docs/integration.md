@@ -655,17 +655,21 @@ A refusal exits `7` and names only the category, never the remote value.
 Destinations are resolved without global or system git config, as the
 credentialed git call itself runs.
 
-git names the address in every login it asks for. The token is given for the
-approved addresses only, for a push, a fetch and a read-back, with
+git names the address in every login it asks for. A login prompt is answered
+only when it names an approved address, for a push, a fetch and a read-back, with
 `fixed_git_env` off or on:
 
 - the scheme, host and port must be those of an approved address, under any user
-  name or none; a prompt that carries a path or a second `@` is declined;
+  name or none; a prompt that carries a path, a second `@`, a `?` or a `#` is
+  declined;
+- both git's wording and the double-quoted one that a program started by a
+  pre-push hook uses, as Git LFS does, are answered;
 - the host name may be written in another case, the default port may be written
   out or left out, and an `http` address on its default port is also answered as
   `https` on its default port, never the other way;
 - every other request is declined, and the failure says that a proxy or another
-  host asked for a login and got none.
+  host asked for a login and got none. A pre-push hook that git runs keeps its
+  lines and its label in that failure.
 
 A proxy written with a user name and no password is handed to git with an empty
 password, in the environment of the git call that holds the token and, for a

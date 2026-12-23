@@ -368,7 +368,7 @@ class Checkout:
     ) -> subprocess.CompletedProcess | None:
         """Run the checkout's pre-push hook with what `git push` would give it,
         or None when there is no hook."""
-        hook = self._pre_push_hook()
+        hook = self.pre_push_hook()
         if hook is None:
             return None
         stdin = self._hook_input(branch, oid, remote_oid)
@@ -401,7 +401,8 @@ class Checkout:
                     stdin=stdin,
                 )
 
-    def _pre_push_hook(self) -> Path | None:
+    def pre_push_hook(self) -> Path | None:
+        """The pre-push hook git runs for this checkout, or None."""
         top = self._run(["rev-parse", "--show-toplevel"])
         root = Path(top.stdout.strip()) if top.returncode == 0 else Path(self._git_cwd or ".")
         # Without NO_EXECUTION_CONFIG: the question is where the hooks really are.

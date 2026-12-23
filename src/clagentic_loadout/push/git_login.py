@@ -11,6 +11,7 @@ password, so that git does not ask for one.
 
 from __future__ import annotations
 
+import itertools
 import re
 import shlex
 import subprocess
@@ -23,6 +24,10 @@ from clagentic_loadout.push.git_hermeticity import RepoLocalConfigHazardError
 USERNAME = "x-access-token"
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+
+#: (the quote before the address, what ends the prompt): git's wording, then the
+#: one a program started by a pre-push hook uses, as Git LFS does.
+_WORDINGS = (("'", "': "), ('"', '"'))
 
 #: The proxy variables git reads. It does not read HTTP_PROXY.
 _PROXY_VARIABLES = ("http_proxy", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
@@ -201,26 +206,24 @@ def make_askpass_script(
     file's own text, in process argv, or in any human-readable env dump of
     the parent process. git invokes the script once per credential prompt,
     passing the prompt string as $1. A prompt that names one of *addresses* (an
-    http(s) URL each) is answered: a username prompt with a fixed placeholder
-    username, a password prompt, whatever user name it holds, with the token
-    file's contents. Every other prompt is declined, and *note_path* is then
-    created.
+    http(s) URL each), in one of the two wordings, is answered: a username prompt
+    with a fixed placeholder username, a password prompt, whatever user name it
+    holds, with the token file's contents. Every other prompt is declined, and
+    *note_path* is then created.
     """
     usernames: set[str] = set()
     passwords: set[str] = set()
-    closing = shlex.quote("': ")
     for address in addresses:
         for scheme, hosts in _prompted(address):
-            for host in hosts:
-                usernames.add(shlex.quote(f"Username for '{scheme}") + _any_case(host) + closing)
+            for host, (quote, ending) in itertools.product(hosts, _WORDINGS):
+                named = _any_case(host) + shlex.quote(ending)
+                usernames.add(shlex.quote(f"Username for {quote}{scheme}") + named)
                 for user in ("", "*@"):
-                    passwords.add(
-                        shlex.quote(f"Password for '{scheme}") + user + _any_case(host) + closing
-                    )
+                    passwords.add(shlex.quote(f"Password for {quote}{scheme}") + user + named)
     note = f": > {shlex.quote(note_path)}; " if note_path else ""
     decline = f"{note}exit 1"
-    # A path or a second `@` is no approved address, whatever follows it.
-    lines = ["#!/bin/sh", 'case "$1" in', f'  *://*/* | *@*@*) {decline} ;;']
+    # A path, a second `@`, a `?` or a `#` is no approved address, whatever follows.
+    lines = ["#!/bin/sh", 'case "$1" in', f"  *://*/* | *@*@* | *'?'* | *'#'*) {decline} ;;"]
     if usernames:
         lines.append(f"  {' | '.join(sorted(usernames))}) echo {USERNAME} ;;")
     if passwords:

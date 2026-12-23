@@ -435,6 +435,11 @@ def _login(user: str, address: str) -> str:
     return f"Password for '{address.replace('://', f'://{user}@')}': "
 
 
+def _quoted(address: str, user: str = "", word: str = "Password") -> str:
+    """The wording of a program a pre-push hook starts."""
+    return f'{word} for "{address.replace("://", f"://{user}@" if user else "://")}"'
+
+
 #: (approved address, prompt, answered)
 _PROMPT_ROWS = {
     "as-written": (_HTTPS, _login("x-access-token", "https://git-host.example.com"), True),
@@ -474,6 +479,19 @@ _PROMPT_ROWS = {
     "username-of-another-host": (_HTTPS, "Username for 'https://other.example.com': ", False),
     "no-address": (_HTTPS, "Password: ", False),
     "certificate-password": (_HTTPS, "Password for 'cert:///client.pem': ", False),
+    "quoted-username": (_HTTPS, _quoted("https://git-host.example.com", word="Username"), True),
+    "quoted-password": (_HTTPS, _quoted("https://git-host.example.com", "x-access-token"), True),
+    "quoted-no-user-name": (_HTTPS, _quoted("https://git-host.example.com"), True),
+    "quoted-other-host": (_HTTPS, _quoted("https://other.example.com"), False),
+    "quoted-other-port": (_HTTPS, _quoted("https://git-host.example.com:4430"), False),
+    "quoted-lower-scheme": (_HTTPS, _quoted("http://git-host.example.com"), False),
+    "quoted-path": (_HTTPS, _quoted("https://git-host.example.com/o/r.git"), False),
+    "quoted-second-at": (_HTTPS, _quoted("https://git-host.example.com", "a@b"), False),
+    "quoted-with-a-colon": (_HTTPS, _quoted("https://git-host.example.com") + ": ", False),
+    "raw-question-mark": (
+        _HTTPS, "Password for 'https://other.example.com?@git-host.example.com': ", False,
+    ),
+    "quoted-raw-hash": (_HTTPS, _quoted("https://git-host.example.com", "other.example.com#"), False),
 }
 
 
