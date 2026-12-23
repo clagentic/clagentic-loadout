@@ -45,6 +45,8 @@ import threading
 import time
 from pathlib import Path
 
+from clagentic_loadout import proc_files
+
 _PROC = Path("/proc")
 # The report is looked at this often: one lstat costs little enough to keep up for
 # a whole run, and a writer that stays alive for tens of milliseconds is seen.
@@ -66,12 +68,8 @@ _FULL_SCAN_MAX = 0.1
 def _uids_of(pid: int) -> set[int]:
     """Real, effective, saved and filesystem user ids of *pid*; empty when it has
     gone or /proc is unavailable."""
-    try:
-        text = (_PROC / str(pid) / "status").read_text()
-    except OSError:
-        return set()
-    for line in text.splitlines():
-        if line.startswith("Uid:"):
+    for line in proc_files.status_lines(_PROC, pid):
+        if line.startswith(b"Uid:"):
             try:
                 return {int(part) for part in line.split()[1:]}
             except ValueError:

@@ -33,6 +33,29 @@ def test_the_watcher_returns_nothing_for_a_process_that_does_not_exist() -> None
     assert watcher.stop() == frozenset()
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(b"\xff\xfe", id="not-utf8"),
+        pytest.param(b"x)\x0cUid:\t31337", id="a-line-end-only-to-text-splitting"),
+    ],
+)
+def test_the_leaders_user_ids_are_seen_whatever_its_name_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: bytes
+) -> None:
+    # A written file stands for the leader's /proc entry: no real process gets the name.
+    leader = 2**22 + 7
+    (tmp_path / str(leader)).mkdir()
+    (tmp_path / str(leader) / "status").write_bytes(b"Name:\t" + name + b"\nUid:\t1000\t1001\t1002\t1003\n")
+    monkeypatch.setattr(process_uids, "_PROC", tmp_path)
+    watcher = UidWatcher(leader)
+    watcher.start()
+    time.sleep(0.05)
+
+    assert watcher._thread.is_alive()
+    assert watcher.stop() == frozenset({1000, 1001, 1002, 1003})
+
+
 def test_a_stable_session_is_scanned_host_wide_far_less_often_than_the_fast_tick(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

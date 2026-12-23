@@ -24,6 +24,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from clagentic_loadout import proc_files
+
 #: Seconds the sweep keeps looking for survivors before it reports failure.
 DEFAULT_SETTLE_SECONDS = 5.0
 
@@ -45,13 +47,7 @@ class _Proc:
 
 
 def _read(pid: int) -> _Proc | None:
-    try:
-        stat = (_PROC / str(pid) / "stat").read_text()
-    except OSError:
-        return None
-    # The command name may contain spaces and parentheses; the rest starts
-    # after the last closing parenthesis.
-    fields = stat.rpartition(")")[2].split()
+    fields = proc_files.stat_fields(_PROC, pid)
     try:
         return _Proc(
             pid,
