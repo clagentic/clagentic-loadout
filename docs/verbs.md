@@ -1761,8 +1761,9 @@ array takes an `add` too.
 
 `apply-drops` refuses (exit **64**) an `add` without `category`, with a name or value outside the
 table or a name twice, without a line or with a blank message; one with the same file, line,
-rule id and message (runs of whitespace counted as one space) as a candidate the call drops or
-withholds, or as another `add`; one at the file, line and rule id of a hit in `--scanner-input`
+rule id and message (runs of whitespace counted as one space) as any candidate of the run, kept
+ones included (the run already raised it: to state other facts, drop that candidate and add it
+in other words), or as another `add`; one at the file, line and rule id of a hit in `--scanner-input`
 (its finding would stand in its place: judge the hit itself); `drop aN` and
 `withhold aN dropped` (leave the `add` out instead); and an `aN` that names no `add`.
 

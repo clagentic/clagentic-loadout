@@ -241,14 +241,16 @@ def _added_findings(records: Records) -> list[dict[str, Any]]:
 def _check_added(
     records: Records,
     added: list[dict[str, Any]],
-    removed: list[dict[str, Any]],
+    findings: list[Any],
     hits: tuple[ScannerHit, ...],
 ) -> None:
-    """Refuse an added finding a later step would remove or replace: `post` takes
-    out every finding equal to a dropped or withheld candidate, and lets a scanner
-    hit stand for its place. Two equal adds are merged into one."""
+    """Refuse an added finding a later step would remove or replace. `post` takes
+    out every finding equal to a dropped or withheld candidate and lets a scanner
+    hit stand for its place. The evaluator merges equal findings and keeps the
+    first copy on a tie, so beside an equal candidate of the run the added facts,
+    a security floor category among them, could be lost."""
     scanner_places = {candidate_id(_hit_source(hit)) for hit in hits}
-    listed = messages_by_id(removed, form=_one_line)
+    raised = messages_by_id(findings, form=_one_line)
     seen: dict[str, set[str]] = {}
     for add, finding in zip(records.adds, added):
         where = records.at(add.line)
@@ -258,10 +260,10 @@ def _check_added(
                 f"{where}: a scanner hit is already at {place}, and its finding would stand "
                 "for this one; judge the hit itself"
             )
-        if is_listed(finding, listed, form=_one_line):
+        if is_listed(finding, raised, form=_one_line):
             raise ApplyError(
-                f"{where}: {place} with this message is dropped or withheld by this call, "
-                "which would remove the added finding"
+                f"{where}: the run already raised {place} with this message; to state other "
+                "facts, drop that candidate and add it in other words"
             )
         message = _one_line(finding["message"])
         if message in seen.setdefault(place, set()):
@@ -454,14 +456,7 @@ def run_apply_drops(args: argparse.Namespace) -> int:
             n for kind, n in (w.target for w in records.withholds) if kind == "finding"
         }
         withheld_added = {n for kind, n in (w.target for w in records.withholds) if kind == "added"}
-        # What this call takes out of the run's findings and hits; the withheld
-        # entries are in the order of their records.
-        removed = [*dropped, *(
-            entry
-            for entry, record in zip(withheld, sorted(records.withholds, key=lambda w: w.line))
-            if record.target[0] != "added"
-        )]
-        _check_added(records, added, removed, hits)
+        _check_added(records, added, findings, hits)
         tags: dict[tuple[str, int], str] = {}
         coverage: list[dict[str, str]] = []
         reject: str | None = None
