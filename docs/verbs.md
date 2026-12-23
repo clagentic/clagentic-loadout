@@ -3145,7 +3145,8 @@ any other head says nothing about this one). The newest record by finish time
 decides, per evidence comment: a record that cites a comment is keyed by it, and the
 merge's own ruling-applied evaluation of that comment's fence replaces the stored
 record for it. Across comments the verdict is a union, so a failing record that no
-ruling or base disposition covers blocks, whatever was finished later. Passing is
+ruling, base disposition or [reviewer clearance](merge-authority.md#reviewer-clearance)
+covers blocks, whatever was finished later. Passing is
 measured, anything else is a failed gate, and no record at all
 is **not measured**. The refusal names every such gate, the head expected and the
 head of the record found (or `none`):
@@ -3525,8 +3526,10 @@ posted at that head: each runs the full chain and each must pass, whatever
 order they were posted in, so a CLEAN fence never overrides a BLOCKED one at
 the same head and a later BLOCKED one is never ignored. Another fence dropping
 a finding never covers one a fence kept; only a disposition on the base branch
-does. A fence for another head is skipped and does not end the evaluation; a
-role whose newest fence is for another head is still refused as stale. With one
+does, or the same reviewer's clearance under the base branch's policy
+([Reviewer clearance](merge-authority.md#reviewer-clearance)). A fence for
+another head is skipped and does not end the evaluation; a role whose newest
+fence is for another head is still refused as stale. With one
 fence at the head the result and output are the single-fence ones; with
 several, the merge prints a NOTICE naming the comments and each fence's
 notices carry its comment id. A clean verdict that itself lists `findings_open` still refuses. A

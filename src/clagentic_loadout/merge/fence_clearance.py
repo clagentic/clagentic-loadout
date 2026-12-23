@@ -379,12 +379,18 @@ def supersede_at_gate(
     visibility: str | None,
     ruling_scope: RulingScope | None = None,
     repo_gate: ScannerDeclaration | None = None,
-) -> tuple[tuple[ReviewerVerdict, ...], tuple[GateEvaluation, ...], tuple[str, ...]]:
+) -> tuple[
+    tuple[ReviewerVerdict, ...],
+    tuple[GateEvaluation, ...],
+    tuple[str, ...],
+    tuple[ReviewerVerdict, ...],
+]:
     """apply_clearances with the policy and the recomputation read the way the gate
     reads them: at the live base revision, through *policy_reader*. Returns the
     fences that must still pass, one GateEvaluation for each superseded fence
-    (for the merge output and the attestation), and the lines that say why a
-    cleared fence stays in force."""
+    (for the merge output and the attestation), the lines that say why a
+    cleared fence stays in force, and the superseded fences themselves, whose
+    stored verdict records the caller has to answer."""
     kept, superseded, declined = apply_clearances(
         head_fences,
         policy=lambda: read_clearance_policy(policy_reader, live_base_sha, visibility),
@@ -407,7 +413,7 @@ def supersede_at_gate(
         )
         for item in superseded
     )
-    return kept, records, declined
+    return kept, records, declined, tuple(item.verdict for item in superseded)
 
 
 __all__ = [
