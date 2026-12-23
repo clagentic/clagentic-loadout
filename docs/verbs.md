@@ -2694,8 +2694,8 @@ What it does, for `loadout-push` and for the fetches of `loadout-merge` and
 
 What differs with it on:
 
-- a `pre-push` hook that needs the push's credential, such as the Git LFS one, does not
-  work;
+- a `pre-push` hook that itself talks to the remote, such as the Git LFS one, needs its
+  own sign-in;
 - no other hook of the checkout runs during these git commands;
 - submodules are never pushed or fetched along;
 - a fetch does not bring tags;
