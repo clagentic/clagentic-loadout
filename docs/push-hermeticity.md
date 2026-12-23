@@ -121,6 +121,13 @@ the sole credential-delivery mechanism. This is the correct tier and is preserve
 - `GIT_ASKPASS` reading from a private temp file is the tier this package uses: no argv
   exposure, no `git remote -v` exposure, no stderr exposure under ordinary operation.
 
+## Which logins the script answers
+
+The script answers a prompt only when it names an approved address, and gives a
+proxy without a password an empty one so that git does not ask for it. The rules,
+and what a failure says, are in
+[integration.md](integration.md#token-destination-push).
+
 ## Testing this guarantee
 
 `tests/test_push_git_hermeticity.py` plants a genuinely hostile ambient mechanism — a

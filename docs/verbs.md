@@ -2368,6 +2368,14 @@ verb. Platform is auto-detected from the git remote
 injection uses `GIT_ASKPASS` with an isolated `HOME`; no token ever
 appears in an argv, a log line, or a shell string.
 
+The token is given only when git asks for a login of an approved address; see
+[integration.md](integration.md#token-destination-push). A failure says when a
+proxy or another host asked for a login and got none, or when a proxy wants its
+password; `loadout-merge` looks for either before it merges. Upgrading: a remote
+whose host sends git to another name or port needs the new address; a proxy that
+wants a login needs its password; a proxy without a password in the main checkout
+is used for its submodules too.
+
 **`--identity-dir PATH`** gives the identity delivery directory as an argument,
 an alternative to the `CLAGENTIC_IDENTITY_DIR` environment variable (see
 [identity.md](identity.md)). It is folded in before any identity resolution or
