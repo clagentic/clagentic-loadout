@@ -171,7 +171,8 @@ def _current_ref(repo_root: Path) -> str:
 
 
 def _is_dirty(repo_root: Path) -> bool:
-    result = _run_git(["status", "--porcelain"], cwd=repo_root)
+    # Named so the repository's status.showUntrackedFiles cannot hide them.
+    result = _run_git(["status", "--porcelain", "--untracked-files=normal"], cwd=repo_root)
     if result.returncode != 0:
         raise ContentionCheckUnavailableError(
             f"git status --porcelain failed (exit {result.returncode}) in "

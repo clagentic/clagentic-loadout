@@ -134,6 +134,18 @@ class TestDirtinessIsOnlyASecondarySignal:
         )
         assert verdict.in_flight is False
 
+    def test_untracked_files_count_whatever_the_repository_config_says(self, git_repo):
+        _git(["checkout", "-b", "feat/lr-1-thing"], git_repo)
+        _git(["config", "status.showUntrackedFiles", "no"], git_repo)
+        (git_repo / "untracked.txt").write_text("x\n")
+
+        with pytest.raises(WorkingTreeContentionError) as excinfo:
+            check_working_tree_contention(
+                git_repo, enabled=True, branch_pattern=_PATTERN, override=False
+            )
+
+        assert excinfo.value.dirty is True
+
     def test_matching_branch_dirty_refuses_and_reports_dirty(self, git_repo):
         _git(["checkout", "-b", "feat/lr-1-thing"], git_repo)
         (git_repo / "README.md").write_text("mid-edit\n")
