@@ -34,6 +34,7 @@ from clagentic_loadout.merge.errors import MergeUsageError
 from clagentic_loadout.push import destination_guard as guard
 from clagentic_loadout.push.git_coords import tracking_remote
 from clagentic_loadout.push.git_hermeticity import GitVersionTooOldError, RepoLocalConfigHazardError
+from clagentic_loadout.push.git_login import ProxyPasswordRefusedError
 from clagentic_loadout.push.git_push import (
     GitFetchError,
     git_fetch_with_token,
@@ -143,8 +144,8 @@ def fetch_from_tracking_remote(
 def unanswered_login(git_tree: str | Path, base_branch: str, fetch_auth: MergeFetchAuth) -> str:
     """Read *base_branch* on its tracking remote once, and return the explanation
     of a login the read did not get, or "". For a caller about to do something a
-    later fetch cannot undo: every other outcome, a refused or failed read
-    included, is "" and is left to the fetch to report."""
+    later fetch cannot undo. A proxy the fetch would be refused for is returned
+    too; every other refused or failed read is "" and left to the fetch."""
     git_tree = Path(git_tree)
     try:
         require_fetch_destination(git_tree, base_branch, fetch_auth)
@@ -155,6 +156,8 @@ def unanswered_login(git_tree: str | Path, base_branch: str, fetch_auth: MergeFe
             git_tree,
             temp_parent=fetch_auth.temp_parent,
         )
+    except ProxyPasswordRefusedError as exc:
+        return str(exc)
     except (MergeFetchDeniedError, RepoLocalConfigHazardError, GitVersionTooOldError, OSError):
         return ""
     return getattr(read, "explanation", "")

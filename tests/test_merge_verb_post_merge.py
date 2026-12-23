@@ -1923,12 +1923,14 @@ class TestStalePreSyncConfigDriftCheck:
 
 @NEEDS_HTTP_BACKEND
 @pytest.mark.parametrize(
-    ("redirected", "report_only", "read_fails"),
-    [(True, False, False), (True, True, False), (False, False, False), (False, False, True)],
-    ids=["redirect", "redirect-report-only", "no-redirect", "read-fails-otherwise"],
+    ("redirected", "report_only", "read_fails", "proxied"),
+    [(True, False, False, False), (True, True, False, False), (False, False, False, False),
+     (False, False, True, False), (False, False, False, True)],
+    ids=["redirect", "redirect-report-only", "no-redirect", "read-fails-otherwise",
+         "proxy-like-the-git-host"],
 )
 def test_the_merge_is_refused_before_it_happens_only_for_a_login_not_given(
-    redirected, report_only, read_fails, tmp_path, monkeypatch, capsys
+    redirected, report_only, read_fails, proxied, tmp_path, monkeypatch, capsys
 ):
     _init_repo_with_origin(tmp_path)
     marker = tmp_path / "installed.txt"
@@ -1967,6 +1969,9 @@ def test_the_merge_is_refused_before_it_happens_only_for_a_login_not_given(
                 )
                 assert "tok-123" not in other.passwords
         else:
+            if proxied:
+                served = urllib.parse.urlsplit(_git_out(tmp_path, "remote", "get-url", "origin"))
+                _run_git(["config", "http.proxy", f"http://name@{served.netloc}"], cwd=tmp_path)
             code = verb.main(
                 _base_args(**{"--repo-path": str(tmp_path), **extra}),
                 token_provider=_RecordingTokenProvider(),
@@ -1974,9 +1979,10 @@ def test_the_merge_is_refused_before_it_happens_only_for_a_login_not_given(
             )
 
     err = capsys.readouterr().err
-    if redirected:
+    if redirected or proxied:
+        said = "no password" if proxied else "asked for a login and got none"
         assert code == verb.EXIT_USAGE, err
-        assert "asked for a login and got none" in err and "was NOT merged" in err
+        assert said in err and "was NOT merged" in err
         assert not posted and not marker.exists()
     else:
         assert code == verb.EXIT_OK, err

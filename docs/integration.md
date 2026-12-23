@@ -678,7 +678,9 @@ then asks nobody for that password: a proxy that is bypassed or never asks for a
 login works, and one that does ask ends the call with a message that it wants its
 password. A proxy with a password, or without a user name, is left as it is. A
 checkout whose push addresses resolve to different proxies, one of them without a
-password, is refused before anything is sent.
+password, is refused before anything is sent. A proxy in the checkout's config
+with a user name, no password and the git host's own address is refused before
+anything is sent.
 
 `loadout-merge` reads the base branch's tracking remote once before it merges,
 when its post-merge steps will need a fetch from it, and also with
@@ -688,7 +690,9 @@ was installed, and that `loadout-post-merge` finishes it.
 
 Upgrading: a remote whose host sends git to another name or port needs the new
 address; a proxy that wants a login needs its password; a proxy without a
-password in the main checkout is used for its submodules too.
+password in the main checkout is used for its submodules too; a proxy in a
+checkout's config with a user name, no password and the git host's own address is
+no longer accepted.
 
 The optional `fixed_git_env` setting gives the git runs of the push a fixed hook and
 config environment; see [verbs.md](verbs.md#fixed-git-environment--optional-default-off).

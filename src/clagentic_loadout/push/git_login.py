@@ -46,6 +46,14 @@ _PROXY_WANTS_PASSWORD = (
 )
 
 
+#: Filled with the form of a config key, never the key: it can hold an address.
+_LIKE_THE_GIT_HOST = (
+    "the {} in this checkout's config has a user name but no password, and the address of "
+    "the git host. Give the proxy its password, its port, or another host name. This step "
+    "sent nothing."
+)
+
+
 class ProxyPasswordRefusedError(RepoLocalConfigHazardError):
     """The checkout's proxy has no password and cannot be given an empty one."""
 
@@ -115,6 +123,21 @@ def empty_proxy_passwords(env: dict) -> bool:
     return changed
 
 
+def _answered_as(proxy: str, urls: Sequence[str]) -> bool:
+    """True when *proxy* has no password and the script would answer its prompt."""
+    if with_empty_password(proxy) is None:
+        return False
+    scheme, _, _, host_port = _split(proxy)
+    # git takes a proxy without a scheme as http, and asks under that scheme only.
+    named = _prompted(f"{scheme.lower() or 'http://'}{host_port}")[:1]
+    approved = [(s, {h.lower() for h in hosts}) for url in urls for s, hosts in _prompted(url)]
+    return any(
+        mine == s and {f.lower() for f in forms} & hosts
+        for mine, forms in named
+        for s, hosts in approved
+    )
+
+
 def checkout_proxy_arguments(
     env: dict, git_cwd: Path | None, remote: str, urls: Sequence[str], login: Login
 ) -> list[str]:
@@ -123,7 +146,8 @@ def checkout_proxy_arguments(
 
     remote.<name>.proxy on the command line wins over every proxy key of the
     checkout. It is one value for the whole command, so addresses that resolve to
-    different proxies are refused, as is a name `-c` cannot carry."""
+    different proxies are refused, as is a name `-c` cannot carry. A proxy in any
+    key that the script would answer as an approved address is refused first."""
 
     def configured(*args: str) -> str | None:
         found = subprocess.run(
@@ -134,6 +158,13 @@ def checkout_proxy_arguments(
             cwd=str(git_cwd) if git_cwd is not None else None,
         )
         return found.stdout.removesuffix("\0") if found.returncode == 0 else None
+
+    every = configured("--get-regexp", r"^(http|remote)\.(.*\.)?proxy$") or ""
+    for found, _, proxy in (entry.partition("\n") for entry in every.split("\0")):
+        if _answered_as(proxy, urls):
+            form = "http.<url>.proxy" if found.startswith("http.") else "remote.<name>.proxy"
+            form = "http.proxy" if found == "http.proxy" else form
+            raise ProxyPasswordRefusedError(_LIKE_THE_GIT_HOST.format(form))
 
     # A git config key, passed as one argument.
     key = ".".join(("remote", remote, "proxy"))
@@ -150,14 +181,14 @@ def checkout_proxy_arguments(
     completed = [with_empty_password(proxy) for proxy in proxies if proxy]
     if not any(completed):
         return []
-    if len(proxies) > 1 or "=" in remote or any("@" in _split(p)[3] for p in proxies if p):
+    if len(proxies) > 1 or "=" in remote or any(p.count("@") > 1 for p in proxies if p):
         raise ProxyPasswordRefusedError(
             "the proxy in this checkout's config has a user name but no password; git "
             "cannot ask for one here. Write both, or neither. This step sent nothing."
         )
     login.emptied_proxy_password = True
-    # A negotiating push starts a fetch that names the address, not the remote, so
-    # the option above would not reach it.
+    # A negotiating push starts a fetch that names the address, not the remote. Without
+    # this, its declined prompt would be taken as the reason for a later failure.
     return ["-c", "=".join((key, completed[0])), "-c", "push.negotiate=false"]
 
 

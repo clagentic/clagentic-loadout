@@ -2374,7 +2374,8 @@ proxy or another host asked for a login and got none, or when a proxy wants its
 password; `loadout-merge` looks for either before it merges. Upgrading: a remote
 whose host sends git to another name or port needs the new address; a proxy that
 wants a login needs its password; a proxy without a password in the main checkout
-is used for its submodules too.
+is used for its submodules too; a proxy in a checkout's config with a user name,
+no password and the git host's own address is no longer accepted.
 
 **`--identity-dir PATH`** gives the identity delivery directory as an argument,
 an alternative to the `CLAGENTIC_IDENTITY_DIR` environment variable (see
