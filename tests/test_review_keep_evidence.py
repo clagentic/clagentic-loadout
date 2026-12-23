@@ -413,8 +413,12 @@ def test_stage_evidence_binds_the_caller_before_any_file_is_read(area, staging, 
         ("withheld.json", b'[{"file": "a.py", "state": "open"}]', 0o600),
         ("withheld.json", b"[]", 0o644),
         ("records.txt", BINARY, 0o644),
+        ("scan.json", b"[" + b"9" * 5000 + b"]", 0o644),
     ],
-    ids=["a-stated-digest", "a-withheld-entry", "nothing-withheld", "not-json"],
+    ids=[
+        "a-stated-digest", "a-withheld-entry", "nothing-withheld", "not-json",
+        "a-number-json-cannot-read",
+    ],
 )
 def test_files_that_hold_withheld_text_are_kept_owner_only_whatever_the_record_states(
     area, capsys, name, content, mode

@@ -263,7 +263,7 @@ def holds_withheld_text(files: Iterable[bytes]) -> bool:
     for raw in files:
         try:
             data = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):
             continue
         if isinstance(data, dict) and KEY_WITHHELD_DIGEST in data:
             return True
