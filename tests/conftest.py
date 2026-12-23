@@ -315,7 +315,7 @@ def _accept_the_suite_git_hosts(request, monkeypatch):
 #: The file flags `loadout-review post` takes no path for: `stage-inputs` does.
 _POST_STAGED_INPUT_FLAGS = (
     "--findings", "--dropped", "--scanner-input", "--spec-coverage",
-    "--reject-justification-file", "--state-file", "--resolved-findings",
+    "--reject-justification-file", "--state-file", "--resolved-findings", "--withheld",
 )
 
 

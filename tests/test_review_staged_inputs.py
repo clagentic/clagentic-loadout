@@ -96,6 +96,7 @@ class World:
             "resolved_findings": (
                 "--resolved-findings", self.write("resolved.json", "[]\n\n\n", text=True),
             ),
+            "withheld": ("--withheld", self.write("withheld.json", "[]\n\n\n\n", text=True)),
         }
 
     def _main(self, argv, capsys):
@@ -155,7 +156,7 @@ def world(tmp_path, monkeypatch) -> World:
     return World(env, host, tmp_path, sealed.spec_hash)
 
 
-#: The seven inputs, each by the flag `post` no longer takes a path for.
+#: The inputs, each by the flag `post` no longer takes a path for.
 INPUT_NAMES = [item.name for item in staged_inputs.INPUTS]
 
 
@@ -319,6 +320,16 @@ class TestAStagedSetThatChanged:
         assert code == review_cli.EXIT_INPUT_NOT_STAGED
         assert repr(name) in err and staged_inputs.STAGE_COMMAND in err
         assert world.host.requests == [] and world.host.posted == []
+
+    def test_a_withheld_input_that_is_not_a_list_of_candidates_is_refused(self, world, capsys):
+        files = world.inputs()
+        files["withheld"] = ("--withheld", world.write("bad.json", [{"file": "a.py"}]))
+        assert world.stage(files, capsys)[0] == 0
+
+        code, _, err = world.post(capsys)
+
+        assert code == review_cli.EXIT_FINDINGS_INVALID and "'withheld'" in err
+        assert world.host.posted == []
 
     def test_an_input_that_is_not_listed_in_the_manifest_is_refused(self, world, capsys):
         assert world.stage(world.inputs(), capsys)[0] == 0

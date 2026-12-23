@@ -6,11 +6,14 @@ from __future__ import annotations
 
 import json
 import shlex
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
+from clagentic_loadout.merge import verb as merge_verb
+from clagentic_loadout.merge import verdict as merge_verdict
 from clagentic_loadout.review import cli as review_cli
 from clagentic_loadout.review.policy_source import PROFILE_PATH
 from clagentic_loadout.spec import model
@@ -18,7 +21,16 @@ from clagentic_loadout.spec import store as spec_store
 from clagentic_loadout.spec import verb as spec_verb
 from clagentic_loadout.transport import github_app_config, provider_config
 from clagentic_loadout.transport.git_host_api import GIT_HOST_BASE_URL_ENV_VAR
+from clagentic_loadout.verdict_record.review_record import load_review_record, review_records_root
 from tests._review_cli_support import Env, identity_provider, make_diff
+from tests._review_evaluate_support import facts
+from tests._ruling_support import gate_repo, tip
+from tests._support.merge_verb import (
+    AllowingAuthorityProvider,
+    RecordingTokenProvider,
+    base_args,
+    make_opener,
+)
 from tests._support.review_host import FORGEJO_BASE_URL, ReviewHost
 
 CHANGED = "src/mod.py"
@@ -244,13 +256,15 @@ def test_the_printed_object_pins_the_head_and_the_lines_hold_nothing_to_substitu
     )
     assert _value(tokens["stage_inputs"], "--findings") == payload["files"]["judged"]
     assert _value(tokens["stage_inputs"], "--dropped") == payload["files"]["dropped"]
+    assert _value(tokens["stage_inputs"], "--withheld") == payload["files"]["withheld"]
+    assert _value(tokens["apply"], "--withheld-out") == payload["files"]["withheld"]
     staged_files = [
         tokens["stage_evidence"][i + 1]
         for i, token in enumerate(tokens["stage_evidence"]) if token == "--file"
     ]
     files = payload["files"]
     assert staged_files == [
-        files["findings"], files["judged"], files["dropped"], files["records"],
+        files["findings"], files["judged"], files["dropped"], files["withheld"], files["records"],
         *([files["coverage"]] if spec else []), *([files["scanner_input"]] if scanner else []),
     ]
 
@@ -331,7 +345,7 @@ def test_every_printed_line_runs_as_written_in_order(world, tmp_path, capsys, ro
     kept_post = next(r for r in posts.values() if r["evidence"]["result"] == "kept")
     assert kept_reports[0]["comment_id"] == str(kept_post["verified_id"])
     expected_names = {
-        "findings.json", "judged.json", "dropped.json", "records.txt",
+        "findings.json", "judged.json", "dropped.json", "withheld.json", "records.txt",
         *(["coverage.json"] if spec else []),
         *(["scanner-input.json"] if scanner else []),
     }
@@ -491,3 +505,163 @@ def test_an_unusable_input_is_refused_naming_it_before_the_host_is_read(
         assert sorted(p.name for p in out.iterdir()) == ["keep.txt"]
     else:
         assert not out.exists()
+
+
+#: A candidate whose every field occurs nowhere else, so finding any of them in
+#: a posted body shows that the body was built from it.
+PRIVATE = {
+    "file": "zz/quietpath.py", "line": 999983, "rule_id": "ZQRULE",
+    "message": "zqmessage of the\ncandidate", "fingerprint": "fp2:7e57c0de7e57c0de",
+    "severity": "blocking", "failure_sequence": "zqsequence",
+    "defect_class": "zqclass", "class_fix": "zqfix",
+    "facts": {**facts(confidentiality="full", integrity="full", availability="full"),
+              "evidence": "zqevidence"},
+}
+PRIVATE_TEXTS = (
+    "quietpath", "999983", "ZQRULE", "zqmessage", "zqreason", "7e57c0de7e57c0de", "zqsequence",
+    "zqclass", "zqfix", "zqevidence",
+)
+
+
+def _withhold_and_post(world, tmp_path, capsys, row, state, form="inline") -> tuple[dict, Callable]:
+    """Run the printed lines up to the post, with PRIVATE added to the run's
+    findings everywhere a run states a candidate, and withheld as *state*. The
+    stub finding is finding 0, dropped or (under a spec) kept; finding 2 is a
+    copy of PRIVATE that is dropped, and the caller's rulings name it too."""
+    spec = ROWS[row][1]
+    payload, _ = _print(world, tmp_path, row, capsys)
+    lines = {item["step"]: item["line"] for item in payload["lines"]}
+    files = payload["files"]
+    assert world.execute(lines["run"], capsys)[0] == 0
+    path = Path(files["findings"])
+    document = json.loads(path.read_text(encoding="utf-8"))
+    named = {key: PRIVATE[key] for key in ("file", "line", "rule_id", "message")}
+    document["findings"] += [PRIVATE, dict(PRIVATE)]
+    document["resolved"] = [{**named, "by": "reviewer"}]
+    document["stability"] = {
+        "passes_total": 2, "stable": False, "seen_in_some_passes": [{**named, "passes_seen": 1}],
+    }
+    path.write_text(json.dumps(document), encoding="utf-8")
+    records = [f"withhold 1 {state} zqreason", "drop 2 zqreason", "drop 0 not a defect"]
+    if spec:
+        records[2:] = ["tag 0 in-spec", *(f"cover {cid} met" for cid in CRITERIA)]
+    apply = lines["apply"]
+    if form == "file":
+        written = tmp_path / "given-records.txt"
+        written.write_text("\n".join(records) + "\n", encoding="utf-8")
+        apply += f" --records {shlex.quote(str(written))}"
+    else:
+        apply += "".join(f" --record {shlex.quote(record)}" for record in records)
+    code, applied, err = world.execute(apply, capsys)
+    assert code == 0, err
+    assert applied["withheld"][0]["message"] == PRIVATE["message"]
+    for step in ("check", "stage_evidence"):
+        assert world.execute(lines[step], capsys)[0] == 0
+    ruled = tmp_path / "ruled.json"
+    ruled.write_text(json.dumps(["zz/quietpath.py:999983:ZQRULE"]), encoding="utf-8")
+
+    def post(status: str):
+        stage = f"{lines['stage_inputs']} --resolved-findings {shlex.quote(str(ruled))}"
+        assert world.execute(stage, capsys)[0] == 0
+        return world.execute(lines[f"post_{status}"], capsys)
+
+    return payload, post
+
+
+def _assert_only_the_number(world, result, state) -> str:
+    body = world.host.last_body
+    assert [text for text in PRIVATE_TEXTS if text in body] == []
+    counts = {"dropped": int(state == "dropped"), "open": int(state == "open")}
+    line = (
+        f"Withheld candidates: 1 ({counts['dropped']} dropped, {counts['open']} open); "
+        "not shown here."
+    )
+    assert line in body and ", 1 withheld" in body.splitlines()[0]
+    fence = merge_verdict.parse_verdict_block(body)
+    assert fence["withheld"] == counts and fence["fence_schema_version"] == 11
+    assert result["withheld_counts"] == counts
+    assert result["withheld"][0]["message"] == PRIVATE["message"]
+    assert result["withheld"][0]["reason"] == "zqreason"
+    record = load_review_record(review_records_root(), str(result["verified_id"]))
+    assert record["withheld"] == result["withheld"]
+    return body
+
+
+@pytest.mark.parametrize(
+    "row,form", [("plain", "inline"), ("plain", "file"), ("spec", "inline")],
+    ids=["inline", "records-file", "under-a-spec"],
+)
+def test_a_candidate_withheld_as_dropped_is_only_a_number_in_the_posted_body(
+    world, tmp_path, capsys, row, form
+):
+    _, post = _withhold_and_post(world, tmp_path, capsys, row, "dropped", form)
+
+    code, result, err = post("clean")
+
+    assert code == 0, err
+    assert result["verdict_outcome"] == "CLEAN"
+    _assert_only_the_number(world, result, "dropped")
+
+
+def _merge_at(world, tmp_path, capsys, head: str) -> tuple[int, str]:
+    """`loadout-merge` over the comments the review host holds, at *head*."""
+    root = tmp_path / "gate"
+    root.mkdir()
+    repo = gate_repo(root)
+    info = {
+        "head": {"sha": head}, "title": "feat: x",
+        "base": {"ref": "main", "sha": tip(repo), "repo": {"private": True}},
+    }
+    argv = base_args(**{
+        "--pr": world.host.number, "--required-reviewer": f"{ROLE}:{ROLE}", "--repo-path": str(repo),
+    })
+    capsys.readouterr()
+    code = merge_verb.main(
+        argv,
+        token_provider=RecordingTokenProvider(),
+        authority_provider=AllowingAuthorityProvider(),
+        opener=make_opener(pr_info=info, comments=world.host.comments),
+    )
+    return code, capsys.readouterr().err
+
+
+def test_a_candidate_withheld_as_open_blocks_the_post_and_the_merge(
+    world, tmp_path, capsys, monkeypatch
+):
+    _, post = _withhold_and_post(world, tmp_path, capsys, "plain", "open")
+
+    refused_code, _, refused_err = post("clean")
+
+    assert refused_code == review_cli.EXIT_FINDINGS_INVALID and world.host.posted == []
+    assert "1 candidate(s) withheld as open" in refused_err
+
+    code, result, err = post("blocking")
+
+    assert code == 0, err
+    assert (result["status"], result["verdict_outcome"]) == ("blocking", "BLOCKED")
+    body = _assert_only_the_number(world, result, "open")
+    assert "1 candidate(s) withheld as open" in body
+    fence = merge_verdict.parse_verdict_block(body)
+    assert fence["findings_open"] == [] and fence["evaluated_findings"] == []
+
+    merged, gate_err = _merge_at(world, tmp_path, capsys, world.host.head_sha)
+
+    assert merged == merge_verb.EXIT_GATE_RESULT_BLOCKED
+    assert f"comment #{result['verified_id']}" in gate_err and ROLE.upper() in gate_err
+    assert "withholds 1 candidate(s) as open" in gate_err
+    assert [text for text in PRIVATE_TEXTS if text in gate_err] == []
+
+    # A reader that knows the versions before this one: it refuses the fence, and
+    # reading it as an earlier comment it still sees one that holds state.
+    schema = json.loads(merge_verdict.verdict_schema_path().read_text(encoding="utf-8"))
+    del schema["properties"]["withheld"]
+    schema["properties"]["fence_schema_version"]["enum"] = list(range(1, 11))
+    older = tmp_path / "older-schema.json"
+    older.write_text(json.dumps(schema), encoding="utf-8")
+    monkeypatch.setattr(merge_verdict, "_VERDICT_SCHEMA_PATH", older)
+    with pytest.raises(merge_verdict.VerdictMalformedError):
+        merge_verdict.parse_verdict_block(body)
+    earlier = merge_verdict.classify_earlier_fence(
+        world.host.posted[-1], pr_number=world.host.number, reviewer_name=ROLE
+    )
+    assert earlier.kind == merge_verdict.EARLIER_FENCE_UNREADABLE_STATEFUL

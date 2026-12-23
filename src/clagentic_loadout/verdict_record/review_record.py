@@ -32,6 +32,8 @@ or null when the findings file predates span recording). ``chunks`` is null when
 the findings file carried no chunk record at all. A review of several independent
 passes adds ``passes_total`` and ``stability`` (``schema_version`` 2), and each
 entry of ``findings.evaluated`` may carry ``passes_seen`` and ``passes_total``.
+A review that withheld candidates adds ``withheld``, each in full with its state
+and reason (``schema_version`` 3).
 """
 
 from __future__ import annotations
@@ -65,6 +67,9 @@ SCHEMA_VERSION = 1
 #: ``passes_total`` and ``stability``. Additive, and stamped by content like the
 #: fence: a single-pass review's record stays version 1.
 PASSES_SCHEMA_VERSION = 2
+
+#: Stamped on a record that holds withheld candidates, by content as above.
+WITHHELD_SCHEMA_VERSION = 3
 
 #: A host's comment id is a decimal integer; anything else never reaches a path.
 COMMENT_ID_RE = re.compile(r"\A[0-9]{1,20}\Z")
@@ -156,6 +161,7 @@ def build_review_record(
     dropped: Sequence[Mapping[str, Any]] | None,
     chunks: Any,
     stability: Mapping[str, Any] | None = None,
+    withheld: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The record for one verified comment. Raises StoreError when *comment_id*
     is not a decimal id. A review of several passes gives its *stability* block;
@@ -169,9 +175,15 @@ def build_review_record(
         if stability is not None
         else {}
     )
+    version = PASSES_SCHEMA_VERSION if passes else SCHEMA_VERSION
+    held: dict[str, Any] = {}
+    if withheld:
+        held = {"withheld": [dict(item) for item in withheld]}
+        version = WITHHELD_SCHEMA_VERSION
     return {
         **passes,
-        "schema_version": PASSES_SCHEMA_VERSION if passes else SCHEMA_VERSION,
+        **held,
+        "schema_version": version,
         "comment_id": comment,
         "repo": repo,
         "pr": pr,
@@ -330,6 +342,7 @@ __all__ = [
     "PASSES_SCHEMA_VERSION",
     "REVIEW_RECORDS_DIR_ENV_VAR",
     "SCHEMA_VERSION",
+    "WITHHELD_SCHEMA_VERSION",
     "ReviewRecordInvalidError",
     "ReviewRecordNotFoundError",
     "RootUnreadableError",

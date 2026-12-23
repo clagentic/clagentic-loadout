@@ -12,8 +12,8 @@
   "properties": {
     "schema_version": {
       "type": "integer",
-      "enum": [1, 2],
-      "description": "Version of this record shape. 2 marks the record of a review of more than one independent pass, which states passes_total and stability; every other record is version 1."
+      "enum": [1, 2, 3],
+      "description": "Version of this record shape. 2 marks the record of a review of more than one independent pass, which states passes_total and stability; 3 marks a record that holds withheld candidates, with or without the pass fields; every other record is version 1."
     },
     "passes_total": {
       "type": "integer",
@@ -93,6 +93,11 @@
       "type": "array",
       "items": {"type": "object"},
       "description": "The findings the review dropped, each with its reason."
+    },
+    "withheld": {
+      "type": "array",
+      "items": {"type": "object"},
+      "description": "OPTIONAL, version 3. The candidates the reviewer kept out of the posted comment, each in full with its state and reason. This record is the only place a post keeps them."
     },
     "chunks": {
       "type": ["array", "null"],

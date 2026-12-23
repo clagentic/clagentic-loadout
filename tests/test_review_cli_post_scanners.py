@@ -729,3 +729,36 @@ def test_a_post_without_scanner_input_is_unchanged(world, capsys):
     assert code == 0
     assert "outside_range_count" not in result
     assert "outside_range" not in world.fence() and "scanners_run" not in world.fence()
+
+
+class TestAWithheldScannerHit:
+    @pytest.mark.parametrize("state", ["dropped", "open"])
+    def test_neither_its_finding_nor_its_outside_range_entry_is_posted(self, world, capsys, state):
+        scanners = [_scanner(hits=[
+            _hit(ADDED_LINE, rule="zqadded", message="zqinside"),
+            _hit(CONTEXT_LINE, rule="zqcontext", message="zqoutside"),
+        ])]
+        document = world.findings_document([_reviewer_note()])
+        withheld = world.root / "withheld.json"
+        assert review_cli.main([
+            "apply-drops", "--findings", world.write("findings.json", document),
+            "--scanner-input",
+            world.write("scanners.json", {"head_sha": world.host.head_sha, "scanners": scanners}),
+            "--judged-out", str(world.root / "judged.json"),
+            "--dropped-out", str(world.root / "dropped.json"), "--withheld-out", str(withheld),
+            "--record", f"withhold s1 {state} zqreason",
+            "--record", f"withhold s2 {state} zqreason",
+        ]) == 0
+        capsys.readouterr()
+
+        code, result, err = world.post(
+            scanners, findings=[_reviewer_note()], capsys=capsys, extra=["--withheld", str(withheld)],
+        )
+
+        assert code == 0, err
+        body = world.host.last_body
+        for text in ("zqadded", "zqcontext", "zqinside", "zqoutside", "zqreason", "outside the changed"):
+            assert text not in body
+        assert "Withheld candidates: 2 (" in body and "outside_range" not in world.fence()
+        assert result["scanner_finding_count"] == 0 and result["outside_range_count"] == 0
+        assert [entry["message"] for entry in result["withheld"]] == ["zqinside", "zqoutside"]

@@ -79,6 +79,7 @@ from clagentic_loadout.merge.fence_state import (
     KEY_CLEARED_CLAIMS,
     KEY_DOCS_ONLY,
     KEY_DROPPED,
+    KEY_WITHHELD,
     KEY_ENGINES,
     KEY_EVALUATED_FINDINGS,
     KEY_FAILURE_SEQUENCES,
@@ -151,6 +152,7 @@ from clagentic_loadout.review.docs_only_review import (
 from clagentic_loadout.review.changed_lines import DiffUnreadableError
 from clagentic_loadout.review.drop_check import annotate_dropped
 from clagentic_loadout.review.dropped_overlap import drop_overlapping
+from clagentic_loadout.review.withheld import WithheldError, parse_withheld
 from clagentic_loadout.review.evaluate import OUTCOME_CLEAN, Verdict
 from clagentic_loadout.review.evaluate_render import finding_notes
 from clagentic_loadout.review.evaluate_verb import (
@@ -448,7 +450,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Post findings with the tool-constructed verdict fence and verify.",
         description="Stage and post findings; the comment body is built from "
         "structured findings only. The review's input files (findings, dropped, "
-        "scanner_input, spec_coverage, reject_justification, state, resolved_findings) are "
+        "scanner_input, spec_coverage, reject_justification, state, resolved_findings, "
+        "withheld) are "
         "read only from the set `loadout-review stage-inputs` staged for this caller, "
         "repository and pull request, and a path for any of them is refused (exit 1). "
         "A staged input that is missing or does not match its manifest is refused before "
@@ -457,7 +460,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     add_common(post, repo_path=False)
     add_identity_dir_argument(post)
-    # The seven input-file flags are declared only so a path given for one is
+    # The input-file flags are declared only so a path given for one is
     # refused with the staging step named (see review.staged_inputs).
     for staged_input in staged_inputs.INPUTS:
         post.add_argument(staged_input.flag, default=None, help=argparse.SUPPRESS)
@@ -1845,10 +1848,19 @@ def _post_staged(
             )
         if dropped:
             evidence = {**evidence, KEY_DROPPED: dropped}
+    # Taken out of everything the comment is built from, before anything reads it.
+    try:
+        withheld = parse_withheld(
+            inputs.get("withheld"), label=staged_inputs.input_label("withheld")
+        )
+    except WithheldError as exc:
+        _fail(str(exc), EXIT_FINDINGS_INVALID)
+    findings = withheld.without(findings)
     resolutions = _parse_resolutions(
         inputs.get("resolved_findings"), label=staged_inputs.input_label("resolved_findings")
     )
     findings, evidence = _apply_caller_resolutions(findings, evidence, resolutions)
+    evidence = withheld.redact(evidence)
     # After the caller's rulings, so a finding ruled resolved is not reported as
     # overlapping, and before anything is evaluated or staged.
     findings = drop_overlapping(findings, evidence.get(KEY_DROPPED) or [])
@@ -1958,7 +1970,9 @@ def _post_staged(
         # scanner file cannot set it, and an outside-range hit is not carried
         # into the findings the verdict is computed from. A scanner finding is
         # added before drops are applied, so --dropped removes it like any other.
-        ingestion = _ingest_scanner_hits(scanner_input, live_pr, findings, policy)
+        ingestion = withheld.without_hits(
+            _ingest_scanner_hits(scanner_input, live_pr, findings, policy)
+        )
         findings = drop_overlapping(
             merge_into(findings, ingestion), evidence.get(KEY_DROPPED) or []
         )
@@ -1991,7 +2005,9 @@ def _post_staged(
         scanners_run=scanners_run if isinstance(scanners_run, list) else None,
         policy=policy,
     )
+    verdict = withheld.judge(verdict)
     fence_fields = fence_evaluation_fields(verdict, evaluation)
+    fence_fields[KEY_VERDICT_REASONS] = withheld.reasons(fence_fields[KEY_VERDICT_REASONS])
     if args.status is not None and is_unsafe_status(args.status, verdict):
         _fail(
             _unsafe_status_message(args.status, verdict, fence_fields[KEY_VERDICT_REASONS]),
@@ -2055,8 +2071,13 @@ def _post_staged(
             else {}
         ),
         **state,
-        **({KEY_FINDINGS_OPEN: open_findings} if open_findings else {}),
+        # Stated, though empty, when only a withheld candidate is open: a reader
+        # that does not know the counts must still see a fence that holds state.
+        **(
+            {KEY_FINDINGS_OPEN: open_findings} if open_findings or withheld.open_count else {}
+        ),
         **evidence,
+        **({KEY_WITHHELD: withheld.counts()} if withheld.entries else {}),
         **fence_fields,
         **_spec_fence_fields(spec_fields, [*annotated, *advisory]),
         **({KEY_DOCS_ONLY: docs_decision.evidence} if docs_decision.evidence is not None else {}),
@@ -2207,6 +2228,7 @@ def _post_staged(
         advisory=[{k: item[k] for k in _FINDING_KEYS if k in item} for item in advisory],
         dropped=dropped_as_given if dropped_as_given else evidence.get(KEY_DROPPED),
         chunks=loaded_meta.get("chunks"),
+        withheld=withheld.entries,
     )
     # The comment is verified, so the evidence staged for this caller, repository, pull
     # request and head is kept under its id; whatever happens to it is reported and never
@@ -2233,6 +2255,8 @@ def _post_staged(
         result["outside_range_count"] = len(ingestion.outside_range)
     if KEY_DROPPED in evidence:
         result["dropped_count"] = len(evidence[KEY_DROPPED])
+    result["withheld_counts"] = withheld.counts()
+    result["withheld"] = list(withheld.entries)
     if docs_decision.evidence is not None or (
         spec_facts is not None and spec_facts.docs_only_justification is not None
     ):
