@@ -1069,17 +1069,18 @@ def test_an_added_finding_withheld_as_open_is_only_a_number_until_it_is_settled(
 def test_an_added_finding_is_cleared_as_one_of_the_run_is(
     named_world, tmp_path, capsys, raised_by, category
 ):
-    """A clearance by the same reviewer ends a finding outside the security
-    floor and not one inside it, whoever raised it."""
+    """With a base policy that classes a category as process record, a clearance
+    by the same reviewer ends a finding of it and not one of a security floor
+    category, whoever raised it."""
     world = named_world
     record = ADD.replace("category=correctness", f"category={category}")
-    # The base names the rule as process record, so a clearance can be enough.
+    # The base names a category as process record, so a clearance can be enough.
     (tmp_path / "gate0").mkdir()
     commit_files(
         gate_repo(tmp_path / "gate0"),
         {PROFILE_PATH: "class: internal\nreview:\n  clearance:\n"
-         "    process_record: {rule_ids: [RULE-1]}\n"},
-        "chore: declare a process record rule",
+         "    process_record: {categories: [correctness]}\n"},
+        "chore: declare a process record category",
     )
     if raised_by == "reviewer":
         payload, _, post = _add_and_post(world, tmp_path, capsys, record)
@@ -1099,7 +1100,7 @@ def test_an_added_finding_is_cleared_as_one_of_the_run_is(
     merged, printed = _merge_at(world, tmp_path, capsys, world.host.head_sha)
 
     assert cleared["status"] == "clean"
-    # The gate takes the clearance for the one outside the floor only. The exit
+    # The gate takes the clearance for the named category only. The exit
     # code is not compared there: it also reads the records of both posts.
     superseded = "superseded by the reviewer's own clearance" in printed
     assert superseded is (category == "correctness"), printed

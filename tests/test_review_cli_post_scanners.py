@@ -731,14 +731,14 @@ def test_a_post_without_scanner_input_is_unchanged(world, capsys):
     assert "outside_range" not in world.fence() and "scanners_run" not in world.fence()
 
 
-def _withhold(world, scanners, findings, *records, name="run", source=None) -> tuple[dict, Path]:
+def _withhold(world, scanners, findings, *records, name="run") -> tuple[dict, Path]:
     """The judged findings and the withheld file `apply-drops` writes."""
     withheld = world.root / f"{name}-withheld.json"
     judged = world.root / f"{name}-judged.json"
     argv = [
         "apply-drops",
         "--findings",
-        world.write(f"{name}-findings.json", source or world.findings_document(findings)),
+        world.write(f"{name}-findings.json", world.findings_document(findings)),
         "--scanner-input",
         world.write("run-scanners.json", {"head_sha": world.host.head_sha, "scanners": scanners}),
         "--judged-out", str(judged), "--dropped-out", str(world.root / f"{name}-dropped.json"),
@@ -794,7 +794,7 @@ class TestAWithheldScannerHit:
             ("no-withheld-input", review_cli.EXIT_INPUT_NOT_STAGED, "is not the file"),
             ("fewer-withheld", review_cli.EXIT_INPUT_NOT_STAGED, "is not the file"),
             ("judged-without-digest", review_cli.EXIT_INPUT_NOT_STAGED, "is not the file"),
-            ("empty-second-pass", review_cli.EXIT_INPUT_NOT_STAGED, "is not the file"),
+            ("emptied-withheld-file", review_cli.EXIT_INPUT_NOT_STAGED, "is not the file"),
             ("another-pass-same-counts", review_cli.EXIT_INPUT_NOT_STAGED, "is not the file"),
             ("hit-reworded", review_cli.EXIT_FINDINGS_INVALID, "withheld candidate(s) [1]"),
             ("hit-gone", review_cli.EXIT_FINDINGS_INVALID, "withheld candidate(s) [2]"),
@@ -815,9 +815,9 @@ class TestAWithheldScannerHit:
             withheld.write_text(json.dumps(entries[:1]), encoding="utf-8")
         elif change == "judged-without-digest":
             del judged["withheld_digest"]
-        elif change == "empty-second-pass":
-            # It keeps the digest and writes an empty withheld file of its own.
-            judged, withheld = _withhold(world, _HITS, [], name="again", source=judged)
+        elif change == "emptied-withheld-file":
+            # `apply-drops` refuses the second pass that would do this.
+            withheld.write_text("[]", encoding="utf-8")
         elif change == "another-pass-same-counts":
             _, withheld = _withhold(
                 world, _HITS, [_reviewer_note()], records[0].replace("zqreason", "other"),
