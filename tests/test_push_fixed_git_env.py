@@ -1277,6 +1277,45 @@ def _user_in_the_address(world: _World) -> None:
     world.remote(world.host.url.replace("http://", "http://bob@"))
 
 
+def _other_places(world: _World) -> dict[str, str]:
+    return {
+        "base": f"http://{world.host.server.authority}/",
+        "other": f"http://localhost:{world.other.port}/",
+        "proxy": world.proxy.address,
+        "url": world.host.url,
+    }
+
+
+def _config_file_named(key: str, value: str):
+    """An entry in the checkout, with GIT_CONFIG naming an empty file."""
+
+    def arrange(world: _World) -> None:
+        places = _other_places(world)
+        world.config(key.format(**places), value.format(**places))
+        world.monkeypatch.setenv("GIT_CONFIG", os.devnull)
+
+    return arrange
+
+
+def _proxy_like_the_git_host_and_config_file_named(world: _World) -> None:
+    _config_file_named("http.proxy", f"http://{_like_the_git_host(world)}")(world)
+
+
+def _entry_of_a_parent_command(entry: str):
+    """GIT_CONFIG_PARAMETERS, as git sets it for a program it starts."""
+
+    def arrange(world: _World) -> None:
+        world.monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'{entry.format(**_other_places(world))}'")
+
+    return arrange
+
+
+def _harmless_config_variables(world: _World) -> None:
+    world.monkeypatch.setenv("GIT_CONFIG", os.devnull)
+    _entry_of_a_parent_command("user.name=Someone")(world)
+
+
+_HAZARD_SAID = "hermeticity hazard"
 _PROXY_SAID = "The proxy wants its password"
 _DECLINED_SAID = "A proxy or another host asked for a login and got none."
 
@@ -1319,6 +1358,39 @@ _LOGIN_ROWS = {
     "same-host-other-path": ("push", "0", _moved_on_the_same_host("localhost"), None),
     "same-host-other-case": ("fetch", "0", _moved_on_the_same_host("LOCALHOST"), None),
     "user-name-in-the-address": ("read-back", "0", _user_in_the_address, None),
+    "config-file-named-insteadof-push": (
+        "push", "0", _config_file_named("url.{other}.insteadOf", "{base}"), _HAZARD_SAID,
+    ),
+    "config-file-named-helper-fetch-setting-on": (
+        "fetch", "1", _config_file_named("credential.helper", "!true"), _HAZARD_SAID,
+    ),
+    "config-file-named-extraheader-read-back": (
+        "read-back", "0", _config_file_named("http.{url}.extraheader", "X-Extra: yes"), _HAZARD_SAID,
+    ),
+    "config-file-named-includeif-push-setting-on": (
+        "push", "1", _config_file_named("includeIf.onbranch:none.path", "none"), _HAZARD_SAID,
+    ),
+    "config-file-named-proxy-push": (
+        "push", "0", _proxy_like_the_git_host_and_config_file_named,
+        "has a user name but no password",
+    ),
+    "config-file-named-proxy-fetch": (
+        "fetch", "0", _proxy_like_the_git_host_and_config_file_named,
+        "has a user name but no password",
+    ),
+    "config-file-named-proxy-read-back": (
+        "read-back", "0", _proxy_like_the_git_host_and_config_file_named,
+        "has a user name but no password",
+    ),
+    "parent-entry-insteadof-push": (
+        "push", "0", _entry_of_a_parent_command("url.{other}.insteadOf={base}"), None,
+    ),
+    "parent-entry-proxy-fetch": (
+        "fetch", "0", _entry_of_a_parent_command("http.proxy={proxy}"), None,
+    ),
+    "harmless-variables-push": ("push", "0", _harmless_config_variables, None),
+    "harmless-variables-fetch": ("fetch", "0", _harmless_config_variables, None),
+    "harmless-variables-read-back": ("read-back", "0", _harmless_config_variables, None),
 }
 
 

@@ -62,6 +62,9 @@ THE RECIPE (all parts required, none sufficient alone):
     that neither GIT_CONFIG_GLOBAL/SYSTEM nor GIT_CONFIG_NOSYSTEM touch,
     since this is a distinct, additive config source at a higher
     precedence than any file-based scope.
+  - GIT_CONFIG and GIT_CONFIG_PARAMETERS removed: the first names the file
+    `git config` reads instead of the usual ones, the second carries the
+    `-c` entries of a parent git command.
   - HOME isolation to an empty per-call temp dir — UNCHANGED, still
     performed by `_credentialed_git_env` itself, not duplicated here.
 
@@ -130,9 +133,12 @@ stale assumption about what version might be installed.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import subprocess
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 #: Per-command configuration under which a git command runs no hook and no
@@ -159,6 +165,9 @@ _AMBIENT_ASKPASS_AND_SSH_ENV_VARS = (
     "GIT_SSH",
     "GIT_SSH_COMMAND",
 )
+
+#: Variables that give `git config` another file or further entries to read.
+CONFIG_ENV_NAMES = ("GIT_CONFIG", "GIT_CONFIG_PARAMETERS")
 
 #: git 2.30+ config-injection-via-environment channel (see module docstring)
 #: — GIT_CONFIG_COUNT plus every GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pair
@@ -292,12 +301,23 @@ def neutralize_ambient_git_env(env: dict[str, str]) -> dict[str, str]:
     neutralized["GIT_CONFIG_SYSTEM"] = "/dev/null"
     neutralized["GIT_CONFIG_NOSYSTEM"] = "1"
     neutralized["GIT_TERMINAL_PROMPT"] = "0"
-    for key in _AMBIENT_ASKPASS_AND_SSH_ENV_VARS:
+    for key in (*_AMBIENT_ASKPASS_AND_SSH_ENV_VARS, *CONFIG_ENV_NAMES):
         neutralized.pop(key, None)
     for key in list(neutralized):
         if _GIT_CONFIG_INJECTION_RE.match(key):
             del neutralized[key]
     return neutralized
+
+
+@contextlib.contextmanager
+def isolated_git_env(temp_parent: str | None = None) -> Iterator[dict[str, str]]:
+    """The neutralized environment with HOME and XDG_CONFIG_HOME at an empty
+    directory (made under *temp_parent*, None: the temporary directory), so a git
+    older than the GIT_CONFIG_GLOBAL redirect still reads no user config."""
+    with tempfile.TemporaryDirectory(prefix="loadout_env_", dir=temp_parent) as empty_home:
+        env = neutralize_ambient_git_env(os.environ.copy())
+        env["HOME"] = env["XDG_CONFIG_HOME"] = empty_home
+        yield env
 
 
 def check_repo_local_config_hazards(git_cwd: Path | None = None) -> tuple[str, ...]:
@@ -332,12 +352,14 @@ def check_repo_local_config_hazards(git_cwd: Path | None = None) -> tuple[str, .
     fail-closed policy and raise RepoLocalConfigHazardError with these
     descriptions folded in.
     """
-    result = subprocess.run(
-        ["git", "config", "--local", "--list", "-z"],
-        capture_output=True,
-        text=True,
-        cwd=str(git_cwd) if git_cwd is not None else None,
-    )
+    with isolated_git_env() as env:
+        result = subprocess.run(
+            ["git", "config", "--local", "--list", "-z"],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(git_cwd) if git_cwd is not None else None,
+        )
     if result.returncode != 0:
         return ()
     hazards: list[str] = []
@@ -367,11 +389,13 @@ def _hazard_category(key: str) -> str | None:
 
 
 __all__ = [
+    "CONFIG_ENV_NAMES",
     "MIN_GIT_VERSION",
     "NO_EXECUTION_CONFIG",
     "GitVersionTooOldError",
     "RepoLocalConfigHazardError",
     "check_git_version",
     "check_repo_local_config_hazards",
+    "isolated_git_env",
     "neutralize_ambient_git_env",
 ]

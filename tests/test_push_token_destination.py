@@ -429,6 +429,7 @@ def test_transports_that_reach_a_peer_are_refused_before_the_mint(
 _HELD = "held-value"
 _HTTPS = "https://git-host.example.com/o/r.git"
 _HTTP = "http://git-host.example.com/o/r.git"
+_AT_USER = "https://jane%40corp.example@git-host.example.com/o/r.git"
 
 
 def _login(user: str, address: str) -> str:
@@ -492,6 +493,26 @@ _PROMPT_ROWS = {
         _HTTPS, "Password for 'https://other.example.com?@git-host.example.com': ", False,
     ),
     "quoted-raw-hash": (_HTTPS, _quoted("https://git-host.example.com", "other.example.com#"), False),
+    "user-with-at": (_AT_USER, _login("jane@corp.example", "https://git-host.example.com"), True),
+    "user-with-at-quoted": (
+        _AT_USER, _quoted("https://git-host.example.com", "jane@corp.example"), True,
+    ),
+    "user-with-at-other-host": (
+        _AT_USER, _login("jane@corp.example", "https://other.example.com"), False,
+    ),
+    "another-user-with-at": (
+        _AT_USER, _login("john@corp.example", "https://git-host.example.com"), False,
+    ),
+    "user-with-at-and-question-mark": (
+        "https://jane%40corp.example%3Fq@git-host.example.com/o/r.git",
+        _login("jane@corp.example?q", "https://git-host.example.com"),
+        False,
+    ),
+    "user-with-at-and-hash": (
+        "https://jane%40corp.example%23h@git-host.example.com/o/r.git",
+        _login("jane@corp.example#h", "https://git-host.example.com"),
+        False,
+    ),
 }
 
 

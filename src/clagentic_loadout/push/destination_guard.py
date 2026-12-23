@@ -46,14 +46,12 @@ never interpolated into a message (they can carry a credential).
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
-import tempfile
 import urllib.parse
 from pathlib import Path
 
-from clagentic_loadout.push.git_hermeticity import neutralize_ambient_git_env
+from clagentic_loadout.push.git_hermeticity import isolated_git_env
 
 #: A `scheme://` URL prefix, per RFC 3986's scheme grammar.
 _URL_SCHEME_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*)://")
@@ -119,13 +117,8 @@ def _git_lines(
     args: list[str], git_cwd: Path | None, temp_parent: str | None = None
 ) -> list[str] | None:
     """stdout lines of `git <args>` under the neutralized environment, or None
-    when git exits non-zero. HOME and XDG_CONFIG_HOME point at an empty
-    directory (created under *temp_parent*, None: the temporary directory) so a
-    git older than the GIT_CONFIG_GLOBAL redirect still reads no user config."""
-    with tempfile.TemporaryDirectory(prefix="loadout_dest_", dir=temp_parent) as empty_home:
-        env = neutralize_ambient_git_env(os.environ.copy())
-        env["HOME"] = empty_home
-        env["XDG_CONFIG_HOME"] = empty_home
+    when git exits non-zero (see `isolated_git_env`)."""
+    with isolated_git_env(temp_parent) as env:
         result = subprocess.run(
             ["git", *args],
             capture_output=True,

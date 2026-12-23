@@ -229,6 +229,21 @@ def _any_case(text: str) -> str:
     )
 
 
+def _at_user_patterns(address: str) -> set[str]:
+    """Shell patterns of the password prompts that name the user of *address*
+    unencoded, when that name holds an @ and no `/`, `?` or `#`. The name is
+    matched whole and literally."""
+    _, _, userinfo, _ = _split(address)
+    user = urllib.parse.unquote((userinfo or "").partition(":")[0])
+    if "@" not in user or any(char in user for char in "/?#"):
+        return set()
+    return {
+        shlex.quote(f"Password for {quote}{scheme}{user}@") + _any_case(host) + shlex.quote(ending)
+        for scheme, hosts in _prompted(address)
+        for host, (quote, ending) in itertools.product(hosts, _WORDINGS)
+    }
+
+
 def make_askpass_script(
     token_path: str, addresses: Sequence[str] = (), note_path: str | None = None
 ) -> str:
@@ -241,8 +256,9 @@ def make_askpass_script(
     passing the prompt string as $1. A prompt that names one of *addresses* (an
     http(s) URL each), in one of the two wordings, is answered: a username prompt
     with a fixed placeholder username, a password prompt, whatever user name it
-    holds, with the token file's contents. Every other prompt is declined, and
-    *note_path* is then created.
+    holds, with the token file's contents. A user name holding an @ is answered
+    unencoded only when it is the one of an address. Every other prompt is
+    declined, and *note_path* is then created.
     """
     usernames: set[str] = set()
     passwords: set[str] = set()
@@ -256,7 +272,11 @@ def make_askpass_script(
     note = f": > {shlex.quote(note_path)}; " if note_path else ""
     decline = f"{note}exit 1"
     # A path, a second `@`, a `?` or a `#` is no approved address, whatever follows.
-    lines = ["#!/bin/sh", 'case "$1" in', f"  *://*/* | *@*@* | *'?'* | *'#'*) {decline} ;;"]
+    lines = ["#!/bin/sh", 'case "$1" in']
+    exact = set().union(*(_at_user_patterns(address) for address in addresses))
+    if exact:
+        lines.append(f"  {' | '.join(sorted(exact))}) cat {shlex.quote(token_path)} ;;")
+    lines.append(f"  *://*/* | *@*@* | *'?'* | *'#'*) {decline} ;;")
     if usernames:
         lines.append(f"  {' | '.join(sorted(usernames))}) echo {USERNAME} ;;")
     if passwords:

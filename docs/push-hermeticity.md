@@ -34,6 +34,7 @@ under:
 | Global-scope config as an environment override | `GIT_CONFIG_GLOBAL=/dev/null` |
 | An ambient `GIT_ASKPASS` / `SSH_ASKPASS` / `GIT_SSH` / `GIT_SSH_COMMAND` the real environment happens to export | Removed from the subprocess environment entirely, **before** this package sets its own `GIT_ASKPASS` (pointing at its generated token-reading script) |
 | `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` (git 2.30+ config-injection-via-environment) | Stripped unconditionally — this package never uses this mechanism itself |
+| `GIT_CONFIG` (the file `git config` reads instead of the usual ones) and `GIT_CONFIG_PARAMETERS` (the `-c` entries of a parent git command) | Removed from the subprocess environment, from the environment of the checkout config check, and from that of the tracking-remote lookup |
 | Interactive credential prompting | `GIT_TERMINAL_PROMPT=0` |
 | A command-scope `credential.helper` override, as defense-in-depth on top of the above | `-c credential.helper=""` prepended to the subprocess argv |
 

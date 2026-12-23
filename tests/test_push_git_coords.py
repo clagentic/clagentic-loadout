@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -142,6 +143,25 @@ class TestGitHelpersAgainstRealRepo:
         assert current_branch(repo) == "feature"
         assert tracking_remote("feature", repo) == "origin"
         assert remote_url("origin", repo) == "https://git-host.example.com/some-owner/some-repo.git"
+
+    @pytest.mark.parametrize(
+        "variables",
+        [
+            {},
+            {"GIT_CONFIG": os.devnull},
+            {"GIT_CONFIG_PARAMETERS": "'branch.feature.remote=elsewhere'"},
+        ],
+        ids=["none", "config-file-named", "entry-of-a-parent-command"],
+    )
+    def test_the_configured_tracking_remote_is_read(self, tmp_path, monkeypatch, variables):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _git(["init", "-b", "feature"], repo)
+        _git(["config", "branch.feature.remote", "upstream"], repo)
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+
+        assert tracking_remote("feature", repo) == "upstream"
 
     def test_remote_url_raises_on_missing_remote(self, tmp_path):
         repo = tmp_path / "repo"

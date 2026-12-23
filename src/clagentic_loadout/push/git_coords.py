@@ -11,21 +11,26 @@ remote at runtime.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import urllib.parse
 from pathlib import Path
 
 from clagentic_loadout.push.errors import RemoteResolutionError
+from clagentic_loadout.push.git_hermeticity import CONFIG_ENV_NAMES
 
 #: Branches a push must never target directly.
 PROTECTED_BRANCHES = frozenset({"HEAD", "main", "master"})
 
 
-def _run(cmd: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess:
+def _run(
+    cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         cmd,
         capture_output=True,
         text=True,
+        env=env,
         cwd=str(cwd) if cwd is not None else None,
     )
 
@@ -39,7 +44,9 @@ def current_branch(git_cwd: Path | None = None) -> str:
 def tracking_remote(branch: str, git_cwd: Path | None = None) -> str:
     """Return the remote name for *branch*'s tracking ref, defaulting to
     'origin' when no tracking remote is configured."""
-    r = _run(["git", "config", f"branch.{branch}.remote"], cwd=git_cwd)
+    # The user's own config counts here, as it does for push and fetch.
+    env = {name: value for name, value in os.environ.items() if name not in CONFIG_ENV_NAMES}
+    r = _run(["git", "config", f"branch.{branch}.remote"], cwd=git_cwd, env=env)
     name = r.stdout.strip()
     return name if name else "origin"
 
