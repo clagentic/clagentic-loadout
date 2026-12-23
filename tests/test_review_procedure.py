@@ -528,7 +528,8 @@ def _withhold_and_post(world, tmp_path, capsys, row, state, form="inline") -> tu
     findings everywhere a run states a candidate, and withheld as *state*. The
     stub finding is finding 0, dropped or (under a spec) kept; finding 2 is a
     copy of PRIVATE that is dropped, finding 3 one that is kept, which only the
-    post can leave out, and the caller's rulings name it too."""
+    post can leave out. In the records-file row the caller's rulings name it too;
+    elsewhere they name nothing, so no ruling takes the copy out of the findings."""
     spec = ROWS[row][1]
     payload, _ = _print(world, tmp_path, row, capsys)
     lines = {item["step"]: item["line"] for item in payload["lines"]}
@@ -561,7 +562,8 @@ def _withhold_and_post(world, tmp_path, capsys, row, state, form="inline") -> tu
     for step in ("check", "stage_evidence"):
         assert world.execute(lines[step], capsys)[0] == 0
     ruled = tmp_path / "ruled.json"
-    ruled.write_text(json.dumps(["zz/quietpath.py:999983:ZQRULE"]), encoding="utf-8")
+    refs = ["zz/quietpath.py:999983:ZQRULE"] if form == "file" else []
+    ruled.write_text(json.dumps(refs), encoding="utf-8")
 
     def post(status: str):
         stage = f"{lines['stage_inputs']} --resolved-findings {shlex.quote(str(ruled))}"
