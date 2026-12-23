@@ -108,11 +108,13 @@ def _run_merge(tree, platform: str):
     return code, opener, provider
 
 
+@pytest.mark.parametrize("setting", ["0", "1"], ids=["setting-off", "setting-on"])
 @pytest.mark.parametrize("kind", _STEERINGS)
 @pytest.mark.parametrize("platform", _PLATFORMS)
 def test_m1_m2_m3_a_steered_tracking_remote_refuses_the_merge_before_any_request(
-    platform, kind, tmp_path, listener, ambient_home, capsys
+    platform, kind, setting, tmp_path, listener, ambient_home, monkeypatch, capsys
 ):
+    monkeypatch.setenv("CLAGENTIC_LOADOUT_FIXED_GIT_ENV", setting)
     tree = _merge_repo(tmp_path, platform)
     _steer(tree, kind, listener, platform)
 
@@ -196,11 +198,13 @@ def test_m4_a_global_insteadof_onto_the_listener_is_not_applied(
     assert AMBIENT not in out + err
 
 
+@pytest.mark.parametrize("setting", ["0", "1"], ids=["setting-off", "setting-on"])
 @pytest.mark.parametrize("kind", _STEERINGS)
 @pytest.mark.parametrize("platform", _PLATFORMS)
 def test_m5_post_merge_with_a_steered_remote_is_refused_before_any_request(
-    platform, kind, tmp_path, listener, ambient_home, capsys
+    platform, kind, setting, tmp_path, listener, ambient_home, monkeypatch, capsys
 ):
+    monkeypatch.setenv("CLAGENTIC_LOADOUT_FIXED_GIT_ENV", setting)
     init_post_merge_repo(tmp_path)
     if platform == "github":
         make_origin_confirmable(tmp_path, url=CONFIRMABLE_GITHUB_ORIGIN)

@@ -58,6 +58,7 @@ from tests._merge_support import (
     run_git as _run_git,
     write_merge_config as _write_merge_config,
 )
+from tests._support.served_remote import TRACKING_REMOTES, tracking_remote
 
 _PY = sys.executable
 _FULL_SHA = "a" * 40
@@ -202,22 +203,27 @@ class TestAbsentRepoPathIsNeverASilentSkip:
 
 
 class TestPostMergeRunsOnlyAfterSuccess:
-    def test_step_runs_after_successful_merge(self, tmp_path):
+    @pytest.mark.parametrize("remote", TRACKING_REMOTES)
+    def test_step_runs_after_successful_merge(self, tmp_path, monkeypatch, capsys, remote):
         _init_repo_with_origin(tmp_path)
         marker = tmp_path / "installed.txt"
         _write_merge_config(
             tmp_path,
             [{"cmd": [_PY, "-c", f"open(r'{marker}', 'w').write('ok')"]}],
         )
-        argv = _base_args(**{"--repo-path": str(tmp_path)})
-        code = verb.main(
-            argv,
-            token_provider=_RecordingTokenProvider(),
-            authority_provider=_AllowingAuthorityProvider(),
-            opener=_make_opener(),
-        )
+        with tracking_remote(tmp_path, remote, "tok-123", monkeypatch) as (extra, later):
+            code = verb.main(
+                _base_args(**{"--repo-path": str(tmp_path), **extra}),
+                token_provider=_RecordingTokenProvider(),
+                authority_provider=_AllowingAuthorityProvider(),
+                opener=_make_opener(),
+            )
         assert code == verb.EXIT_OK
         assert marker.read_text() == "ok"
+        if later:
+            _assert_landed_on_base_branch(tmp_path, later)
+        err = capsys.readouterr().err
+        assert ("from a private repository" in err) is remote.endswith("-on")
 
     def test_step_never_runs_on_namespace_refusal(self, tmp_path):
         marker = tmp_path / "should-not-run.txt"
