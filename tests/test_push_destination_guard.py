@@ -38,7 +38,7 @@ def _remote(tree, url, *, push_urls=(), name="origin"):
     ("url", "anchor"),
     [
         ("https://git-host.example.com:3000/o/r.git", ANCHOR),
-        ("http://GIT-HOST.example.com:3000/o/r", ANCHOR),
+        ("https://GIT-HOST.example.com:3000/o/r", ANCHOR),
         ("https://user@git-host.example.com:3000/o/r.git", ANCHOR),
         ("https://github.com/o/r.git", GITHUB_ANCHOR),
         ("https://github.com:443/o/r.git", GITHUB_ANCHOR),
@@ -62,6 +62,7 @@ def test_destinations_that_may_receive_the_token(tree, url, anchor):
         ("https://git-host.example.com:3001/o/r.git", CATEGORY_OFF_HOST),
         ("http://git-host.example.com@127.0.0.1:3000/o/r.git", CATEGORY_OFF_HOST),
         ("http://127.0.0.1:1/o/r.git", CATEGORY_OFF_HOST),
+        ("http://git-host.example.com:3000/o/r.git", CATEGORY_OFF_HOST),
         ("https://git-host.example.com:3000\\@127.0.0.1/o/r.git", CATEGORY_UNRESOLVED),
         ("ssh://git@git-host.example.com:3000/o/r.git", CATEGORY_UNSUPPORTED_TRANSPORT),
         ("git://git-host.example.com/o/r.git", CATEGORY_UNSUPPORTED_TRANSPORT),
@@ -108,6 +109,8 @@ def test_every_pushurl_is_checked_not_just_the_first(tree):
     [
         ("https://other.example.com/o/r.git", ["https://git-host.example.com:3000/o/r.git"], CATEGORY_OFF_HOST),
         ("https://other.example.com/o/r.git", [], CATEGORY_OFF_HOST),
+        ("http://git-host.example.com:3000/o/r.git", ["https://git-host.example.com:3000/o/r.git"], CATEGORY_OFF_HOST),
+        ("https://git-host.example.com:3000/o/r.git", ["http://git-host.example.com:3000/o/r.git"], CATEGORY_OFF_HOST),
         ("ssh://git@other.example.com/o/r.git", ["file:///srv/git/r.git"], CATEGORY_UNSUPPORTED_TRANSPORT),
         ("git@other.example.com:o/r.git", ["/srv/git/r.git"], CATEGORY_UNSUPPORTED_TRANSPORT),
     ],

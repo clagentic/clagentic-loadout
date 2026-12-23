@@ -49,7 +49,9 @@ _REPO_PATH_SUFFIX = "some-owner/some-repo.git"
 _ANCHOR_PREFIX = {"github": "https://github.com/", "forgejo": "http://127.0.0.1:3000/"}
 _PLATFORMS = ["github", "forgejo"]
 #: Ways a repo-local config entry steers the base branch's fetch to the listener.
-_STEERINGS = ["url", "second-fetch-url", "branch-remote", "insteadof"]
+_STEERINGS = ["url", "second-fetch-url", "branch-remote", "insteadof", "scheme"]
+#: The anchor's host and port under the other scheme.
+_OTHER_SCHEME = {"github": "http://github.com:443/", "forgejo": "https://127.0.0.1:3000/"}
 
 
 def _steer(tree, kind: str, listener, platform: str) -> None:
@@ -60,6 +62,8 @@ def _steer(tree, kind: str, listener, platform: str) -> None:
         git(tree, "remote", "set-url", "--add", "mirror", listener.url)
     elif kind == "branch-remote":
         git(tree, "config", "branch.main.remote", listener.url)
+    elif kind == "scheme":
+        git(tree, "config", "remote.mirror.url", f"{_OTHER_SCHEME[platform]}{_REPO_PATH_SUFFIX}")
     elif kind == "insteadof":
         git(tree, "config", "remote.mirror.url", f"{prefix}{_REPO_PATH_SUFFIX}")
         git(tree, "config", f"url.{listener.base}.insteadOf", prefix)

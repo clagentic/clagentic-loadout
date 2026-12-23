@@ -1,0 +1,632 @@
+# ruff: noqa: F811
+# (the shared fixtures are imported into this namespace for pytest to register)
+"""With the fixed git environment on, a push's git runs use a fixed hook and
+config environment. Every case drives the real verb against a local HTTP git
+server with a dummy credential."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from clagentic_loadout.push import git_push, private_repo, verb
+from clagentic_loadout.transport import provider_config
+from tests._support.push_verb import (  # noqa: F401  (isolate_user_config_root is an autouse fixture)
+    RecordingTokenProvider,
+    git,
+    isolate_user_config_root,
+    json_resp,
+    repo_with_remote,
+    run_main,
+)
+from tests.test_push_guard_fetch_hermetic import (  # noqa: F401
+    _AuthenticatedGitServer,
+    _http_backend_available,
+    listener,
+)
+
+TOKEN = "FAKETOKEN-fixed-env"
+_REPO = "some-owner/some-repo"
+_PROXY_ENV = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy")
+
+pytestmark = pytest.mark.skipif(
+    not _http_backend_available(), reason="git http-backend is not installed on this host"
+)
+
+
+@dataclass
+class Host:
+    repo: Path
+    bare: Path
+    server: _AuthenticatedGitServer
+    url: str
+
+    def server_ref(self, ref: str) -> str | None:
+        found = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", ref],
+            cwd=self.bare, capture_output=True, text=True,
+        )
+        return found.stdout.strip() if found.returncode == 0 else None
+
+
+@pytest.fixture
+def host(repo_with_remote, tmp_path, monkeypatch):
+    repo, remote = repo_with_remote
+    for name in _PROXY_ENV:
+        monkeypatch.delenv(name, raising=False)
+    bare = tmp_path / "served" / "some-owner" / "some-repo.git"
+    shutil.copytree(remote, bare)
+    git(["config", "uploadpack.allowFilter", "true"], bare)
+    with _AuthenticatedGitServer(tmp_path / "served", TOKEN) as server:
+        url = f"http://{server.authority}/{_REPO}.git"
+        git(["remote", "set-url", "origin", url], repo)
+        git(["config", "--unset", "remote.origin.pushurl"], repo)
+        yield Host(repo, bare, server, url)
+
+
+@pytest.fixture
+def setting_on(monkeypatch):
+    monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, "1")
+
+
+def _user_config(server: _AuthenticatedGitServer, extra: str = "") -> None:
+    root = provider_config.DEFAULT_USER_CONFIG_ROOT
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.yaml").write_text(
+        f"forgejo:\n  base_url: http://{server.authority}\n{extra}", encoding="utf-8"
+    )
+
+
+def _push(host: Host, monkeypatch, *extra, repo: Path | None = None, config: str = ""):
+    _user_config(host.server, config)
+    return run_main(
+        [
+            "--repo-path", str(repo or host.repo), "--platform", "forgejo", "--repo", _REPO,
+            "--allowed-host", host.server.authority, "--title", "feat: t", "--body-stdin", *extra,
+        ],
+        token_provider=RecordingTokenProvider(token=TOKEN),
+        opener=lambda req, timeout=30: json_resp(201, {"number": 7}),
+        stdin_text=json.dumps({"body": "some body"}),
+        monkeypatch=monkeypatch,
+    )
+
+
+#: With a bot identity the verb also fetches before it re-authors.
+_BOT = ("--bot-name", "Builder Bot", "--bot-email", "bot@example.com")
+
+
+def _script(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
+def _probe(tmp_path: Path) -> tuple[Path, Path]:
+    """A program that records, per run, whether it could ask for a credential."""
+    log = tmp_path / "probe.log"
+    script = _script(
+        tmp_path / "probe",
+        f'if [ -n "$GIT_ASKPASS" ]; then echo credential >> "{log}"; else echo plain >> "{log}"; fi\n'
+        "cat >/dev/null 2>&1 || true\nexit 0",
+    )
+    return script, log
+
+
+def _hook(repo: Path, probe: Path, name: str = "pre-push", directory: str = ".git/hooks") -> None:
+    _script(repo / directory / name, f'exec "{probe}" "$@"')
+
+
+def _submodule(host: Host, tmp_path: Path, other_url: str) -> None:
+    source = tmp_path / "sub-source"
+    git(["init", "-q", "-b", "main", str(source)], tmp_path)
+    git(["-c", "user.email=a@example.com", "-c", "user.name=A", "commit", "-q", "--allow-empty",
+         "-m", "feat: sub"], source)
+    git(["-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "sub"], host.repo)
+    git(["commit", "-q", "-m", "feat: add a submodule"], host.repo)
+    git(["config", "submodule.sub.url", other_url], host.repo)
+    git(["remote", "set-url", "origin", other_url], host.repo / "sub")
+
+
+def _row_hook(host, probe, decoy, tmp_path):
+    _hook(host.repo, probe)
+
+
+def _row_hookspath_absolute(host, probe, decoy, tmp_path):
+    _hook(tmp_path, probe, directory="hooks-elsewhere")
+    git(["config", "core.hooksPath", str(tmp_path / "hooks-elsewhere")], host.repo)
+
+
+def _row_hookspath_relative(host, probe, decoy, tmp_path):
+    _hook(host.repo, probe, directory=".githooks")
+    (host.repo / ".git" / "info" / "exclude").write_text(".githooks/\n")
+    git(["config", "core.hooksPath", ".githooks"], host.repo)
+
+
+def _row_include(host, probe, decoy, tmp_path):
+    _hook(tmp_path, probe, directory="included-hooks")
+    included = tmp_path / "included.config"
+    included.write_text(f"[core]\n\thooksPath = {tmp_path / 'included-hooks'}\n")
+    git(["config", "include.path", str(included)], host.repo)
+
+
+def _row_worktree_config(host, probe, decoy, tmp_path):
+    _hook(tmp_path, probe, directory="worktree-hooks")
+    git(["config", "extensions.worktreeConfig", "true"], host.repo)
+    git(["config", "--worktree", "core.hooksPath", str(tmp_path / "worktree-hooks")], host.repo)
+
+
+def _row_reference_transaction(host, probe, decoy, tmp_path):
+    _hook(host.repo, probe, "reference-transaction")
+
+
+def _row_fsmonitor(host, probe, decoy, tmp_path):
+    git(["config", "core.fsmonitor", str(probe)], host.repo)
+
+
+def _row_auto_gc(host, probe, decoy, tmp_path):
+    git(["config", "gc.autoPackLimit", "1"], host.repo)
+    _hook(host.repo, probe, "pre-auto-gc")
+
+
+def _row_alternate_refs(host, probe, decoy, tmp_path):
+    other = tmp_path / "alternate.git"
+    git(["clone", "-q", "--bare", str(host.bare), str(other)], tmp_path)
+    (host.repo / ".git" / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (host.repo / ".git" / "objects" / "info" / "alternates").write_text(f"{other / 'objects'}\n")
+    git(["config", "core.alternateRefsCommand", str(probe)], host.repo)
+
+
+def _row_signed_push(host, probe, decoy, tmp_path):
+    git(["config", "receive.certNonceSeed", "seed"], host.bare)
+    git(["config", "push.gpgSign", "if-asked"], host.repo)
+    git(["config", "gpg.program", str(probe)], host.repo)
+
+
+def _row_proxy(host, probe, decoy, tmp_path):
+    git(["config", "http.proxy", decoy.base], host.repo)
+
+
+def _row_remote_proxy(host, probe, decoy, tmp_path):
+    git(["config", "remote.origin.proxy", decoy.base], host.repo)
+
+
+def _row_included_credential_helper(host, probe, decoy, tmp_path):
+    included = tmp_path / "helper.config"
+    included.write_text(f'[credential]\n\thelper = "!{probe}"\n')
+    git(["config", "include.path", str(included)], host.repo)
+
+
+def _row_submodule_push(host, probe, decoy, tmp_path):
+    _submodule(host, tmp_path, decoy.url)
+    git(["config", "push.recurseSubmodules", "on-demand"], host.repo)
+
+
+def _row_submodule_recurse(host, probe, decoy, tmp_path):
+    _submodule(host, tmp_path, decoy.url)
+    git(["config", "submodule.recurse", "true"], host.repo)
+
+
+#: Each row configures the checkout; True marks a repository pre-push hook,
+#: which is expected to run, as its own step.
+_CHECKOUT_ROWS = [
+    ("pre-push-hook", _row_hook, True),
+    ("hookspath-absolute", _row_hookspath_absolute, True),
+    ("hookspath-relative", _row_hookspath_relative, True),
+    ("included-config", _row_include, True),
+    ("worktree-config", _row_worktree_config, True),
+    ("reference-transaction", _row_reference_transaction, False),
+    ("fsmonitor", _row_fsmonitor, False),
+    ("auto-gc", _row_auto_gc, False),
+    ("alternate-refs", _row_alternate_refs, False),
+    ("signed-push", _row_signed_push, False),
+    ("proxy", _row_proxy, False),
+    ("remote-proxy", _row_remote_proxy, False),
+    ("included-credential-helper", _row_included_credential_helper, False),
+    ("submodule-push", _row_submodule_push, False),
+    ("submodule-recurse", _row_submodule_recurse, False),
+]
+
+
+@pytest.mark.parametrize(
+    ("setup", "runs_a_hook"), [row[1:] for row in _CHECKOUT_ROWS], ids=[row[0] for row in _CHECKOUT_ROWS]
+)
+def test_a_push_uses_only_the_private_repositorys_configuration(
+    setup, runs_a_hook, host, setting_on, listener, tmp_path, monkeypatch, capsys
+):
+    probe, log = _probe(tmp_path)
+    setup(host, probe, listener, tmp_path)
+
+    code = _push(host, monkeypatch, *_BOT)
+
+    _out, err = capsys.readouterr()
+    assert code == verb.EXIT_OK, err
+    ran = log.read_text().split() if log.exists() else []
+    assert "credential" not in ran
+    assert bool(ran) or not runs_a_hook
+    assert listener.requests == []
+    assert host.server_ref("refs/heads/feature") == git(["rev-parse", "HEAD"], host.repo).stdout.strip()
+    assert "from a private repository with a fixed hook and config environment" in err
+
+
+def test_a_hook_that_rewrites_the_remote_url_does_not_move_the_later_calls(
+    host, setting_on, listener, monkeypatch, capsys
+):
+    _script(host.repo / ".git/hooks/pre-push", f'git remote set-url origin "{listener.url}"')
+
+    code = _push(host, monkeypatch)
+
+    _out, err = capsys.readouterr()
+    assert code == verb.EXIT_OK, err
+    assert listener.requests == []
+    assert host.server_ref("refs/heads/feature")
+
+
+@pytest.mark.parametrize("stream", ["", " 1>&2"], ids=["hook-stdout", "hook-stderr"])
+def test_a_refusing_hook_stops_the_push_and_reports_its_masked_output(
+    stream, host, setting_on, monkeypatch, capsys
+):
+    _script(host.repo / ".git/hooks/pre-push", f'echo "blocked for $2"{stream}\nexit 1')
+
+    code = _push(host, monkeypatch)
+
+    _out, err = capsys.readouterr()
+    assert code == verb.EXIT_PUSH_FAILED, err
+    envelope = json.loads(next(line for line in err.splitlines() if line.startswith("{")))
+    assert envelope["sub_cause"] == "local-hook-rejected"
+    assert envelope["local_hook_lines"] == [f"blocked for http://{host.server.authority}/[REDACTED]"]
+    assert host.url not in err and TOKEN not in err
+    assert host.server_ref("refs/heads/feature") is None
+    assert not any("receive-pack" in path and "service=" not in path for path in host.server.requests)
+
+
+def test_the_hook_runs_under_dry_run_and_nothing_is_sent(host, setting_on, tmp_path, monkeypatch, capsys):
+    probe, log = _probe(tmp_path)
+    _hook(host.repo, probe)
+
+    code = _push(host, monkeypatch, "--dry-run")
+
+    _out, err = capsys.readouterr()
+    assert code == verb.EXIT_OK, err
+    assert log.read_text().split() == ["plain"]
+    assert "--dry-run transcript" in err and "feature -> feature" in err
+    assert host.server_ref("refs/heads/feature") is None
+
+
+# -- the hook sees what it sees under `git push` ------------------------------
+
+
+def _recording_hook(path: Path, out: Path) -> None:
+    _script(path, f'{{ printf "args=%s\\n" "$*"; pwd; env | sort; echo stdin; cat; }} > "{out}"\nexit 1')
+
+
+def _comparable(record: str) -> list[str]:
+    lines = []
+    for line in record.splitlines():
+        if line.startswith("GIT_ASKPASS="):
+            continue
+        if line.startswith("HOME="):
+            line = "HOME=<temporary>"
+        lines.append(line)
+    return lines
+
+
+@pytest.mark.parametrize("case", ["new-branch", "update", "linked-worktree", "hookspath"])
+def test_the_hook_gets_what_git_itself_would_give_it(
+    case, host, setting_on, tmp_path, monkeypatch, capsys
+):
+    repo = host.repo
+    if case == "update":
+        git(["push", "-q", str(host.bare), "feature"], repo)
+        (repo / "more.txt").write_text("more\n")
+        git(["add", "more.txt"], repo)
+        git(["commit", "-q", "-m", "feat: more"], repo)
+    elif case == "linked-worktree":
+        git(["checkout", "-q", "main"], repo)
+        repo = tmp_path / "linked"
+        git(["worktree", "add", "-q", str(repo), "feature"], host.repo)
+    record = tmp_path / "record"
+    if case == "hookspath":
+        _recording_hook(repo / ".githooks" / "pre-push", record)
+        (host.repo / ".git" / "info" / "exclude").write_text(".githooks/\n")
+        git(["config", "core.hooksPath", ".githooks"], host.repo)
+    else:
+        _recording_hook(host.repo / ".git" / "hooks" / "pre-push", record)
+
+    with git_push._credentialed_git_env(TOKEN) as env:
+        direct = subprocess.run(
+            ["git", "-c", "credential.helper=", "push", "origin", "feature:feature"],
+            cwd=repo, env=env, capture_output=True, text=True,
+        )
+    assert direct.returncode == 1, direct.stderr
+    expected = record.read_text()
+    record.unlink()
+
+    code = _push(host, monkeypatch, repo=repo)
+
+    _out, err = capsys.readouterr()
+    assert code == verb.EXIT_PUSH_FAILED, err
+    actual = record.read_text()
+    assert "GIT_ASKPASS" not in actual
+    assert _comparable(actual) == _comparable(expected)
+
+
+# -- same result as without the setting ---------------------------------------
+
+
+def _outcome(host: Host, repo: Path, code: int, stdout: str) -> dict:
+    def read(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True).stdout
+
+    def config(key: str) -> str:
+        return read("config", key)
+
+    return {
+        "code": code,
+        "remote": host.server_ref("refs/heads/feature"),
+        # A single-branch (shallow) clone maps no tracking ref for the branch.
+        "tracking": read("rev-parse", "--verify", "--quiet", "refs/remotes/origin/feature"),
+        "upstream": (config("branch.feature.remote"), config("branch.feature.merge")),
+        "json": [json.loads(line) for line in stdout.splitlines() if line.startswith("{")],
+    }
+
+
+def _shape_full(host, tmp_path):
+    return host.repo
+
+
+def _shape_linked_worktree(host, tmp_path):
+    git(["checkout", "-q", "main"], host.repo)
+    linked = tmp_path / "linked"
+    git(["worktree", "add", "-q", str(linked), "feature"], host.repo)
+    return linked
+
+
+def _shape_shallow(host, tmp_path):
+    seed = tmp_path / "seed"
+    (seed / "second.txt").write_text("second\n")
+    git(["add", "second.txt"], seed)
+    git(["commit", "-q", "-m", "feat: second"], seed)
+    git(["push", "-q", str(host.bare), "main"], seed)
+    clone = tmp_path / "shallow"
+    git(["clone", "-q", "--depth", "1", f"file://{host.bare}", str(clone)], tmp_path)
+    git(["remote", "set-url", "origin", host.url], clone)
+    git(["config", "user.email", "author@example.com"], clone)
+    git(["config", "user.name", "Author"], clone)
+    git(["checkout", "-q", "-b", "feature"], clone)
+    (clone / "feature.txt").write_text("work\n")
+    git(["add", "feature.txt"], clone)
+    git(["commit", "-q", "-m", "feat: add feature work"], clone)
+    assert (clone / ".git" / "shallow").is_file()
+    return clone
+
+
+@pytest.mark.parametrize(
+    "shape", [_shape_full, _shape_linked_worktree, _shape_shallow],
+    ids=["full", "linked-worktree", "shallow"],
+)
+def test_the_result_equals_the_one_without_the_setting(shape, host, tmp_path, monkeypatch, capsys):
+    repo = shape(host, tmp_path)
+    saved = tmp_path / "saved"
+    changed = [host.repo, host.bare] + ([repo] if repo != host.repo else [])
+    for index, directory in enumerate(changed):
+        shutil.copytree(directory, saved / str(index), symlinks=True)
+    outcomes = []
+    for setting in ("0", "1"):
+        for index, directory in enumerate(changed):
+            shutil.rmtree(directory)
+            shutil.copytree(saved / str(index), directory, symlinks=True)
+        monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+        code = _push(host, monkeypatch, repo=repo)
+        out, err = capsys.readouterr()
+        assert code == verb.EXIT_OK, err
+        outcomes.append(_outcome(host, repo, code, out))
+        # A later fetch brings in what someone else pushed, as before.
+        later = tmp_path / f"other-{setting}"
+        git(["clone", "-q", str(host.bare), str(later)], tmp_path)
+        git(["-c", "user.email=a@example.com", "-c", "user.name=A", "commit", "-q",
+             "--allow-empty", "-m", "feat: elsewhere"], later)
+        git(["push", "-q", "origin", "main"], later)
+        git_push.git_fetch_with_token("origin", "main", TOKEN, repo)
+        tip = host.server_ref("refs/heads/main")
+        assert git(["rev-parse", "FETCH_HEAD"], repo).stdout.strip() == tip
+        assert git(["rev-parse", "refs/remotes/origin/main"], repo).stdout.strip() == tip
+
+    assert outcomes[0] == outcomes[1]
+
+
+def test_a_partial_clone_is_refused_with_nothing_sent(host, setting_on, tmp_path, monkeypatch, capsys):
+    clone = tmp_path / "partial"
+    git(["clone", "-q", "--filter=blob:none", f"file://{host.bare}", str(clone)], tmp_path)
+    git(["remote", "set-url", "origin", host.url], clone)
+    git(["checkout", "-q", "-b", "feature"], clone)
+
+    with pytest.raises(private_repo.FixedGitEnvRefusedError, match="partial clone"):
+        git_push.git_fetch_with_token("origin", "main", TOKEN, clone)
+    code = _push(host, monkeypatch, repo=clone)
+
+    _out, err = capsys.readouterr()
+    assert code == verb.EXIT_HERMETICITY_FAILED, err
+    assert f"{private_repo.CONFIG_SECTION}.{private_repo.KEY_ENABLED}" in err
+    assert host.server.requests == []
+
+
+def _fail_non_fast_forward(host, tmp_path):
+    other = tmp_path / "divergent"
+    git(["clone", "-q", str(host.bare), str(other)], tmp_path)
+    git(["checkout", "-q", "-b", "feature"], other)
+    git(["-c", "user.email=a@example.com", "-c", "user.name=A", "commit", "-q", "--allow-empty",
+         "-m", "feat: elsewhere"], other)
+    git(["push", "-q", "origin", "feature"], other)
+    return TOKEN
+
+
+def _fail_server_hook(host, tmp_path):
+    _script(host.bare / "hooks" / "pre-receive", "echo refused by policy\nexit 1")
+    return TOKEN
+
+
+def _fail_wrong_credential(host, tmp_path):
+    return "FAKETOKEN-rejected"
+
+
+@pytest.mark.parametrize(
+    "arrange", [_fail_non_fast_forward, _fail_server_hook, _fail_wrong_credential],
+    ids=["non-fast-forward", "server-hook", "wrong-credential"],
+)
+def test_a_failed_push_is_reported_the_same_way(arrange, host, tmp_path, monkeypatch, capsys):
+    token = arrange(host, tmp_path)
+    reported = []
+    for setting in ("0", "1"):
+        monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+        with pytest.raises(git_push.GitPushError) as excinfo:
+            git_push.git_push_with_token("origin", "feature", token, host.repo)
+        error = excinfo.value
+        reported.append(
+            (error.sub_cause, error.exit_code, error.reached_transport, error.reject_reason,
+             error.remote_lines)
+        )
+
+    assert reported[0] == reported[1]
+
+
+def test_every_push_address_is_pushed_to(host, setting_on, tmp_path, monkeypatch, capsys):
+    second = host.bare.parent / "second.git"
+    shutil.copytree(host.bare, second)
+    git(["config", "--add", "remote.origin.pushurl", host.url], host.repo)
+    git(["config", "--add", "remote.origin.pushurl",
+         f"http://{host.server.authority}/some-owner/second.git"], host.repo)
+
+    git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
+
+    assert host.server_ref("refs/heads/feature")
+    assert git(["rev-parse", "refs/heads/feature"], second).stdout.strip() == host.server_ref(
+        "refs/heads/feature"
+    )
+
+
+# -- the address, the setting, and the user-level proxy and CA file -----------
+
+
+@pytest.mark.parametrize("setting", ["0", "1"], ids=["setting-off", "setting-on"])
+@pytest.mark.parametrize("direction", ["pushurl", "url"])
+def test_an_address_differing_in_scheme_only_is_refused_before_the_mint(
+    direction, setting, host, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+    other = host.url.replace("http://", "https://")
+    if direction == "url":
+        # The anchor is the first fetch url, so the odd one is a further url.
+        git(["remote", "set-url", "--add", "origin", other], host.repo)
+    else:
+        git(["config", "remote.origin.pushurl", other], host.repo)
+    _user_config(host.server)
+    provider = RecordingTokenProvider(token=TOKEN)
+
+    code = run_main(
+        ["--repo-path", str(host.repo), "--platform", "forgejo", "--repo", _REPO,
+         "--allowed-host", host.server.authority, "--title", "feat: t", "--body-stdin"],
+        token_provider=provider, stdin_text=json.dumps({"body": "b"}), monkeypatch=monkeypatch,
+    )
+
+    _out, err = capsys.readouterr()
+    assert code == verb.EXIT_REMOTE_ERROR, err
+    assert "other than the platform host" in err
+    assert provider.resolved_for == []
+    assert host.server.requests == []
+
+
+def test_a_local_destination_keeps_the_path_without_the_setting(
+    host, setting_on, monkeypatch, capsys
+):
+    git(["config", "remote.origin.pushurl", str(host.bare)], host.repo)
+    git(["remote", "set-url", "origin", str(host.bare)], host.repo)
+
+    git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
+
+    assert "local destination" in capsys.readouterr().err
+    assert host.server_ref("refs/heads/feature")
+
+
+_SETTING_ROWS = [
+    ("user-config-on", "fixed_git_env:\n  enabled: true\n", None, True),
+    ("user-config-off", "fixed_git_env:\n  enabled: false\n", None, False),
+    ("environment-wins", "fixed_git_env:\n  enabled: true\n", "0", False),
+    ("repository-config-cannot-turn-it-on", "", None, False),
+]
+
+
+@pytest.mark.parametrize(
+    ("user", "env", "on"), [row[1:] for row in _SETTING_ROWS], ids=[row[0] for row in _SETTING_ROWS]
+)
+def test_only_the_user_level_setting_chooses_the_path(user, env, on, host, monkeypatch, capsys):
+    monkeypatch.delenv(private_repo.ENABLE_ENV_VAR, raising=False)
+    if env is not None:
+        monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, env)
+    config = host.repo / ".clagentic" / "loadout" / "config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text(f"fixed_git_env:\n  enabled: {str(not on).lower()}\n")
+
+    code = _push(host, monkeypatch, config=user)
+
+    _out, err = capsys.readouterr()
+    assert code == verb.EXIT_OK, err
+    assert ("from a private repository" in err) is on
+
+
+@pytest.mark.parametrize(
+    ("env", "user"),
+    [("maybe", ""), (None, "fixed_git_env:\n  enabled: 'yes please'\n")],
+    ids=["environment", "user-config"],
+)
+def test_an_unreadable_setting_value_is_refused(env, user, host, monkeypatch, capsys):
+    monkeypatch.delenv(private_repo.ENABLE_ENV_VAR, raising=False)
+    if env is not None:
+        monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, env)
+
+    code = _push(host, monkeypatch, config=user)
+
+    _out, err = capsys.readouterr()
+    assert code == verb.EXIT_HERMETICITY_FAILED, err
+    assert host.server.requests == []
+
+
+def test_the_user_level_proxy_and_ca_file_are_used_and_the_checkouts_are_not(
+    host, setting_on, listener, tmp_path, monkeypatch, capsys
+):
+    checkout_proxy = "http://127.0.0.1:1"
+    git(["config", "http.proxy", checkout_proxy], host.repo)
+    git(["config", "http.sslCAInfo", str(tmp_path / "checkout-ca.pem")], host.repo)
+    ca_file = tmp_path / "user-ca.pem"
+    ca_file.write_text("")
+    seen: list[str] = []
+    real_run = subprocess.run
+
+    def spy(cmd, **kwargs):
+        if cmd[0] == "git" and "ls-remote" in cmd:
+            private = cmd[1].partition("=")[2]
+            seen.append(
+                real_run(["git", "config", "--file", f"{private}/config", "--get", "http.sslCAInfo"],
+                         capture_output=True, text=True).stdout.strip()
+            )
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr("clagentic_loadout.push.private_repo.subprocess.run", spy)
+
+    _push(
+        host, monkeypatch,
+        config=f"fixed_git_env:\n  proxy: {listener.base}\n  ca_file: {ca_file}\n",
+    )
+
+    _out, err = capsys.readouterr()
+    assert listener.requests, err
+    assert host.server.requests == []
+    assert seen and set(seen) == {str(ca_file)}
+    assert "proxy or certificate settings; they are not used on this path" in err
+    assert os.environ.get("http_proxy") is None

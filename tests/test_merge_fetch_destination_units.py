@@ -97,6 +97,18 @@ def test_m6_the_merge_result_clone_and_the_tracked_gate_read_refuse_a_steered_re
     assert _no_credential_reached(listener)
 
 
+@pytest.mark.parametrize("setting", ["0", "1"], ids=["setting-off", "setting-on"])
+def test_a_fetch_url_differing_from_the_anchor_in_scheme_only_is_refused(
+    setting, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("CLAGENTIC_LOADOUT_FIXED_GIT_ENV", setting)
+    tree = _tree_with_remote(tmp_path, f"http://github.com:443/{_REPO_PATH_SUFFIX}")
+    auth = MergeFetchAuth(anchor_url="https://github.com", token=TOKEN)
+
+    with pytest.raises(CommitFetchDeniedError, match="other than the platform host"):
+        ensure_commit_present(tree, MISSING_SHA, base_branch="main", fetch_auth=auth)
+
+
 @pytest.mark.parametrize(
     "url",
     ["ssh://git@github.com/some-owner/some-repo.git", "git@github.com:some-owner/some-repo.git",
@@ -136,9 +148,11 @@ def test_a_call_with_no_fetch_auth_reaches_local_remotes_only(tmp_path, listener
 @pytest.mark.skipif(
     not _http_backend_available(), reason="git http-backend is not installed on this host"
 )
+@pytest.mark.parametrize("setting", ["0", "1"], ids=["setting-off", "setting-on"])
 def test_m7_a_private_anchored_host_is_fetched_with_the_minted_token_never_the_ambient_one(
-    tmp_path, ambient_home
+    tmp_path, ambient_home, setting, monkeypatch, capsys
 ):
+    monkeypatch.setenv("CLAGENTIC_LOADOUT_FIXED_GIT_ENV", setting)
     bare = tmp_path / "origin.git"
     seed = tmp_path / "seed"
     seed_base_commit(seed)
@@ -170,6 +184,7 @@ def test_m7_a_private_anchored_host_is_fetched_with_the_minted_token_never_the_a
         passwords = server.passwords_presented()
 
     assert git(ensure, "cat-file", "-t", merged) == "commit"
+    assert ("from a private repository" in capsys.readouterr().err) is (setting == "1")
     assert TOKEN in passwords
     assert set(passwords) == {TOKEN}
     assert AMBIENT not in passwords

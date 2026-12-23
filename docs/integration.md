@@ -638,8 +638,8 @@ push destination (`git remote get-url --push --all`) and every fetch
 destination (`git remote get-url --all`; the pre-reauthor fetch and the post-push
 readback present the token to it):
 
-- an `http(s)` URL must have the same host and port as the platform host: the
-  forge host on Forgejo, `github.com` on GitHub;
+- an `http(s)` URL must have the same scheme, host and port as the platform URL: the
+  forge's on Forgejo, `https://github.com` on GitHub;
 - a local path and a `file://` URL are allowed, and the git call that reaches
   one runs WITHOUT the token: no `GIT_ASKPASS`, no token file, no credential in
   the environment (a local receive-pack runs the destination repository's hooks
@@ -654,6 +654,9 @@ A refusal exits `7` and names only the category, never the remote value.
 
 Destinations are resolved without global or system git config, as the
 credentialed git call itself runs.
+
+The optional `fixed_git_env` setting gives the git runs of the push a fixed hook and
+config environment; see [verbs.md](verbs.md#fixed-git-environment--optional-default-off).
 
 ### Host restriction (git-host-api read verb)
 

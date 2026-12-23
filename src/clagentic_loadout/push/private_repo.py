@@ -1,0 +1,448 @@
+"""push.private_repo -- an opt-in fixed hook and config environment for the git
+runs of `push.git_push`.
+
+Off by default. A USER-LEVEL config key (or environment variable) turns it on;
+a repository's own config cannot. With it on, each network git command runs
+from a private bare repository created for one call, which holds only the
+configuration written here and borrows the checkout's objects through an
+alternates file. Objects, refs and upstream reach the checkout through git
+commands that carry no credential, and the repository's pre-push hook runs as a
+step of its own.
+
+This module knows nothing about credentials: the caller passes an
+`env_factory(token)` context manager that builds the environment of one git
+command, so a token exists only for the command that was given it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from clagentic_loadout.merge.pre_check_env import without_git_location
+from clagentic_loadout.push.git_hermeticity import (
+    NO_EXECUTION_CONFIG,
+    RepoLocalConfigHazardError,
+    check_git_version,
+)
+from clagentic_loadout.transport.provider_config import load_user_config_section
+
+CONFIG_SECTION = "fixed_git_env"
+KEY_ENABLED = "enabled"
+KEY_PROXY = "proxy"
+KEY_CA_FILE = "ca_file"
+CONFIG_SECRET_KEYS = (
+    {
+        "section": CONFIG_SECTION,
+        "reason": "a proxy URL can carry a user name and password",
+        "paths": (KEY_PROXY,),
+    },
+)
+
+ENABLE_ENV_VAR = "CLAGENTIC_LOADOUT_FIXED_GIT_ENV"
+_ON = ("1", "true", "yes", "on")
+_OFF = ("0", "false", "no", "off")
+
+#: The hook runner hands its alias to git through GIT_CONFIG_GLOBAL, which git
+#: reads from this version on.
+_MIN_GIT_VERSION = (2, 32)
+
+_TURN_OFF = (
+    f"Nothing was sent. To use the other path, set {CONFIG_SECTION}.{KEY_ENABLED} to false "
+    f"in the user-level config, or {ENABLE_ENV_VAR}=0."
+)
+
+#: Everything the private repository is configured with besides what git's own
+#: `init` writes. Global and system config are redirected away by the caller's
+#: environment, so these lines are all a network command reads.
+_PRIVATE_CONFIG = (
+    ("core.hooksPath", os.devnull),
+    ("core.fsmonitor", "false"),
+    ("core.alternateRefsCommand", "true"),
+    ("submodule.recurse", "false"),
+    ("push.recurseSubmodules", "no"),
+    ("fetch.recurseSubmodules", "false"),
+    ("push.gpgSign", "false"),
+    ("gc.auto", "0"),
+    ("maintenance.auto", "false"),
+    ("credential.helper", ""),
+    ("uploadpack.allowAnySHA1InWant", "true"),
+)
+
+#: Keys of the checkout's config that name a proxy or a certificate setting.
+_CHECKOUT_TRANSPORT_KEY_RE = re.compile(
+    r"^(http\.(.*\.)?(proxy|sslcainfo|sslcapath|sslverify|sslcert|sslkey)|remote\..*\.proxy)$",
+    re.IGNORECASE,
+)
+_PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
+_OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+EnvFactory = Callable[[str | None], contextlib.AbstractContextManager]
+
+
+class FixedGitEnvRefusedError(RepoLocalConfigHazardError):
+    """The setting is unusable, or the checkout has a shape the private
+    repository cannot serve. Raised before any network command."""
+
+
+@dataclass(frozen=True)
+class Settings:
+    enabled: bool
+    proxy: str | None = None
+    ca_file: str | None = None
+
+
+def load_settings(config_root: str | Path | None = None) -> Settings:
+    """The user-level setting; the environment variable wins over the file. A
+    value that is neither on nor off is refused rather than read as off."""
+    section = load_user_config_section(CONFIG_SECTION, config_root=config_root)
+    raw_env = os.environ.get(ENABLE_ENV_VAR, "").strip().lower()
+    if raw_env:
+        if raw_env not in _ON + _OFF:
+            raise FixedGitEnvRefusedError(
+                f"{ENABLE_ENV_VAR} must be one of {_ON + _OFF}, got {raw_env!r}. Nothing was sent."
+            )
+        enabled = raw_env in _ON
+    else:
+        enabled = section.get(KEY_ENABLED, False)
+        if not isinstance(enabled, bool):
+            raise FixedGitEnvRefusedError(
+                f"{CONFIG_SECTION}.{KEY_ENABLED} in the user-level config must be true or "
+                f"false, got {enabled!r}. Nothing was sent."
+            )
+    values = {}
+    for key in (KEY_PROXY, KEY_CA_FILE):
+        value = section.get(key)
+        if enabled and value is not None and not (isinstance(value, str) and value):
+            # The value is not echoed: a proxy URL can carry a password.
+            raise FixedGitEnvRefusedError(
+                f"{CONFIG_SECTION}.{key} in the user-level config must be a non-empty "
+                f"string. {_TURN_OFF}"
+            )
+        values[key] = value
+    return Settings(enabled=enabled, proxy=values[KEY_PROXY], ca_file=values[KEY_CA_FILE])
+
+
+def require_supported_git(git_cwd: Path | None) -> None:
+    resolved = check_git_version(git_cwd=git_cwd)
+    if resolved[:2] < _MIN_GIT_VERSION:
+        raise FixedGitEnvRefusedError(
+            f"the fixed git environment needs git {'.'.join(map(str, _MIN_GIT_VERSION))} or "
+            f"newer, this host has {'.'.join(map(str, resolved))}. {_TURN_OFF}"
+        )
+
+
+def announce(action: str, *, private: bool) -> None:
+    """Say on stderr which path a network git operation took."""
+    if private:
+        path = "from a private repository with a fixed hook and config environment"
+    else:
+        path = "as without the fixed git environment (local destination)"
+    print(f"git: {action} runs {path}", file=sys.stderr)
+
+
+def _git(args: list[str], *, env: dict, cwd: Path | str | None, stdin: str | None = None):
+    return subprocess.run(
+        ["git", *args],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        env=env,
+        cwd=str(cwd) if cwd is not None else None,
+        input=stdin,
+    )
+
+
+def _require(result: subprocess.CompletedProcess, what: str) -> str:
+    if result.returncode != 0:
+        # git's own text is withheld: it can quote a remote location.
+        raise FixedGitEnvRefusedError(f"{what} failed (exit {result.returncode}). {_TURN_OFF}")
+    return result.stdout.strip()
+
+
+def _own_env(env: dict) -> dict:
+    """*env* without anything that would point git elsewhere or add config."""
+    clean = without_git_location(env)
+    clean.pop("GIT_CONFIG_PARAMETERS", None)
+    return clean
+
+
+def _tracking_ref(refspecs: list[str], ref: str) -> str | None:
+    """The tracking ref a remote's fetch refspecs give *ref*, or None."""
+    for spec in refspecs:
+        if spec.startswith("^") and spec[1:] == ref:
+            return None
+    for spec in refspecs:
+        src, _, dst = spec.lstrip("+").partition(":")
+        if not dst:
+            continue
+        head, star, tail = src.partition("*")
+        if star:
+            if ref.startswith(head) and ref.endswith(tail) and len(ref) >= len(head) + len(tail):
+                return dst.replace("*", ref[len(head) : len(ref) - len(tail)], 1)
+        elif src == ref:
+            return dst
+    return None
+
+
+class PrivateRepository:
+    """One private bare repository for one call. Built by
+    `open_private_repository`; unusable after it closes."""
+
+    def __init__(self, path: Path, git_cwd: Path | None, env_factory: EnvFactory) -> None:
+        self.path = path
+        self._git_cwd = git_cwd
+        self._env_factory = env_factory
+
+    # -- network commands: each takes the environment made for it alone --------
+
+    def _network(self, env: dict, args: list[str]) -> subprocess.CompletedProcess:
+        return _git(
+            [f"--git-dir={self.path}", "-c", "credential.helper=", *args],
+            env=_own_env(env),
+            cwd=self.path,
+        )
+
+    def ls_remote(self, env: dict, url: str, ref: str) -> subprocess.CompletedProcess:
+        return self._network(env, ["ls-remote", "--exit-code", "--", url, f"refs/heads/{ref}"])
+
+    def fetch(self, env: dict, url: str, source: str) -> subprocess.CompletedProcess:
+        if _OBJECT_ID_RE.fullmatch(source):
+            refspec = source
+        else:
+            dest = source if source.startswith("refs/") else f"refs/heads/{source}"
+            refspec = f"+{source}:{dest}"
+        return self._network(
+            env, ["fetch", "--no-tags", "--no-recurse-submodules", "--", url, refspec]
+        )
+
+    def push(
+        self, env: dict, url: str, branch: str, *, dry_run: bool, verbose: bool
+    ) -> subprocess.CompletedProcess:
+        args = ["push", url, f"{branch}:{branch}"]
+        if dry_run:
+            args.append("--dry-run")
+        if verbose:
+            args.append("-v")
+        return self._network(env, args)
+
+    # -- commands on the checkout: never given a token -------------------------
+
+    def _checkout(
+        self, args: list[str], *, stdin: str | None = None
+    ) -> subprocess.CompletedProcess:
+        with self._env_factory(None) as env:
+            return _git([*NO_EXECUTION_CONFIG, *args], env=env, cwd=self._git_cwd, stdin=stdin)
+
+    def branch_tip(self, branch: str) -> str | None:
+        result = self._checkout(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"])
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    def set_branch(self, branch: str, oid: str) -> None:
+        """Name the commit being pushed inside the private repository."""
+        with self._env_factory(None) as env:
+            _require(
+                _git(
+                    [f"--git-dir={self.path}", "update-ref", f"refs/heads/{branch}", oid],
+                    env=_own_env(env),
+                    cwd=self.path,
+                ),
+                "naming the commit to push",
+            )
+
+    def transfer(self, remote: str, source: str) -> subprocess.CompletedProcess:
+        """Bring what was fetched into the checkout, updating FETCH_HEAD and the
+        tracking ref the way a fetch of *remote* itself would."""
+        alias = f"loadout-{uuid.uuid4().hex}"
+        config = ["-c", "protocol.file.allow=always", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+        config += ["-c", f"remote.{alias}.url={self.path}"]
+        for spec in self._fetch_refspecs(remote):
+            config += ["-c", f"remote.{alias}.fetch={spec}"]
+        return self._checkout([*config, "fetch", "--no-recurse-submodules", alias, source])
+
+    def _fetch_refspecs(self, remote: str) -> list[str]:
+        # A config key passed to git as one argument, never printed.
+        key = ".".join(("remote", remote, "fetch"))
+        result = self._checkout(["config", "--get-all", key])
+        return result.stdout.splitlines() if result.returncode == 0 else []
+
+    def record_pushed(self, remote: str, branch: str, oid: str) -> None:
+        """What `push --set-upstream` records in the checkout after a success."""
+        tracking = _tracking_ref(self._fetch_refspecs(remote), f"refs/heads/{branch}")
+        results = []
+        if tracking is not None:
+            results.append(self._checkout(["update-ref", "-m", "update by push", tracking, oid]))
+        results.append(self._checkout(["config", f"branch.{branch}.remote", remote]))
+        results.append(self._checkout(["config", f"branch.{branch}.merge", f"refs/heads/{branch}"]))
+        if any(r.returncode != 0 for r in results):
+            print(
+                f"git: WARNING -- the push of {branch!r} succeeded but its tracking ref or "
+                f"upstream could not be recorded in the checkout",
+                file=sys.stderr,
+            )
+
+    # -- the repository's own pre-push hook ------------------------------------
+
+    def run_pre_push_hook(
+        self, remote: str, url: str, branch: str, oid: str, remote_oid: str | None
+    ) -> subprocess.CompletedProcess | None:
+        """Run the checkout's pre-push hook with what `git push` would give it,
+        or None when there is no hook. No token is involved."""
+        hook = self._pre_push_hook()
+        if hook is None:
+            return None
+        stdin = self._hook_input(branch, oid, remote_oid)
+        alias = f"loadout-hook-{uuid.uuid4().hex}"
+        config_file = self.path.parent / f"{alias}.config"
+        # A git alias, so git itself sets the hook's working directory and
+        # GIT_* environment, as it does for a push. The alias comes from a
+        # private global config file and puts that setting back before the hook
+        # starts.
+        with self._env_factory(None) as env:
+            _require(
+                _git(
+                    [
+                        "config",
+                        "--file",
+                        str(config_file),
+                        f"alias.{alias}",
+                        f"!GIT_CONFIG_GLOBAL={os.devnull}; export GIT_CONFIG_GLOBAL; exec",
+                    ],
+                    env=env,
+                    cwd=self.path,
+                ),
+                "preparing the pre-push hook run",
+            )
+            return _git(
+                ["-c", "credential.helper=", alias, str(hook), remote, url],
+                env={**env, "GIT_CONFIG_GLOBAL": str(config_file)},
+                cwd=self._git_cwd,
+                stdin=stdin,
+            )
+
+    def _pre_push_hook(self) -> Path | None:
+        top = self._checkout(["rev-parse", "--show-toplevel"])
+        root = Path(top.stdout.strip()) if top.returncode == 0 else Path(self._git_cwd or ".")
+        # Without NO_EXECUTION_CONFIG: the question is where the hooks really are.
+        with self._env_factory(None) as env:
+            located = _git(["rev-parse", "--git-path", "hooks/pre-push"], env=env, cwd=root)
+        hook = (root / _require(located, "locating the pre-push hook")).absolute()
+        return hook if hook.is_file() and os.access(hook, os.X_OK) else None
+
+    def _hook_input(self, branch: str, oid: str, remote_oid: str | None) -> str:
+        """The ref line git writes to a pre-push hook. git writes none for a ref
+        that is already up to date or is not a fast-forward."""
+        if remote_oid == oid:
+            return ""
+        if remote_oid is not None:
+            known = self._checkout(["cat-file", "-e", f"{remote_oid}^{{commit}}"])
+            if known.returncode == 0:
+                ancestor = self._checkout(["merge-base", "--is-ancestor", remote_oid, oid])
+                if ancestor.returncode != 0:
+                    return ""
+        ref = f"refs/heads/{branch}"
+        return f"{ref} {oid} {ref} {remote_oid or '0' * len(oid)}\n"
+
+
+def _note_checkout_transport_settings(git_cwd: Path | None, env: dict) -> None:
+    listed = _git(["config", "--list", "--name-only"], env=env, cwd=git_cwd)
+    if any(_CHECKOUT_TRANSPORT_KEY_RE.match(key) for key in listed.stdout.splitlines()):
+        print(
+            "git: note -- the checkout's config has proxy or certificate settings; they are "
+            f"not used on this path (set {CONFIG_SECTION}.{KEY_PROXY} or "
+            f"{CONFIG_SECTION}.{KEY_CA_FILE} in the user-level config)",
+            file=sys.stderr,
+        )
+
+
+def _common_git_dir(git_cwd: Path | None, env: dict) -> Path:
+    result = _git(["rev-parse", "--git-common-dir"], env=env, cwd=git_cwd)
+    return (Path(git_cwd or ".") / _require(result, "locating the checkout's git directory")).resolve()
+
+
+def _refuse_partial_clone(git_cwd: Path | None, env: dict, common: Path) -> None:
+    configured = _git(["config", "--name-only", "--get-regexp", _PARTIAL_CLONE_KEYS], env=env, cwd=git_cwd)
+    if configured.stdout.strip() or any((common / "objects" / "pack").glob("*.promisor")):
+        raise FixedGitEnvRefusedError(
+            f"this checkout is a partial clone, which the fixed git environment does not "
+            f"serve. {_TURN_OFF}"
+        )
+
+
+def _build(path: Path, git_cwd: Path | None, settings: Settings, env: dict, temp: Path) -> None:
+    common = _common_git_dir(git_cwd, env)
+    _refuse_partial_clone(git_cwd, env, common)
+    _note_checkout_transport_settings(git_cwd, env)
+    object_format = _git(["config", "--get", "extensions.objectformat"], env=env, cwd=git_cwd)
+    own = _own_env(env)
+    template = temp / "template"
+    template.mkdir()
+    init = ["init", "--bare", "--quiet", f"--template={template}"]
+    if object_format.stdout.strip():
+        init.append(f"--object-format={object_format.stdout.strip()}")
+    _require(_git([*init, str(path)], env=own, cwd=temp), "creating the private repository")
+
+    wanted = list(_PRIVATE_CONFIG)
+    if settings.proxy:
+        wanted.append(("http.proxy", settings.proxy))
+    if settings.ca_file:
+        wanted.append(("http.sslCAInfo", os.path.abspath(os.path.expanduser(settings.ca_file))))
+    for key, value in wanted:
+        _require(
+            _git(["config", "--file", str(path / "config"), key, value], env=own, cwd=path),
+            f"configuring the private repository ({key})",
+        )
+
+    (path / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (path / "objects" / "info" / "alternates").write_text(f"{common / 'objects'}\n", encoding="utf-8")
+    if (common / "shallow").is_file():
+        shutil.copyfile(common / "shallow", path / "shallow")
+
+    # The checkout's ref tips, so a fetch asks only for what is missing.
+    listed = _git(
+        ["for-each-ref", "--format=create refs/borrowed/%(refname) %(objectname)"], env=env, cwd=git_cwd
+    )
+    if listed.returncode == 0 and listed.stdout:
+        _git([f"--git-dir={path}", "update-ref", "--stdin"], env=own, cwd=path, stdin=listed.stdout)
+
+
+@contextlib.contextmanager
+def open_private_repository(
+    git_cwd: Path | None,
+    settings: Settings,
+    env_factory: EnvFactory,
+    *,
+    temp_parent: str | None = None,
+):
+    """A PrivateRepository for one call, removed on exit."""
+    temp = Path(tempfile.mkdtemp(prefix="loadout_private_git_", dir=temp_parent))
+    try:
+        path = temp / "repo.git"
+        with env_factory(None) as env:
+            _build(path, git_cwd, settings, env, temp)
+        yield PrivateRepository(path, git_cwd, env_factory)
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+__all__ = [
+    "CONFIG_SECRET_KEYS",
+    "CONFIG_SECTION",
+    "ENABLE_ENV_VAR",
+    "FixedGitEnvRefusedError",
+    "PrivateRepository",
+    "Settings",
+    "announce",
+    "load_settings",
+    "open_private_repository",
+    "require_supported_git",
+]

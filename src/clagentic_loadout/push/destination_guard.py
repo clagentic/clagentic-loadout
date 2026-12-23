@@ -17,7 +17,8 @@ THE RULE (all checks run before any credential is minted):
   - every push destination (`git remote get-url --push --all`) and every fetch
     destination (`git remote get-url --all`; the pre-reauthor fetch and the
     post-push readback present the token to it) must be either
-    an http(s) URL whose host and port equal the anchored platform authority,
+    an http(s) URL whose scheme, host and port equal the anchored platform
+    URL's,
     or a destination that cannot reach a network peer: a plain local path or a
     `file://` URL. Those transports need no credential and the git call that
     reaches them is made without one; refusing them would break local-clone
@@ -137,9 +138,9 @@ def _git_lines(
     return [line for line in result.stdout.split("\n") if line != ""]
 
 
-def _authority(url: str) -> tuple[str, int] | None:
-    """(lowercased host, effective port) of an http(s) *url*, or None when it
-    cannot be parsed unambiguously."""
+def _authority(url: str) -> tuple[str, str, int] | None:
+    """(scheme, lowercased host, effective port) of an http(s) *url*, or None
+    when it cannot be parsed unambiguously."""
     if _AMBIGUOUS_URL_CHARS.search(url):
         return None
     try:
@@ -148,10 +149,11 @@ def _authority(url: str) -> tuple[str, int] | None:
         port = parsed.port
     except ValueError:
         return None
-    default_port = _HTTP_SCHEMES.get(parsed.scheme.lower())
+    scheme = parsed.scheme.lower()
+    default_port = _HTTP_SCHEMES.get(scheme)
     if not host or default_port is None:
         return None
-    return host.lower(), port if port is not None else default_port
+    return scheme, host.lower(), port if port is not None else default_port
 
 
 def _is_local(url: str) -> bool:
@@ -170,7 +172,7 @@ def _is_local(url: str) -> bool:
     return slash != -1 and slash < colon
 
 
-def _violation(url: str, anchor: tuple[str, int] | None) -> str | None:
+def _violation(url: str, anchor: tuple[str, str, int] | None) -> str | None:
     """The refusal category for one destination *url*, or None when a git call
     may reach it (credentialed for http(s), credential-free for a local one).
     With no *anchor* every http(s) destination is off-host."""
@@ -187,7 +189,7 @@ def _violation(url: str, anchor: tuple[str, int] | None) -> str | None:
     return CATEGORY_UNSUPPORTED_TRANSPORT
 
 
-def _anchor_authority(anchor_url: str) -> tuple[str, int]:
+def _anchor_authority(anchor_url: str) -> tuple[str, str, int]:
     authority = _authority(anchor_url)
     if authority is None:
         raise DestinationDeniedError(CATEGORY_UNRESOLVED)
@@ -224,6 +226,38 @@ def _resolved_urls(
 def _refuse_mixed(urls: list[str]) -> None:
     if len({_is_local(url) for url in urls}) > 1:
         raise DestinationDeniedError(CATEGORY_MIXED_TRANSPORT)
+
+
+#: The URLs the last passing check of a remote saw, keyed by checkout, remote
+#: and direction, so that a later call can use exactly what was approved.
+_APPROVED: dict[tuple[str, str, bool], tuple[str, ...]] = {}
+
+
+def _approval_key(remote: str, *, push: bool, git_cwd: Path | None) -> tuple[str, str, bool]:
+    return (str(Path(git_cwd or ".").resolve()), remote, push)
+
+
+def approved_urls(
+    remote: str, *, push: bool, git_cwd: Path | None = None, temp_parent: str | None = None
+) -> tuple[str, ...]:
+    """The push or fetch URLs of *remote* that a check in this process passed,
+    or, with no check made, the ones git resolves now. A set mixing local and
+    network destinations raises DestinationDeniedError."""
+    recorded = _APPROVED.get(_approval_key(remote, push=push, git_cwd=git_cwd))
+    if recorded is not None:
+        return recorded
+    configured = _git_lines(["remote"], git_cwd, temp_parent)
+    if configured is not None and remote in configured:
+        urls = _resolved_urls(remote, push=push, git_cwd=git_cwd, temp_parent=temp_parent)
+    else:
+        urls = [remote]
+    _refuse_mixed(urls)
+    return tuple(urls)
+
+
+def is_local_destination(url: str) -> bool:
+    """True for a destination that needs no credential."""
+    return _is_local(url)
 
 
 def destinations_are_local(
@@ -270,6 +304,7 @@ def check_push_destination(
     readback present the token to them. *anchor_url* is the platform URL whose
     host and port an http(s) destination must equal."""
     anchor = _anchor_authority(anchor_url)
+    passed = {}
     for push in (True, False):
         urls = _destination_urls(
             tracking_remote_name, push=push, git_cwd=git_cwd, temp_parent=temp_parent
@@ -279,6 +314,8 @@ def check_push_destination(
             category = _violation(url, anchor)
             if category is not None:
                 raise DestinationDeniedError(category)
+        passed[_approval_key(tracking_remote_name, push=push, git_cwd=git_cwd)] = tuple(urls)
+    _APPROVED.update(passed)
 
 
 def check_fetch_destination(
@@ -289,8 +326,8 @@ def check_fetch_destination(
     temp_parent: str | None = None,
 ) -> None:
     """Refuse (DestinationDeniedError) unless every FETCH destination of
-    *tracking_remote_name* may be reached by a git call: an http(s) URL on the
-    host and port of *anchor_url*, or a local path / `file://` URL. A caller
+    *tracking_remote_name* may be reached by a git call: an http(s) URL with the
+    scheme, host and port of *anchor_url*, or a local path / `file://` URL. A caller
     that never pushes has no use for the push urls, so only the fetch set is
     judged (a differing `pushurl` is the ordinary ssh-push shape and never
     reaches a fetch). *anchor_url* None means no platform host is known, so any
@@ -304,6 +341,7 @@ def check_fetch_destination(
         category = _violation(url, anchor)
         if category is not None:
             raise DestinationDeniedError(category)
+    _APPROVED[_approval_key(tracking_remote_name, push=False, git_cwd=git_cwd)] = tuple(urls)
 
 
 __all__ = [
@@ -313,8 +351,10 @@ __all__ = [
     "CATEGORY_UNSUPPORTED_TRANSPORT",
     "CATEGORY_MIXED_TRANSPORT",
     "DestinationDeniedError",
+    "approved_urls",
     "check_fetch_destination",
     "check_push_destination",
     "destinations_are_local",
+    "is_local_destination",
     "push_locations",
 ]
