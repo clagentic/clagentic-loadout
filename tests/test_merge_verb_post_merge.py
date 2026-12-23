@@ -38,11 +38,12 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import urllib.parse
 
 import pytest
 import yaml
 
-from clagentic_loadout.merge import verb
+from clagentic_loadout.merge import fetch_transport, tree_sync, verb
 from clagentic_loadout.transport import provider_config
 from tests._gate_repo import CONFIRMABLE_GITHUB_ORIGIN, make_origin_confirmable, seed_base_commit
 from tests._merge_support import (
@@ -58,12 +59,19 @@ from tests._merge_support import (
     run_git as _run_git,
     write_merge_config as _write_merge_config,
 )
-from tests._support.served_remote import TRACKING_REMOTES, tracking_remote
+from tests._support.front_server import FrontServer
+from tests._support.served_remote import NEEDS_HTTP_BACKEND, TRACKING_REMOTES, tracking_remote
 
 _PY = sys.executable
 _FULL_SHA = "a" * 40
 _BASE_BRANCH = "main"
 
+
+
+def _git_out(cwd, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True
+    ).stdout.strip()
 
 
 def _head_sha(repo_dir) -> str:
@@ -1908,3 +1916,89 @@ class TestStalePreSyncConfigDriftCheck:
             opener=_make_opener(),
         )
         assert code == verb.EXIT_OK
+
+
+# -- a login the tracking remote asks for and does not get ---------------------
+
+
+@NEEDS_HTTP_BACKEND
+@pytest.mark.parametrize(
+    ("redirected", "report_only", "read_fails"),
+    [(True, False, False), (True, True, False), (False, False, False), (False, False, True)],
+    ids=["redirect", "redirect-report-only", "no-redirect", "read-fails-otherwise"],
+)
+def test_the_merge_is_refused_before_it_happens_only_for_a_login_not_given(
+    redirected, report_only, read_fails, tmp_path, monkeypatch, capsys
+):
+    _init_repo_with_origin(tmp_path)
+    marker = tmp_path / "installed.txt"
+    _write_merge_config(tmp_path, [{"cmd": [_PY, "-c", f"open(r'{marker}', 'w').write('ok')"]}])
+    if read_fails:
+        monkeypatch.setattr(
+            fetch_transport, "git_ls_remote_with_token",
+            lambda *a, **k: subprocess.CompletedProcess(a, 128, "", "fatal: no"),
+        )
+    posted: list[str] = []
+    inner = _make_opener()
+
+    def opener(req, timeout=15):
+        if req.get_method() == "POST" and req.full_url.endswith("/merge"):
+            posted.append(req.full_url)
+        return inner(req, timeout=timeout)
+
+    with tracking_remote(tmp_path, "served-setting-off", "tok-123", monkeypatch) as (extra, _later):
+        if redirected:
+            served = _git_out(tmp_path, "remote", "get-url", "origin")
+            git_host = urllib.parse.urlsplit(served).netloc
+            with FrontServer(git_host) as other, FrontServer(
+                git_host, lambda handler: f"http://localhost:{other.port}{handler.path}"
+            ) as front:
+                url = f"http://{front.authority}/some-owner/some-repo.git"
+                for name in ("origin", "mirror"):
+                    _run_git(["remote", "set-url", name, url], cwd=tmp_path)
+                config_root = provider_config.DEFAULT_USER_CONFIG_ROOT
+                (config_root / "config.yaml").write_text(f"forgejo:\n  base_url: http://{front.authority}\n")
+                extra = {"--git-host-base-url": f"http://{front.authority}"}
+                argv = _base_args(**{"--repo-path": str(tmp_path), **extra})
+                argv += ["--report-only"] if report_only else []
+                code = verb.main(
+                    argv, token_provider=_RecordingTokenProvider(),
+                    authority_provider=_AllowingAuthorityProvider(), opener=opener,
+                )
+                assert "tok-123" not in other.passwords
+        else:
+            code = verb.main(
+                _base_args(**{"--repo-path": str(tmp_path), **extra}),
+                token_provider=_RecordingTokenProvider(),
+                authority_provider=_AllowingAuthorityProvider(), opener=opener,
+            )
+
+    err = capsys.readouterr().err
+    if redirected:
+        assert code == verb.EXIT_USAGE, err
+        assert "asked for a login and got none" in err and "was NOT merged" in err
+        assert not posted and not marker.exists()
+    else:
+        assert code == verb.EXIT_OK, err
+        assert posted and marker.read_text() == "ok"
+
+
+def test_a_fetch_that_fails_after_the_merge_says_what_is_left_to_do(tmp_path, monkeypatch, capsys):
+    _init_repo_with_origin(tmp_path)
+    marker = tmp_path / "installed.txt"
+    _write_merge_config(tmp_path, [{"cmd": [_PY, "-c", f"open(r'{marker}', 'w').write('ok')"]}])
+
+    def fails(*args, **kwargs):
+        raise fetch_transport.MergeFetchFailedError("git fetch exited 128.")
+
+    monkeypatch.setattr(tree_sync, "fetch_from_tracking_remote", fails)
+
+    code = verb.main(
+        _base_args(**{"--repo-path": str(tmp_path)}), token_provider=_RecordingTokenProvider(),
+        authority_provider=_AllowingAuthorityProvider(), opener=_make_opener(),
+    )
+
+    err = capsys.readouterr().err
+    assert code == verb.EXIT_POST_MERGE_FAILED, err
+    assert "PR #1 is merged and nothing was installed; loadout-post-merge finishes it." in err
+    assert not marker.exists()

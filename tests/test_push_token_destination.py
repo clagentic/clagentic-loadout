@@ -20,13 +20,14 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from clagentic_loadout.push import verb
+from clagentic_loadout.push import git_push, verb
 from clagentic_loadout.push.git_push import GitFetchError, git_fetch_with_token
 from clagentic_loadout.push.remote_readback import RemoteReadbackError
 from tests._support.push_verb import (  # noqa: F401  (isolate_user_config_root is an autouse fixture)
@@ -421,3 +422,100 @@ def test_transports_that_reach_a_peer_are_refused_before_the_mint(
     out, err = capsys.readouterr()
     assert code == verb.EXIT_REMOTE_ERROR
     assert "example.invalid" not in out + err
+
+
+# -- which prompts the askpass script answers ----------------------------------
+
+_HELD = "held-value"
+_HTTPS = "https://git-host.example.com/o/r.git"
+_HTTP = "http://git-host.example.com/o/r.git"
+
+
+def _login(user: str, address: str) -> str:
+    return f"Password for '{address.replace('://', f'://{user}@')}': "
+
+
+#: (approved address, prompt, answered)
+_PROMPT_ROWS = {
+    "as-written": (_HTTPS, _login("x-access-token", "https://git-host.example.com"), True),
+    "other-case": (_HTTPS, _login("x-access-token", "https://GIT-HOST.Example.com"), True),
+    "default-port-written": (_HTTPS, _login("x-access-token", "https://git-host.example.com:443"), True),
+    "default-port-left-out": (
+        "https://git-host.example.com:443/o/r.git",
+        _login("x-access-token", "https://git-host.example.com"),
+        True,
+    ),
+    "http-to-https": (_HTTP, _login("x-access-token", "https://git-host.example.com:443"), True),
+    "username-prompt": (_HTTPS, "Username for 'https://git-host.example.com': ", True),
+    "user-of-the-address": (
+        "https://bob@[::1]:8443/o/r.git", _login("bob", "https://[::1]:8443"), True,
+    ),
+    "host-percent-encoded": (
+        "http://a_b.example/o/r.git", _login("x-access-token", "http://a%5Fb.example"), True,
+    ),
+    "https-to-http": (_HTTPS, _login("x-access-token", "http://git-host.example.com"), False),
+    "other-port": (_HTTPS, _login("x-access-token", "https://git-host.example.com:4430"), False),
+    "upgrade-from-another-port": (
+        "http://git-host.example.com:3000/o/r.git",
+        _login("x-access-token", "https://git-host.example.com:3000"),
+        False,
+    ),
+    "other-host": (_HTTPS, _login("x-access-token", "https://other.example.com"), False),
+    "another-user-name": (_HTTPS, _login("bob", "https://git-host.example.com"), True),
+    "no-user-name": (_HTTPS, "Password for 'https://git-host.example.com': ", True),
+    "host-inside-a-path": (
+        _HTTPS, _login("x-access-token", "https://other.example.com/@git-host.example.com"), False,
+    ),
+    "host-inside-a-user-name": (
+        _HTTPS,
+        "Password for 'https://x-access-token@git-host.example.com@other.example.com': ",
+        False,
+    ),
+    "username-of-another-host": (_HTTPS, "Username for 'https://other.example.com': ", False),
+    "no-address": (_HTTPS, "Password: ", False),
+    "certificate-password": (_HTTPS, "Password for 'cert:///client.pem': ", False),
+}
+
+
+@pytest.mark.parametrize(
+    ("address", "prompt", "answered"), _PROMPT_ROWS.values(), ids=_PROMPT_ROWS.keys()
+)
+def test_the_askpass_script_answers_the_approved_address_only(address, prompt, answered, tmp_path):
+    held = tmp_path / "a 'quoted' $name"
+    held.write_text(_HELD)
+    note = tmp_path / "declined"
+    script = tmp_path / "askpass.sh"
+    script.write_text(git_push.make_askpass_script(str(held), [address], str(note)))
+
+    result = subprocess.run(["sh", str(script), prompt], capture_output=True, text=True)
+
+    expected = "x-access-token\n" if prompt.startswith("Username") else _HELD
+    assert (result.returncode, result.stdout) == ((0, expected) if answered else (1, ""))
+    assert note.exists() is not answered
+
+
+#: (value of each proxy variable, value the call that holds the token gets)
+_PROXY_ROWS = {
+    "name-only": ("http://name@proxy.invalid:3128", "http://name:@proxy.invalid:3128"),
+    "name-only-no-scheme": ("name@proxy.invalid", "name:@proxy.invalid"),
+    "empty-name": ("http://@proxy.invalid", "http://:@proxy.invalid"),
+    "password": ("http://name:word@proxy.invalid:3128", "http://name:word@proxy.invalid:3128"),
+    "no-name": ("http://proxy.invalid:3128/a@b", "http://proxy.invalid:3128/a@b"),
+}
+
+
+@pytest.mark.parametrize(("given", "passed_on"), _PROXY_ROWS.values(), ids=_PROXY_ROWS.keys())
+def test_only_a_proxy_without_a_password_is_changed(given, passed_on, monkeypatch):
+    names = ("http_proxy", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+    for name in (*names, "HTTP_PROXY"):
+        monkeypatch.setenv(name, given)
+
+    with git_push._credentialed_git_env(None) as without_token:
+        before = dict(without_token)
+    with git_push._credentialed_git_env(TOKEN) as env:
+        after = dict(env)
+
+    assert {name: after[name] for name in names} == dict.fromkeys(names, passed_on)
+    differing = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
+    assert differing - set(names) == {"GIT_ASKPASS", "HOME"}
+    assert os.environ["http_proxy"] == given

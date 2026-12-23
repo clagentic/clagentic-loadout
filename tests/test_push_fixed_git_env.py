@@ -5,13 +5,17 @@ config environment. The cases run against a local HTTP git server."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+import threading
+import urllib.parse
+from dataclasses import dataclass, replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -20,6 +24,7 @@ import yaml
 from clagentic_loadout.push import git_push, private_repo, verb
 from clagentic_loadout.push.remote_readback import RemoteReadbackError, read_remote_head
 from clagentic_loadout.transport import provider_config
+from tests._support.front_server import FrontServer, basic_password
 from tests._support.push_verb import (  # noqa: F401  (isolate_user_config_root is an autouse fixture)
     RecordingTokenProvider,
     git,
@@ -436,7 +441,7 @@ def test_the_hook_gets_what_git_itself_would_give_it(
     else:
         _recording_hook(host.repo / ".git" / "hooks" / "pre-push", record)
 
-    with git_push._credentialed_git_env(TOKEN) as env:
+    with git_push._credentialed_git_env(TOKEN, addresses=[host.url]) as env:
         direct = subprocess.run(
             ["git", "-c", "credential.helper=", "push", "origin", "feature:feature"],
             cwd=repo, env=env, capture_output=True, text=True,
@@ -1104,3 +1109,345 @@ def test_the_user_level_proxy_and_ca_file_are_used_and_the_checkouts_are_not(
     assert secret not in out + err
     assert "proxy or certificate settings; they are not used on this path" in err
     assert os.environ.get("http_proxy") is None
+
+
+# -- a proxy or another host that asks for a login -----------------------------
+
+
+class _Proxy:
+    """A proxy that records the passwords it is sent. It asks for a login, or,
+    with *open*, passes plain http requests on."""
+
+    def __init__(self, *, open: bool = False) -> None:
+        self.passwords: list[str] = []
+        proxy = self
+
+        class Handler(BaseHTTPRequestHandler):
+            # As a proxy that keeps the connection after asking for a login.
+            protocol_version = "HTTP/1.1"
+
+            def _answer(self) -> None:
+                header = self.headers.get("Proxy-Authorization")
+                if header:
+                    proxy.passwords.append(basic_password(header))
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if open:
+                    target = urllib.parse.urlsplit(self.path)
+                    upstream = http.client.HTTPConnection(target.netloc, timeout=10)
+                    headers = {
+                        k: v for k, v in self.headers.items() if not k.lower().startswith("proxy-")
+                    }
+                    upstream.request(
+                        self.command, f"{target.path}?{target.query}", body=body or None,
+                        headers=headers,
+                    )
+                    answer = upstream.getresponse()
+                    payload = answer.read()
+                    self.send_response(answer.status)
+                    for name, value in answer.getheaders():
+                        if name.lower() not in ("content-length", "transfer-encoding", "connection"):
+                            self.send_header(name, value)
+                else:
+                    payload = b""
+                    self.send_response(407)
+                    self.send_header("Proxy-Authenticate", 'Basic realm="proxy"')
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            do_GET = do_POST = do_CONNECT = _answer
+
+            def log_message(self, *args) -> None:
+                return
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.address = f"http://proxyname@127.0.0.1:{self._server.server_address[1]}"
+
+    def __enter__(self) -> "_Proxy":
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@dataclass
+class _World:
+    host: Host
+    proxy: _Proxy
+    front: FrontServer
+    other: FrontServer
+    open_proxy: _Proxy
+    monkeypatch: pytest.MonkeyPatch
+
+    def remote(self, url: str) -> None:
+        git(["remote", "set-url", "origin", url], self.host.repo)
+
+    def config(self, key: str, value: str) -> None:
+        git(["config", key, value], self.host.repo)
+
+
+def _environment_proxy(variable: str, scheme: str = "http"):
+    def arrange(world: _World) -> None:
+        if scheme == "https":
+            world.remote("https://git-host.invalid/some-owner/some-repo.git")
+        world.monkeypatch.setenv(variable, world.proxy.address)
+
+    return arrange
+
+
+def _checkout_proxy(key: str):
+    def arrange(world: _World) -> None:
+        world.config(key.format(url=world.host.url), world.proxy.address)
+
+    return arrange
+
+
+def _bypassed(world: _World) -> None:
+    _environment_proxy("http_proxy")(world)
+    world.monkeypatch.setenv("no_proxy", "127.0.0.1")
+
+
+def _open_proxy(world: _World) -> None:
+    world.monkeypatch.setenv("http_proxy", world.open_proxy.address)
+
+
+def _open_checkout_proxy(world: _World) -> None:
+    world.config("http.proxy", world.open_proxy.address)
+
+
+def _switched_off_in_the_checkout(world: _World) -> None:
+    _environment_proxy("http_proxy")(world)
+    world.config("http.proxy", "")
+
+
+def _redirected_to(name: str):
+    """The git host sends every request on to a second host, under *name*."""
+
+    def arrange(world: _World) -> None:
+        world.front.redirect_to = f"http://{name}:{world.other.port}"
+        world.remote(f"http://{world.front.authority}/{_REPO}.git")
+
+    return arrange
+
+
+def _asks_on_the_later_request(world: _World) -> None:
+    _redirected_to("localhost")(world)
+    world.other.open_reads = True
+
+
+def _proxies_differ_between_push_addresses(world: _World) -> None:
+    for url in (world.host.url, f"http://{world.front.authority}/{_REPO}.git"):
+        git(["config", "--add", "remote.origin.pushurl", url], world.host.repo)
+    world.config(f"http.{world.host.url}.proxy", world.proxy.address)
+
+
+def _redirects_switched_off(world: _World) -> None:
+    _redirected_to("localhost")(world)
+    world.config("http.followRedirects", "false")
+
+
+def _moved_on_the_same_host(spelled: str):
+    def arrange(world: _World) -> None:
+        world.front.redirect_to = f"http://{spelled}:{world.front.port}"
+        world.remote(f"http://localhost:{world.front.port}/moved/some-repo.git")
+
+    return arrange
+
+
+def _user_in_the_address(world: _World) -> None:
+    world.remote(world.host.url.replace("http://", "http://bob@"))
+
+
+_PROXY_SAID = "The proxy wants its password"
+_DECLINED_SAID = "A proxy or another host asked for a login and got none."
+
+#: (operation, setting, arrangement, what a failure says or None for success)
+_LOGIN_ROWS = {
+    "http_proxy-push": ("push", "0", _environment_proxy("http_proxy"), _PROXY_SAID),
+    "all_proxy-fetch-setting-on": ("fetch", "1", _environment_proxy("all_proxy"), _PROXY_SAID),
+    "ALL_PROXY-read-back": ("read-back", "0", _environment_proxy("ALL_PROXY"), _PROXY_SAID),
+    "https_proxy-read-back": (
+        "read-back", "0", _environment_proxy("https_proxy", "https"), _PROXY_SAID,
+    ),
+    "HTTPS_PROXY-fetch-setting-on": (
+        "fetch", "1", _environment_proxy("HTTPS_PROXY", "https"), _PROXY_SAID,
+    ),
+    "http.proxy-push": ("push", "0", _checkout_proxy("http.proxy"), _PROXY_SAID),
+    "http.url.proxy-fetch": ("fetch", "0", _checkout_proxy("http.{url}.proxy"), _PROXY_SAID),
+    "remote.proxy-read-back": ("read-back", "0", _checkout_proxy("remote.origin.proxy"), _PROXY_SAID),
+    "proxy-switched-off-setting-on": ("push", "1", _switched_off_in_the_checkout, _PROXY_SAID),
+    "another-name-push": ("push", "0", _redirected_to("localhost"), _DECLINED_SAID),
+    "another-port-fetch-setting-on": ("fetch", "1", _redirected_to("127.0.0.1"), _DECLINED_SAID),
+    "another-name-read-back": ("read-back", "0", _redirected_to("localhost"), _DECLINED_SAID),
+    "redirects-switched-off-setting-on": ("push", "1", _redirects_switched_off, _DECLINED_SAID),
+    "asks-on-the-later-request": ("push", "0", _asks_on_the_later_request, _DECLINED_SAID),
+    "proxies-differ-between-push-addresses": (
+        "push", "0", _proxies_differ_between_push_addresses,
+        "has a user name but no password",
+    ),
+    "bypassed-proxy": ("push", "0", _bypassed, None),
+    "proxy-that-never-asks": ("push", "0", _open_proxy, None),
+    "checkout-proxy-that-never-asks": ("push", "0", _open_checkout_proxy, None),
+    "same-host-other-path": ("push", "0", _moved_on_the_same_host("localhost"), None),
+    "same-host-other-case": ("fetch", "0", _moved_on_the_same_host("LOCALHOST"), None),
+    "user-name-in-the-address": ("read-back", "0", _user_in_the_address, None),
+}
+
+
+def _failure(operation: str, repo: Path) -> str:
+    """What the real function of *operation* says when it fails, else ""."""
+    try:
+        if operation == "push":
+            git_push.git_push_with_token("origin", "feature", TOKEN, repo)
+        elif operation == "fetch":
+            git_push.git_fetch_with_token("origin", "main", TOKEN, repo)
+        else:
+            read_remote_head("origin", "main", repo, token=TOKEN)
+    except (
+        git_push.GitPushError, git_push.GitFetchError, RemoteReadbackError,
+        git_push.RepoLocalConfigHazardError,
+    ) as exc:
+        return str(exc)
+    return ""
+
+
+@pytest.fixture
+def world(host, monkeypatch):
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+
+    def send_on(handler) -> str | None:
+        target = front.redirect_to
+        if target is None:
+            return None
+        if handler.path.startswith("/moved/"):
+            return target + handler.path.replace("/moved/", "/some-owner/", 1)
+        # A front that serves the moved path passes the new one on.
+        return None if target.endswith(f":{front.port}") else target + handler.path
+
+    with _Proxy() as proxy, FrontServer(host.server.authority, send_on) as front:
+        front.redirect_to = None
+        other_server = FrontServer(host.server.authority, read_password=TOKEN)
+        with other_server as other, _Proxy(open=True) as open_proxy:
+            yield _World(host, proxy, front, other, open_proxy, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("operation", "setting", "arrange", "said"), _LOGIN_ROWS.values(), ids=_LOGIN_ROWS.keys()
+)
+def test_a_login_is_answered_for_the_approved_address_only(
+    operation, setting, arrange, said, world, monkeypatch
+):
+    monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+    arrange(world)
+
+    failure = _failure(operation, world.host.repo)
+
+    assert TOKEN not in world.proxy.passwords + world.open_proxy.passwords
+    assert TOKEN not in world.other.passwords
+    if said is None:
+        assert not failure
+    else:
+        assert said in failure
+        assert "local-hook-rejected" not in failure
+        assert world.proxy.address not in failure and "localhost" not in failure
+        assert world.host.server_ref("refs/heads/feature") is None
+
+
+def test_no_password_is_asked_for_a_proxy_on_the_git_hosts_own_name(world, tmp_path, monkeypatch):
+    """Without a port, such a proxy is named in a prompt as the git host is, so
+    git must not ask at all. Nothing listens here: git asks before it connects."""
+    asked = tmp_path / "prompts"
+    build = git_push.make_askpass_script
+
+    def recording(*args):
+        first, rest = build(*args).split("\n", 1)
+        return f"{first}\nprintf '%s\\n' \"$1\" >> '{asked}'\n{rest}"
+
+    monkeypatch.setattr(git_push, "make_askpass_script", recording)
+    world.remote(f"http://127.0.0.1/{_REPO}.git")
+    world.config("http.proxy", "http://x-access-token@127.0.0.1")
+
+    assert _failure("read-back", world.host.repo)
+
+    assert not asked.exists(), asked.read_text()
+
+
+@pytest.mark.parametrize("row", ["http_proxy-push", "http.proxy-push", "another-name-push"])
+def test_the_push_entry_point_reports_the_login_it_did_not_give(row, world, monkeypatch, capsys):
+    _operation, setting, arrange, said = _LOGIN_ROWS[row]
+    monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+    arrange(world)
+    host = world.host
+    if row.startswith("another-name"):
+        host = replace(host, server=world.front)
+
+    code = _push(host, monkeypatch)
+
+    _out, err = capsys.readouterr()
+    assert code == verb.EXIT_PUSH_FAILED, err
+    assert said in err
+    assert TOKEN not in world.proxy.passwords + world.other.passwords
+    assert host.server_ref("refs/heads/feature") is None
+
+
+# -- a user name in an address changes nothing that worked ---------------------
+
+
+def _served_submodule(world: _World, user: str, tmp_path: Path) -> tuple[Path, str]:
+    """A submodule on the git host whose address holds *user*, moved on by a
+    commit on the server that the checkout does not have; returns (the
+    submodule's tree, that commit)."""
+    served = world.host.bare.parent / "sub.git"
+    source = tmp_path / "sub-source"
+    git(["init", "-q", "-b", "main", str(source)], tmp_path)
+    git([*_AUTHOR, "commit", "-q", "--allow-empty", "-m", "feat: one"], source)
+    git(["clone", "-q", "--bare", str(source), str(served)], tmp_path)
+    git(["-c", "protocol.file.allow=always", "submodule", "add", "-q", str(served), "sub"], world.host.repo)
+    git(["commit", "-q", "-m", "feat: add a submodule"], world.host.repo)
+    git(["push", "-q", str(world.host.bare), "HEAD:main"], world.host.repo)
+    later = tmp_path / "later"
+    git(["clone", "-q", str(world.host.bare), str(later), "-b", "main"], tmp_path)
+    git([*_AUTHOR, "commit", "-q", "--allow-empty", "-m", "feat: two"], source)
+    git(["push", "-q", str(served), "main"], source)
+    moved = git(["rev-parse", "HEAD"], source).stdout.strip()
+    git(["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"], later)
+    git(["pull", "-q", str(served), "main"], later / "sub")
+    git([*_AUTHOR, "commit", "-q", "-a", "-m", "feat: move the submodule"], later)
+    git(["push", "-q", "origin", "main"], later)
+    inner = world.host.repo / "sub"
+    git(["remote", "set-url", "origin",
+         f"http://{user}{world.host.server.authority}/some-owner/sub.git"], inner)
+    return inner, moved
+
+
+@pytest.mark.parametrize(
+    ("main_user", "sub_user"),
+    [("name@", ""), ("", "name@"), ("name@", "two@")],
+    ids=["name-on-main", "name-on-submodule", "two-names"],
+)
+def test_a_submodule_is_fetched_along_whatever_names_the_addresses_hold(
+    main_user, sub_user, world, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, "0")
+    inner, moved = _served_submodule(world, sub_user, tmp_path)
+    world.remote(world.host.url.replace("http://", f"http://{main_user}"))
+
+    git_push.git_fetch_with_token("origin", "main", TOKEN, world.host.repo)
+
+    assert git(["cat-file", "-t", moved], inner).stdout.strip() == "commit"
+
+
+@pytest.mark.parametrize("setting", ["0", "1"], ids=["setting-off", "setting-on"])
+def test_a_pre_push_hook_is_given_the_address_as_written(setting, host, monkeypatch, capsys):
+    named = host.url.replace("http://", "http://name@")
+    git(["remote", "set-url", "origin", named], host.repo)
+    _script(host.repo / ".git/hooks/pre-push", f'[ "$2" = "{named}" ]')
+    monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+
+    code = _push(host, monkeypatch)
+
+    assert code == verb.EXIT_OK, capsys.readouterr().err
+    assert host.server_ref("refs/heads/feature")

@@ -328,7 +328,8 @@ def test_g5_an_anchored_guard_fetch_presents_the_minted_token_and_the_guards_run
     def spy(cmd, **kwargs):
         if cmd[0] == "git" and "fetch" in cmd and cmd[-1] == "main":
             askpass = kwargs["env"]["GIT_ASKPASS"]
-            answer = real_run([askpass, "Password"], capture_output=True, text=True)
+            prompt = "Password for 'https://x-access-token@github.com': "
+            answer = real_run([askpass, prompt], capture_output=True, text=True)
             presented.append(answer.stdout.strip())
             assert kwargs["env"]["GIT_CONFIG_GLOBAL"] == "/dev/null"
             # The anchored host is not reachable offline: the same fetch is
