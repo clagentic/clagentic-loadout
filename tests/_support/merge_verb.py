@@ -155,7 +155,7 @@ def make_opener(
         if method == "GET" and "/branches/" in url:
             return branch_tip_response(pr_info, branch_tip, branch_tip_http, url)
         if method == "GET" and "/compare/" in url:
-            return json_resp(200, {"commits": branch_commits, "ahead_by": len(branch_commits)})
+            return json_resp(200, {"commits": branch_commits, "total_commits": len(branch_commits)})
         if method == "GET" and "/pulls/" in url:
             if merge_landed[0] and post_merge_readback_confirms:
                 return json_resp(

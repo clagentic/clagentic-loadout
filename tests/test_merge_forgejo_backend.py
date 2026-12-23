@@ -20,6 +20,7 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
+from pathlib import Path
 
 import pytest
 
@@ -27,6 +28,7 @@ from clagentic_loadout.merge import forgejo_backend
 from clagentic_loadout.merge.errors import GateFactUnavailableError, MergeExecutionError
 
 _API_BASE = "http://git-host.example.com"
+_REAL_PAYLOADS = Path(__file__).parent / "real_payloads"
 
 
 class _FakeResponse:
@@ -199,8 +201,8 @@ class TestMergePr:
                         {"head": {"sha": "head-sha"}, "base": {"ref": "main", "sha": "base-sha"}}
                     ).encode(),
                 )
-            # compare API: ahead_by == 0 means head is already merged into base.
-            return _FakeResponse(200, json.dumps({"ahead_by": 0}).encode())
+            # compare API: total_commits == 0 means head is already merged into base.
+            return _FakeResponse(200, json.dumps({"total_commits": 0, "commits": []}).encode())
 
         forgejo_backend.merge_pr(_API_BASE, "owner", "repo", 1, token="tok", opener=opener)  # no raise
         assert calls["n"] == 3  # POST, GET pulls, GET compare
@@ -217,11 +219,42 @@ class TestMergePr:
                     ).encode(),
                 )
             # compare API: still ahead -- not an ancestor, genuine conflict.
-            return _FakeResponse(200, json.dumps({"ahead_by": 3}).encode())
+            return _FakeResponse(200, json.dumps({"total_commits": 3, "commits": [{}, {}, {}]}).encode())
 
         with pytest.raises(MergeExecutionError) as exc_info:
             forgejo_backend.merge_pr(_API_BASE, "owner", "repo", 1, token="tok", opener=opener)
         assert "405" in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "mutate, merged",
+        [
+            (lambda r: r, False),  # as captured: total_commits 1007, one commit listed
+            (lambda r: {**r, "total_commits": 0, "commits": []}, True),
+            (lambda r: {"commits": []}, False),  # no total_commits: fail closed
+            (lambda r: {**r, "total_commits": 0}, False),  # commits still listed: odd, fail closed
+            (lambda r: {**r, "total_commits": "0", "commits": []}, False),
+            (lambda r: {**r, "total_commits": False, "commits": []}, False),
+        ],
+        ids=["captured", "zero-and-empty", "missing-total", "zero-with-commits", "string-total", "bool-total"],
+    )
+    def test_405_disambiguation_on_real_compare_payload(self, mutate, merged):
+        captured = json.loads((_REAL_PAYLOADS / "forgejo_compare_large.json").read_text())
+        compare_body = json.dumps(mutate(captured["response"])).encode()
+
+        def opener(req, timeout=15):
+            if req.get_method() == "POST":
+                raise _http_error(405, b'{"message": "not mergeable"}')
+            if "compare" in req.full_url:
+                return _FakeResponse(200, compare_body)
+            return _FakeResponse(
+                200, json.dumps({"head": {"sha": "head-sha"}, "base": {"ref": "main", "sha": "base-sha"}}).encode()
+            )
+
+        if merged:
+            forgejo_backend.merge_pr(_API_BASE, "owner", "repo", 1, token="tok", opener=opener)  # no raise
+        else:
+            with pytest.raises(MergeExecutionError, match="405"):
+                forgejo_backend.merge_pr(_API_BASE, "owner", "repo", 1, token="tok", opener=opener)
 
     def test_other_non_2xx_raises(self):
         def opener(req, timeout=15):
@@ -420,7 +453,7 @@ class TestFetchBranchCommitSubjects:
             )
 
     def test_missing_commits_field_raises(self):
-        opener = _opener_sequence([(200, b'{"ahead_by": 2}')])
+        opener = _opener_sequence([(200, b'{"total_commits": 2}')])
         with pytest.raises(GateFactUnavailableError):
             forgejo_backend.fetch_branch_commit_subjects(
                 _API_BASE, "owner", "repo", "main", "headsha", token="tok", opener=opener
