@@ -87,11 +87,14 @@ def _with_earlier(
     content: Mapping[str, Any], *, config_root: str | Path | None, head_sha: str, comment_id: str
 ) -> Mapping[str, Any]:
     """*content* with the lists of the companion already written for this comment
-    in front. Raises CompanionUnreadableError when one is there and unreadable."""
+    in front. Raises CompanionUnreadableError when a file is there and cannot be
+    read; an object that states no list has no entry to keep."""
     path = review_records_root(config_root=config_root) / head_sha / companion_name(comment_id)
     if not os.path.lexists(path):
         return content
-    earlier = read_companion(config_root=config_root, head_sha=head_sha, comment_id=comment_id)
+    earlier = _load(path)
+    if not isinstance(earlier, dict):
+        raise CompanionUnreadableError("the private companion is not one")
     merged = dict(content)
     for key in ("withheld", "settled"):
         kept = earlier.get(key) if isinstance(earlier.get(key), list) else []
@@ -106,7 +109,15 @@ def read_companion(
     CompanionUnreadableError when there is none, this user may not read it, or it
     is not one."""
     name = companion_name(str(comment_id))
-    path = review_records_root(config_root=config_root) / head_sha / name
+    data = _load(review_records_root(config_root=config_root) / head_sha / name)
+    if not isinstance(data, dict) or not isinstance(data.get("withheld"), list):
+        raise CompanionUnreadableError("the private companion is not one")
+    return data
+
+
+def _load(path: Path) -> Any:
+    """The JSON in the companion file at *path*, never through a symlink. Raises
+    CompanionUnreadableError when it cannot be had."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as handle:
@@ -117,8 +128,6 @@ def read_companion(
         raise CompanionUnreadableError("this user may not read the private companion") from exc
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CompanionUnreadableError(f"the private companion cannot be read: {exc}") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("withheld"), list):
-        raise CompanionUnreadableError("the private companion is not one")
     return data
 
 

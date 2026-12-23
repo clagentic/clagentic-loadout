@@ -26,7 +26,7 @@ from clagentic_loadout.transport.git_host_api import GIT_HOST_BASE_URL_ENV_VAR
 from clagentic_loadout.verdict_record.review_record import load_review_record, review_records_root
 from tests._review_cli_support import Env, identity_provider, make_diff
 from tests._review_evaluate_support import facts
-from tests._ruling_support import gate_repo, tip
+from tests._ruling_support import commit_files, gate_repo, tip
 from tests._support.merge_verb import (
     AllowingAuthorityProvider,
     RecordingTokenProvider,
@@ -1073,6 +1073,14 @@ def test_an_added_finding_is_cleared_as_one_of_the_run_is(
     floor and not one inside it, whoever raised it."""
     world = named_world
     record = ADD.replace("category=correctness", f"category={category}")
+    # The base names the rule as process record, so a clearance can be enough.
+    (tmp_path / "gate0").mkdir()
+    commit_files(
+        gate_repo(tmp_path / "gate0"),
+        {PROFILE_PATH: "class: internal\nreview:\n  clearance:\n"
+         "    process_record: {rule_ids: [RULE-1]}\n"},
+        "chore: declare a process record rule",
+    )
     if raised_by == "reviewer":
         payload, _, post = _add_and_post(world, tmp_path, capsys, record)
     else:
@@ -1132,12 +1140,18 @@ def test_two_posts_that_share_a_comment_keep_the_entries_of_both(world, tmp_path
             assert code == 0, err
         results.append(result)
 
-    first, second = results
-    assert first["verified_id"] == second["verified_id"] and len(world.host.posted) == 1
-    companion = review_records_root() / world.host.head_sha / f"{second['verified_id']}.private.json"
-    held = json.loads(companion.read_text(encoding="utf-8"))["withheld"]
-    assert [entry["message"] for entry in held] == ["one reading", "another reading"]
-    assert stat.S_IMODE(companion.stat().st_mode) == 0o600
+    ids = [result["verified_id"] for result in results]
+    # GitHub's backend reuses the comment with the same body; Forgejo posts another.
+    assert len(world.host.posted) == len(set(ids)) == (1 if world.host.platform == "github" else 2)
+    root = review_records_root() / world.host.head_sha
+    companions = [root / f"{number}.private.json" for number in sorted(set(ids))]
+    held = [
+        entry["message"]
+        for path in companions
+        for entry in json.loads(path.read_text(encoding="utf-8"))["withheld"]
+    ]
+    assert held == ["one reading", "another reading"]
+    assert {stat.S_IMODE(path.stat().st_mode) for path in companions} == {0o600}
 
 
 @pytest.mark.parametrize(

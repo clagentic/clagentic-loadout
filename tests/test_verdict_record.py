@@ -529,7 +529,9 @@ class TestReviewRecords:
             root, head=HEAD_A, repo="some-owner/some-repo", pr=3, role="reviewer"
         ) == [record]
 
-    @pytest.mark.parametrize("case", ["a-symlinked-head", "an-untrusted-root", "none-there"])
+    @pytest.mark.parametrize(
+        "case", ["a-symlinked-head", "an-untrusted-root", "none-there", "an-unreadable-one"]
+    )
     def test_a_companion_that_cannot_be_written_or_read_says_why(self, tmp_path, case):
         root = review_records_root(config_root=tmp_path)
         where = dict(config_root=tmp_path, head_sha=HEAD_A, comment_id="77")
@@ -538,6 +540,9 @@ class TestReviewRecords:
                 read_companion(**where)
             return
         root.mkdir(parents=True)
+        if case == "an-unreadable-one":
+            (root / HEAD_A).mkdir()
+            (root / HEAD_A / "77.private.json").write_text("{cut short", encoding="utf-8")
         untrusted = [root] if case == "an-untrusted-root" else []
         if case == "a-symlinked-head":
             (tmp_path / "elsewhere").mkdir()
@@ -546,7 +551,9 @@ class TestReviewRecords:
         written = write_companion(content={"withheld": []}, untrusted_roots=untrusted, **where)
 
         assert written["written"] is False and "77" in written["reason"]
-        assert not list(tmp_path.glob("**/77.private.json"))
+        # Nothing is written, and one that is there is not overwritten.
+        kept = [path.read_text(encoding="utf-8") for path in tmp_path.glob("**/77.private.json")]
+        assert kept == (["{cut short"] if case == "an-unreadable-one" else [])
 
     def test_a_comment_id_that_is_not_digits_never_reaches_a_path(self, tmp_path):
         with pytest.raises(StoreError):
