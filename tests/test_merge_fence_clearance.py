@@ -4,7 +4,8 @@ Every gate case runs the real merge verb on both platforms against a real git
 repository whose main tip is the PR base, with fences built by the product's own
 builder; the captured cases replay fences read from real pull requests (names
 anonymized). The policy that decides whether a clearance is enough for a finding
-is read from the base revision's repo profile, so each case states it there."""
+is read from the base revision's repo profile, so each case states it there. The
+records store holds what the post of each fence would have written."""
 
 from __future__ import annotations
 
@@ -28,6 +29,14 @@ from clagentic_loadout.review.clearance_policy import ClearancePolicy
 from clagentic_loadout.review.evaluate import OUTCOME_CLEAN, Verdict
 from clagentic_loadout.review.evaluation import finding_state_id
 from clagentic_loadout.review.policy_source import PROFILE_PATH
+from clagentic_loadout.verdict_record.emit import emit_record
+from clagentic_loadout.verdict_record.record import (
+    KIND_PUSH_VERIFY,
+    KIND_REVIEWER,
+    gate_name,
+    utc_timestamp,
+)
+from clagentic_loadout.verdict_record.store import records_at_head, records_root
 from tests._gate_repo import commit_files
 from tests._review_evaluate_support import facts
 from tests._ruling_host import PLATFORMS
@@ -59,8 +68,8 @@ def _profile(rule_ids=(), categories=()) -> str:
     )
 
 
-def _repo(tmp_path, profile: str | None = None) -> Path:
-    repo = gate_repo(tmp_path)
+def _repo(tmp_path, profile: str | None = None, **merge_gate) -> Path:
+    repo = gate_repo(tmp_path, **merge_gate)
     if profile is not None:
         commit_files(repo, {PROFILE_PATH: profile}, "chore: add profile")
     return repo
@@ -94,7 +103,26 @@ def _comments(*bodies, logins=None):
     return out
 
 
+def _store_record(gate, comment_id, *, exit, head=HEAD):
+    now = utc_timestamp()
+    emit_record(
+        gate=gate, head_sha=head, tool="loadout-review-post", exit=exit, started=now,
+        finished=now, repo="some-owner/some-repo", evidence_ref=f"comment:{comment_id}",
+    )
+
+
+def _store_post_records(comments):
+    """What the post of each fence stored: one record that cites its comment."""
+    for item in comments:
+        data = parse_verdict_block(item["body"])
+        _store_record(
+            gate_name(KIND_REVIEWER, data["reviewer"]), item["id"],
+            exit=0 if data["review_status"] == "clean" else 1, head=data["head_sha"],
+        )
+
+
 def _gate(platform, comments, repo, capsys, *, name=NAME, login=LOGIN, head=HEAD, extra=()):
+    _store_post_records(comments)
     info = {
         "head": {"sha": head}, "title": "feat: x",
         "base": {"ref": "main", "sha": tip(repo), "repo": {"private": True, "visibility": "private"}},
@@ -329,6 +357,92 @@ class TestClearanceThatClearsNothing:
         fence = _fence("BLOCKED", findings=[FINDING, OTHER], opened=open_entries([FINDING]))
         code, _ = _gate(platform, _comments(fence, _clearing(_claim())), repo, capsys)
         assert code == BLOCKED
+
+
+def _reviewer_records(head=HEAD):
+    stored = records_at_head(records_root(), head).records
+    return sorted((r.id, r.exit) for r in stored if r.gate == gate_name(KIND_REVIEWER, NAME))
+
+
+def _declare_push_verify(repo: Path, name: str) -> None:
+    path = repo / ".clagentic" / "loadout" / "config.yaml"
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config["push"] = {"verify": [{"name": name, "argv": ["true"]}]}
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+
+@pytest.mark.parametrize("platform", sorted(PLATFORMS))
+class TestStoredRecordOfAClearedVerdict:
+    """The post of the blocking verdict stored a failing record for its comment."""
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        return _repo(tmp_path, _profile(rule_ids=["R1"]))
+
+    @pytest.mark.parametrize("extra", [(), ("--report-only",)], ids=["merge", "report-only"])
+    def test_it_is_answered_for_this_merge_check_only(self, platform, repo, capsys, extra):
+        comments = _comments(_blocked(), _clearing(_claim()))
+        _store_post_records(comments)
+        before = _reviewer_records()
+        code, err = _gate(platform, comments, repo, capsys, extra=extra)
+        assert code == verb.EXIT_OK, err
+        assert f"{FINDING_ID} cleared by comment #2" in err
+        assert f"'reviewer:{NAME}' comment:1 decided by record fence-comment-1 (exit 0)" in err
+        # _gate posts the same records again, under new ids; the run adds none.
+        after = _reviewer_records()
+        assert set(before) <= set(after)
+        assert sorted(exit for _, exit in after) == [0, 0, 1, 1]
+
+    def test_the_block_the_clearance_does_not_cover_still_refuses(self, platform, repo, capsys):
+        comments = _comments(_blocked(), _blocked(OTHER), _clearing(_claim()))
+        code, err = _gate(platform, comments, repo, capsys)
+        assert code == BLOCKED
+        assert "BLOCKED merge" in err and "comment #2" in err
+
+    @pytest.mark.parametrize(
+        "kind,comment_id",
+        [(KIND_REVIEWER, 99), (KIND_PUSH_VERIFY, 1)],
+        ids=["comment-no-longer-there", "another-gate"],
+    )
+    def test_any_other_failing_record_still_refuses(
+        self, platform, repo, capsys, kind, comment_id
+    ):
+        gate = gate_name(kind, NAME if kind == KIND_REVIEWER else "unit")
+        if kind == KIND_PUSH_VERIFY:
+            _declare_push_verify(repo, "unit")
+        _store_record(gate, comment_id, exit=1)
+        code, err = _gate(platform, _comments(_blocked(), _clearing(_claim())), repo, capsys)
+        assert code == BLOCKED
+        assert f"gate {gate!r} measured head {HEAD} and did not pass" in err
+
+    def test_the_clearing_verdict_must_pass_itself(self, platform, repo, capsys):
+        clearing = _fence("CLEAN", status="blocking", cleared_claims=[_claim()])
+        code, err = _gate(platform, _comments(_blocked(), clearing), repo, capsys)
+        assert code == BLOCKED
+        assert "superseded by the reviewer's own clearance" in err
+        assert "review_status is 'blocking' in verdict comment #2" in err
+
+    @pytest.mark.parametrize(
+        "outcome,reported,expected",
+        [
+            ("BLOCKED", "ran", verb.EXIT_OK),
+            ("BLOCKED", None, BLOCKED),
+            ("DEGRADED", "failed", BLOCKED),
+        ],
+        ids=["scanner-ran", "scanner-not-reported", "scanner-failed"],
+    )
+    def test_a_required_scanner_is_not_answered_by_a_clearance(
+        self, platform, tmp_path, capsys, outcome, reported, expected
+    ):
+        repo = _repo(tmp_path, _profile(rule_ids=["R1"]), required_scanners={NAME: ["sc"]})
+        ran = {"scanner": "sc", "status": "ran"}
+        earlier = [] if reported is None else [{**ran, "status": reported, "reason": "r"}]
+        first = _fence(
+            outcome, findings=[FINDING], opened=open_entries([FINDING]), scanners_run=earlier
+        )
+        comments = _comments(first, _clearing(_claim(), scanners_run=[ran]))
+        code, err = _gate(platform, comments, repo, capsys)
+        assert code == expected, err
 
 
 def test_a_clearance_with_a_fingerprint_is_stamped_version_seven_and_without_keeps_its_version():

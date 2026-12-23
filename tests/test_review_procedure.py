@@ -1113,12 +1113,12 @@ def test_an_added_finding_is_cleared_as_one_of_the_run_is(
     merged, printed = _merge_at(world, tmp_path, capsys, world.host.head_sha)
 
     assert cleared["status"] == "clean"
-    # The gate takes the clearance for the named category only. The exit
-    # code is not compared there: it also reads the records of both posts.
+    # The gate takes the clearance for the named category only, and then also
+    # past the records of both posts.
     superseded = "superseded by the reviewer's own clearance" in printed
     assert superseded is (category == "correctness"), printed
-    if category == "injection":
-        assert merged == merge_verb.EXIT_GATE_RESULT_BLOCKED, printed
+    expected = {"correctness": merge_verb.EXIT_OK, "injection": merge_verb.EXIT_GATE_RESULT_BLOCKED}
+    assert merged == expected[category], printed
 
 
 def test_the_same_defect_has_one_id_and_fingerprint_whoever_raised_it(world, tmp_path, capsys):

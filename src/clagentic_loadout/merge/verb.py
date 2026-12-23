@@ -2049,7 +2049,12 @@ def _run(
                 # evidence-bearing clearance at this head, for a finding the
                 # base-branch policy classes as process record, no longer has
                 # to pass on its own. Everything else is unchanged.
-                head_fences, cleared_records, declined_clearances = supersede_at_gate(
+                (
+                    head_fences,
+                    cleared_records,
+                    declined_clearances,
+                    superseded_fences,
+                ) = supersede_at_gate(
                     head_fences,
                     reviewer_name,
                     current_head_sha=current_head_sha,
@@ -2131,12 +2136,15 @@ def _run(
                     f"comment_id={verdict_obj.comment_id}",
                     file=sys.stderr,
                 )
-                # The fence passed every check above at the PR head, which makes
-                # it that head's passing measurement for this role (exit 0 even
-                # when the fence itself records a blocking status that a standing
-                # ruling or disposition cleared). The record carries the full head
-                # the gate compared against, never the fence's own possibly
-                # abbreviated spelling.
+            # A fence that passed every check above at the PR head is that head's
+            # passing measurement for this role (exit 0 even when the fence
+            # itself records a blocking status that a standing ruling or
+            # disposition cleared). So is a fence a later clearance superseded:
+            # its post stored a failing record, and only a record for the same
+            # comment replaces that one. The record carries the full head the
+            # gate compared against, never the fence's own possibly abbreviated
+            # spelling.
+            for verdict_obj in (*head_fences, *superseded_fences):
                 if compare_sha_values(verdict_obj.head_sha, current_head_sha):
                     fence_records.setdefault(gate_name(KIND_REVIEWER, reviewer_name), []).append(
                         record_from_fence(

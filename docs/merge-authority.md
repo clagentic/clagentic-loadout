@@ -771,6 +771,15 @@ cleared it, whether by `cleared_claim` or `dropped`, and the evidence, and one f
 whose findings were cleared but which stays in force, with why. The merge result and the
 attestation carry the superseded fence as a verdict evaluation with `applied_clearances`.
 
+The post of the superseded verdict stored a failing record for its comment. For this merge
+check only, the gate answers that record with a passing one for the same comment, as it does
+for every fence that passed; nothing is written to the records store. A failing record of
+another comment or another gate still refuses.
+
+The comments are read once per merge run, and every fence decision, this one included, uses
+that read. A clearing comment that is edited or deleted after it is not seen, and the merge
+goes on; one edited or deleted before it is what the gate judges.
+
 Fences posted before this existed are read by the same rules. A blocking fence followed by a
 clean fence that dropped the re-raised candidate at the same location and rule is cleared if
 the policy classifies the rule as process record. A blocking fence followed only by clean fences
