@@ -2708,6 +2708,7 @@ What differs with it on:
   reads;
 - other settings in the checkout's config for these network commands are not read either, such as `push.gpgSign`, `push.followTags`, `push.pushOption` or `http.postBuffer`;
 - a partial clone is refused with nothing sent; turn the setting off for it;
+- a push from a checkout that defines a `pre-push` hook in its config (`hook.<name>.event`) is refused with nothing sent; a hook file runs as before;
 - git 2.32 or newer is needed.
 
 **Working-tree contention check — OPTIONAL, DEFAULT OFF, `push.contention_check`:** a
@@ -4519,7 +4520,7 @@ merge-embedded run would have, via the SAME
 The advance of `--repo-path` to the merged SHA fetches under the same
 destination rule as `loadout-merge` (see "Merge-path fetch destination"
 above): the base branch's tracking remote must be a configured remote whose fetch
-destination is an http(s) URL on the platform host and port, or a local path or
+destination is an http(s) URL with the scheme, host and port of the platform, or a local path or
 `file://` URL; ssh, scp-style, `git://` and remote-helper destinations exit `1`
 before any git network call, with a category-only message. An anchored fetch
 uses the minted merger credential and no ambient credential or global/system git

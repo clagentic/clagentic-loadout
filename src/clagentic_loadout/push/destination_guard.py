@@ -302,7 +302,7 @@ def check_push_destination(
     fetch destination of *tracking_remote_name* may receive the token. The
     fetch urls are checked too because the pre-reauthor fetch and the post-push
     readback present the token to them. *anchor_url* is the platform URL whose
-    host and port an http(s) destination must equal."""
+    scheme, host and port an http(s) destination must equal."""
     anchor = _anchor_authority(anchor_url)
     passed = {}
     for push in (True, False):
