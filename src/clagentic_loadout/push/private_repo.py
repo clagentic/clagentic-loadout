@@ -84,6 +84,7 @@ _CHECKOUT_TRANSPORT_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 _PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
+_HOOK_EVENT_KEYS = r"^hook\..*\.event$"
 _OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 EnvFactory = Callable[[str | None], contextlib.AbstractContextManager]
@@ -183,7 +184,12 @@ def without_proxy_secrets(
         # what came before it.
         head = re.split(r"[/?#]", password, maxsplit=1)[0]
         if head != password:
-            secrets.append(f"{user}:{head}")
+            # Each side of what git quotes can be as written or percent-decoded.
+            secrets += [
+                f"{name}:{part}"
+                for name in (user, urllib.parse.unquote(user))
+                for part in (head, urllib.parse.unquote(head))
+            ]
 
     def mask(text: str) -> str:
         return redact_push_secrets(
@@ -280,12 +286,8 @@ class PrivateRepository:
         self, env: dict, url: str, branch: str, *, dry_run: bool, verbose: bool
     ) -> subprocess.CompletedProcess:
         ref = f"refs/heads/{branch}"
-        args = ["push", url, f"{ref}:{ref}"]
-        if dry_run:
-            args.append("--dry-run")
-        if verbose:
-            args.append("-v")
-        return self._network(env, args)
+        flags = [flag for flag, wanted in (("--dry-run", dry_run), ("-v", verbose)) if wanted]
+        return self._network(env, ["push", *flags, "--", url, f"{ref}:{ref}"])
 
     def set_branch(self, branch: str, oid: str) -> None:
         """Name the commit being pushed inside the private repository."""
@@ -338,8 +340,9 @@ class Checkout:
         result = self._run(["config", "--get-all", key])
         return result.stdout.splitlines() if result.returncode == 0 else []
 
-    def record_pushed(self, remote: str, branch: str, oid: str) -> None:
-        """What `push --set-upstream` records in the checkout after a success."""
+    def record_pushed(self, remote: str, branch: str, oid: str) -> bool:
+        """What `push --set-upstream` records in the checkout after a success.
+        False, after a warning, when it could not be recorded."""
         try:
             tracking = _tracking_ref(self._fetch_refspecs(remote), f"refs/heads/{branch}")
             results = []
@@ -357,6 +360,7 @@ class Checkout:
                 f"upstream could not be recorded in the checkout",
                 file=sys.stderr,
             )
+        return recorded
 
     # -- the repository's own pre-push hook ------------------------------------
 
@@ -479,9 +483,29 @@ def _write_config(path: Path, wanted: list[tuple[str, str]], env: dict) -> None:
             )
 
 
-def _build(path: Path, git_cwd: Path | None, settings: Settings, env: dict, temp: Path) -> None:
+def _refuse_config_hook(git_cwd: Path | None, env: dict) -> None:
+    listed = _git(["config", "-z", "--get-regexp", _HOOK_EVENT_KEYS], env=env, cwd=git_cwd)
+    if any(entry.partition("\n")[2] == "pre-push" for entry in listed.stdout.split("\0")):
+        raise FixedGitEnvRefusedError(
+            "this checkout defines a pre-push hook in its config, which the fixed git "
+            "environment does not run.",
+            _TURN_OFF,
+        )
+
+
+def _build(
+    path: Path,
+    git_cwd: Path | None,
+    settings: Settings,
+    env: dict,
+    temp: Path,
+    *,
+    for_push: bool,
+) -> None:
     common = _common_git_dir(git_cwd, env)
     _refuse_partial_clone(git_cwd, env, common)
+    if for_push:
+        _refuse_config_hook(git_cwd, env)
     object_format = _git(["config", "--get", "extensions.objectformat"], env=env, cwd=git_cwd)
     own = _own_env(env)
     template = temp / "template"
@@ -518,13 +542,15 @@ def open_private_repository(
     env_factory: EnvFactory,
     *,
     temp_parent: str | None = None,
+    for_push: bool = False,
 ):
-    """A PrivateRepository for one step, removed on exit."""
+    """A PrivateRepository for one step, removed on exit. *for_push* also
+    refuses what only a push depends on."""
     temp = Path(tempfile.mkdtemp(prefix="loadout_private_git_", dir=temp_parent))
     try:
         path = temp / "repo.git"
         with env_factory(None) as env:
-            _build(path, git_cwd, settings, env, temp)
+            _build(path, git_cwd, settings, env, temp, for_push=for_push)
         yield PrivateRepository(path, env_factory)
     finally:
         shutil.rmtree(temp, ignore_errors=True)

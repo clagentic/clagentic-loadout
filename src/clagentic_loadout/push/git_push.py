@@ -896,7 +896,7 @@ def _push_from_private_repo(
 
     def open_repo():
         return private_repo.open_private_repository(
-            git_cwd, settings, env_for, temp_parent=temp_parent
+            git_cwd, settings, env_for, temp_parent=temp_parent, for_push=True
         )
 
     tip = checkout.branch_tip(branch)
@@ -928,9 +928,12 @@ def _push_from_private_repo(
                 known_secrets=(token,),
             ) from exc
         sent = sent or (pushed and not dry_run)
-        if pushed and outcome.returncode == 0 and tip is not None:
-            if not dry_run:
-                checkout.record_pushed(remote, branch, tip)
+        if (
+            pushed
+            and outcome.returncode == 0
+            and tip is not None
+            and (dry_run or checkout.record_pushed(remote, branch, tip))
+        ):
             # `push --set-upstream` says so on stdout, which the failure report
             # reads; the remote is not named here.
             said = "would set up" if dry_run else "set up"
