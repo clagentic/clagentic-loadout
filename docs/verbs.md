@@ -1076,7 +1076,9 @@ new run starts. `--out` wins. Otherwise it is
 `CLAGENTIC_LOADOUT_REVIEW_RUN_ROOT`, then the user-level `review.run_root`,
 then `<user config root>/state/review-runs`. It is deliberately not under a
 per-process `TMPDIR`, so a re-dispatched run resumes its finished chunks.
-`run` writes nothing outside the run directory.
+`run` writes nothing outside the run directory. A run directory `run` creates is owner only
+(mode `0700`); one that is already there keeps its mode. Upgrading: a set-up in which another
+user reads run output makes the directory itself first, with the mode it wants.
 
 **`pr.json`.** The chunk reviewer sees only the diff, so facts about the PR
 description are invisible to it. Every `run` invocation (first, resumed, delta,
@@ -1881,7 +1883,8 @@ Exit codes of the two subcommands: **0** done, **64** unusable input (`apply-dro
 one review as finished command lines. It reads the pull request through the host API and pins
 and stages the head exactly as `stage` does (`--caller` binds that read; `--out` follows
 `stage`'s rule, exit **64** for a path that exists and is not an empty directory), writes the
-head copies and manifest under `<dir>/head`, creates `<dir>/work` (it creates no records file),
+head copies and manifest under `<dir>/head`, creates `<dir>/work` owner only (mode `0700`;
+`<dir>` itself keeps the mode it had or was made with) (it creates no records file),
 and prints one JSON object: `result` (`procedure`), `role`, `repo`, `pr`, `platform`, `head_sha`,
 `manifest`, `work_dir`, `spec_hash` (or null), `staging_gap` (only when the stage has one, also
 named on stderr), `files` (every path the lines read and write), `records_input` (`step`: the

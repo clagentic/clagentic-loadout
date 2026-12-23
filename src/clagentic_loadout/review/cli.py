@@ -153,6 +153,7 @@ from clagentic_loadout.review.docs_only_review import (
 )
 from clagentic_loadout.review.changed_lines import DiffUnreadableError
 from clagentic_loadout.review.drop_check import annotate_dropped
+from clagentic_loadout.review.atomic_io import create_private_dir
 from clagentic_loadout.review.dropped_overlap import drop_overlapping
 from clagentic_loadout.review.withheld import (
     WithheldError,
@@ -931,7 +932,7 @@ def _run_command(
         )
     )
     try:
-        run_dir.mkdir(parents=True, exist_ok=True)
+        create_private_dir(run_dir)
         bind_run_dir(run_dir, owner, repo, args.pr, acquired.head_sha, delta_since)
     except OSError as exc:
         _fail(f"cannot prepare the run directory {str(run_dir)!r}: {exc}", EXIT_RUN_BLOCKED)

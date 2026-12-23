@@ -5,6 +5,8 @@ with a synthetic role name and no real deployment identity."""
 from __future__ import annotations
 
 import json
+import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -127,6 +129,24 @@ def test_out_wins_over_the_default_run_dir(env, capsys, tmp_path):
     assert Path(payload["run_dir"]) == out
     assert (out / "findings.json").is_file()
     assert not env.runs.exists()
+
+
+@pytest.mark.parametrize(
+    "made_before,mode", [(None, 0o700), (0o755, 0o755)], ids=["made-by-run", "made-by-the-caller"]
+)
+def test_a_run_directory_is_owner_only_when_run_creates_it(env, capsys, tmp_path, made_before, mode):
+    env.configure()
+    out = tmp_path / "chosen"
+    if made_before is not None:
+        out.mkdir()
+        os.chmod(out, made_before)
+    umask = os.umask(0)
+
+    code, _ = env.run("--out", str(out), capsys=capsys)
+    os.umask(umask)
+
+    assert code == 0
+    assert stat.S_IMODE(out.stat().st_mode) == mode
 
 
 def test_prose_once_then_array_completes_with_a_format_reprompt(env, capsys):

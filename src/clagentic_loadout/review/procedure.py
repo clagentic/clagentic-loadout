@@ -28,6 +28,7 @@ from typing import Any
 
 from clagentic_loadout._version import get_version
 from clagentic_loadout.platform_detect import PLATFORM_FORGEJO
+from clagentic_loadout.review.atomic_io import create_private_dir
 from clagentic_loadout.review.profile_spec_section import show_line
 from clagentic_loadout.review.stage_manifest import MANIFEST_NAME
 
@@ -344,8 +345,10 @@ def records_input() -> dict[str, str]:
 
 def create_work_area(inputs: ProcedureInputs) -> None:
     """Create the work directory. No records file is created: `apply-drops` writes
-    records.txt itself (--records-out), and the hits step runs with no records."""
-    inputs.work_dir.mkdir(parents=True, exist_ok=True)
+    records.txt itself (--records-out), and the hits step runs with no records.
+    A directory made here is owner only: the files written in it hold what the
+    engine and the reviewer said."""
+    create_private_dir(inputs.work_dir)
 
 
 __all__ = [

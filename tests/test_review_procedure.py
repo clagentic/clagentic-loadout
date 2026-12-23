@@ -866,3 +866,23 @@ def test_the_same_candidate_withheld_again_gets_another_id(named_world, tmp_path
 
     assert len(set(ids)) == 2 and all(len(item) == len("wh-") + 12 for item in ids)
     assert [item["id"] for item in _open_listing(world, capsys)] == ids
+
+
+@pytest.mark.parametrize(
+    "made_before,kept", [(0o750, 0o750), (None, 0o777)], ids=["out-already-there", "out-made-here"]
+)
+def test_the_work_directory_is_owner_only_and_out_keeps_its_mode(
+    world, tmp_path, capsys, made_before, kept
+):
+    out = tmp_path / "review"
+    if made_before is not None:
+        out.mkdir()
+        os.chmod(out, made_before)
+    umask = os.umask(0)
+
+    code, payload, err = world.procedure(out, capsys=capsys)
+    os.umask(umask)
+
+    assert code == 0, err
+    assert stat.S_IMODE(Path(payload["work_dir"]).stat().st_mode) == 0o700
+    assert stat.S_IMODE(out.stat().st_mode) == kept
