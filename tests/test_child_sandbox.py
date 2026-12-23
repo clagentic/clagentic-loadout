@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from _repo_test_support import make_repo, profile_text
+from _repo_test_support import git, make_repo, profile_text
 
 from clagentic_loadout import child_sandbox, gate_verbs
 from clagentic_loadout.child_sandbox import (
@@ -38,7 +38,7 @@ from clagentic_loadout.push import verify_run
 from clagentic_loadout.push.verify_config import VerifyEntry
 from clagentic_loadout.repo_checks import exits as checks_exits
 from clagentic_loadout.repo_checks.verb import main as checks_main
-from clagentic_loadout.repo_test import exits, run_cmd, store
+from clagentic_loadout.repo_test import exits, locks, run_cmd, store
 from clagentic_loadout.repo_test.verb import main
 
 pytestmark = pytest.mark.real_child_sandbox
@@ -655,6 +655,37 @@ def test_a_test_that_reads_host_state_under_home_fails_when_the_home_is_isolated
     [(created, final)] = modes
     assert not created & 0o022, f"group or others could write before the chmod: {created:04o}"
     assert final == child_sandbox.ISOLATED_HOME_MODE
+
+
+@pytest.mark.usefixtures("processes_ended")
+def test_a_detached_run_with_options_whose_checkout_changes_while_it_waits_is_not_recorded_clean(
+    tmp_path: Path, reports: Path, home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / ".clagentic").mkdir()
+    (home / ".clagentic" / "state").write_text("host state")
+    repo = _probe_repo(tmp_path, "home,envov", "isolated")
+    # A run prepared clean, so that the later change is what makes it dirty.
+    git(repo, "add", "probe.py")
+    git(repo, "commit", "-q", "-m", "chore: add the probe")
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH", "")])))
+    options = ["--isolated-home", "--env", "EXAMPLE_ONE=value-one", "--env", "EXAMPLE_EMPTY="]
+    held = locks.Held()
+    locks.acquire_checkout(held, reports, repo.resolve(), None)
+    try:
+        code, started, err = _run(capsys, repo, "--detach", *options)
+        assert code == exits.EXIT_OK and started["dirty"] is False, err
+        (repo / "added.txt").write_text("new\n")
+    finally:
+        held.release()
+    assert main(["report", started["run_id"], "--wait", "120"]) == exits.EXIT_OK
+    summary = json.loads(capsys.readouterr().out)
+
+    # The probe ran with the options, and the run still says its tree was not the prepared one.
+    assert (summary["state"], summary["counts"]["failed"]) == ("complete", 0), summary.get("problem")
+    assert summary["isolated_home"] is True and summary["env_overrides"] == ["EXAMPLE_ONE", "EXAMPLE_EMPTY"]
+    assert summary["dirty"] is True
+    assert "uncommitted changes, seen after the locks were taken" in summary["problem"]
 
 
 def test_a_declared_cache_variable_overrides_a_passed_through_value_in_push_verification(
