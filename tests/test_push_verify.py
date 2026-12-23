@@ -2218,6 +2218,7 @@ _FILES_ENTRIES = {
     "dash-named-after-dashes": (["--", "-x.py"], ["-x.py"], verb.EXIT_OK),
     "no-file": ([], ["other.py"], verb.EXIT_VERIFY_FAILED),
     "dot-slash-path": (["./tests/a.py"], ["tests/a.py"], verb.EXIT_OK),
+    "env-value-is-not-a-file": (["tests/a.py", "--env", "EXAMPLE_ONE=x"], ["tests/a.py"], verb.EXIT_OK),
 }
 
 

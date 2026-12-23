@@ -123,7 +123,7 @@ START_TIMEOUT_SECONDS = 120
 LOCK_WAIT_SECONDS = START_TIMEOUT_SECONDS + 15
 _POLL_SECONDS = 0.2
 #: Options of `test run` that take a value, skipped when finding the mode.
-_VALUE_OPTIONS = frozenset({"--repo-root", "--base", "--timeout", "--expect-repo", "--expect-head"})
+_VALUE_OPTIONS = frozenset({"--repo-root", "--base", "--timeout", "--expect-repo", "--expect-head", "--env"})
 
 _STDERR_TAIL_CHARS = 400
 _DIGEST_LENGTH = 32
