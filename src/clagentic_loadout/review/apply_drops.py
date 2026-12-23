@@ -2,16 +2,21 @@
 
 A reviewer's judgement of its candidates is a records file or inline --record
 arguments (review.drop_records):
-which findings and scanner hits it drops and why, and in a spec review the tag of
-each kept finding, the coverage of each criterion and, optionally, a rejection of
+which findings and scanner hits it drops and why, which findings it adds, and, in
+a spec review, the tag of each kept finding, the coverage of each criterion and, optionally, a rejection of
 the docs-only justification. `apply-drops` turns it into the files `post` reads:
 the judged findings, the dropped entries, the coverage and the rejection reason.
 A withheld candidate leaves the judged findings like a dropped one but never
 enters the dropped entries: it is written in full to an output of its own, and the
 judged findings document states the digest of that file, so a withhold record needs
 a findings document and not a bare array. A document that states one takes no
-further record. The withheld file, and a records file that holds a withhold
+further pass. The withheld file, and a records file that holds a withhold
 record, are readable by their owner only.
+
+An added finding follows the kept ones in the judged findings, with its facts and
+the mark `reviewer_added` and with no severity or fingerprint; `post` checks its
+line against the diff, which this offline verb does not have. One that a later
+step would remove or replace without a word is refused here.
 
 Nothing the reviewer wrote is passed to a shell, eval or template; reasons and
 texts are stored as strings. Offline: no host read, no caller. Every input is
@@ -32,14 +37,17 @@ from pathlib import Path
 from typing import Any
 
 from clagentic_loadout._version import get_version
+from clagentic_loadout.merge.fence_state import KEY_REVIEWER_ADDED
 from clagentic_loadout.review import atomic_io, stage_manifest
 from clagentic_loadout.review.drop_records import (
     Records,
     RecordsError,
     Withhold,
+    facts_form,
     parse_arguments,
     parse_records,
 )
+from clagentic_loadout.review.dropped_overlap import candidate_id, is_listed, messages_by_id
 from clagentic_loadout.review.scanner_findings import finding_rule_id
 from clagentic_loadout.review.scanner_input import (
     ScannerHit,
@@ -66,18 +74,23 @@ def add_apply_drops_parser(subparsers: Any) -> None:
         description="Reads the findings document of `run`, records (a records file with one "
         "record per line, or one --record argument each: 'drop <id> <reason>', 'tag <n> <tag>', "
         "'cover <criterion> <met|unmet>', 'reject <text>', 'withhold <id> <dropped|open> "
-        "<reason>'; <id> is a finding's zero-based "
-        "position or sN, a scanner hit's number) and optionally the scanner input and a stage "
+        "<reason>', 'add <file>:<line> <rule_id> <facts> <message>'; <id> is a finding's "
+        "zero-based position, sN, a scanner hit's number, or, for tag and withhold open, aN, "
+        "the Nth add record) and optionally the scanner input and a stage "
         "manifest. Writes the judged "
         "findings (the document without the dropped findings), the dropped entries `post "
         "--dropped` takes (with read_at, the manifest's head, when --manifest is given) and, "
         "in spec mode, the coverage and the rejection reason. A withheld candidate is left out "
         "of the findings and the dropped entries and written to --withheld-out, and the judged "
         "findings state the digest of that file (a bare findings array cannot, and is refused "
-        "with a withhold record; a document that states one takes no further record). Prints "
+        "with a withhold record; a document that states one takes no further pass). An add "
+        "record puts a finding the run did not raise into the judged findings, marked "
+        "reviewer_added; `post` checks that the diff shows its line. <facts> is name=value "
+        "pairs joined by commas, category required and every fact left out scored as the "
+        f"worst case: {facts_form()}. Prints "
         "one "
         "JSON object with the paths, the drop counts, the withheld counts and entries, and "
-        "every scanner hit with its sN id; no records "
+        "every added finding with its aN id and every scanner hit with its sN id; no records "
         "lists the hits. Nothing is written when any input is unusable (exit 64). "
         "Offline: no host read, no caller.",
     )
@@ -211,8 +224,58 @@ def _hit_source(hit: ScannerHit) -> dict[str, Any]:
     }
 
 
+def _added_findings(records: Records) -> list[dict[str, Any]]:
+    return [
+        {
+            "file": add.file,
+            "line": add.file_line,
+            "rule_id": add.rule_id,
+            "message": add.message,
+            "facts": add.facts,
+            KEY_REVIEWER_ADDED: True,
+        }
+        for add in records.adds
+    ]
+
+
+def _check_added(
+    records: Records,
+    added: list[dict[str, Any]],
+    findings: list[Any],
+    hits: tuple[ScannerHit, ...],
+) -> None:
+    """Refuse an added finding a later step would remove or replace. `post` takes
+    out every finding equal to a dropped or withheld candidate and lets a scanner
+    hit stand for its place. The evaluator merges equal findings and keeps the
+    first copy on a tie, so beside an equal candidate of the run the added facts,
+    a security floor category among them, could be lost."""
+    scanner_places = {candidate_id(_hit_source(hit)) for hit in hits}
+    raised = messages_by_id(findings, form=_one_line)
+    seen: dict[str, set[str]] = {}
+    for add, finding in zip(records.adds, added):
+        where = records.at(add.line)
+        place = candidate_id(finding)
+        if place in scanner_places:
+            raise ApplyError(
+                f"{where}: a scanner hit is already at {place}, and its finding would stand "
+                "for this one; judge the hit itself"
+            )
+        if is_listed(finding, raised, form=_one_line):
+            raise ApplyError(
+                f"{where}: the run already raised {place} with this message; to state other "
+                "facts, drop that candidate and add it in other words"
+            )
+        message = _one_line(finding["message"])
+        if message in seen.setdefault(place, set()):
+            raise ApplyError(f"{where}: {place} with this message is already added")
+        seen[place].add(message)
+
+
 def _check_removals(
-    records: Records, findings: list[Any], hits: tuple[ScannerHit, ...]
+    records: Records,
+    findings: list[Any],
+    hits: tuple[ScannerHit, ...],
+    added: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The dropped entries and the withheld entries, each in record order. Raises
     ApplyError for an id that names nothing, or is dropped or withheld twice."""
@@ -222,7 +285,11 @@ def _check_removals(
     for record in sorted((*records.drops, *records.withholds), key=lambda item: item.line):
         where = records.at(record.line)
         kind, number = record.target
-        label = str(number) if kind == "finding" else f"s{number}"
+        label = _label(record.target)
+        if kind == "added" and number > len(added):
+            raise ApplyError(
+                f"{where}: {label} names no added finding (the records add {len(added)})"
+            )
         if kind == "finding" and number >= len(findings):
             raise ApplyError(
                 f"{where}: {label} names no finding (the findings file holds {len(findings)})"
@@ -236,7 +303,12 @@ def _check_removals(
             raise ApplyError(f"{where}: {label} is already {done} on {records.ref(line)}")
         hidden = isinstance(record, Withhold)
         seen[record.target] = (record.line, "withheld" if hidden else "dropped")
-        source = findings[number] if kind == "finding" else _hit_source(hits[number - 1])
+        if kind == "finding":
+            source = findings[number]
+        elif kind == "hit":
+            source = _hit_source(hits[number - 1])
+        else:
+            source = added[number - 1]
         entry = _entry(source, record.reason, where)
         if not hidden:
             dropped.append(entry)
@@ -249,37 +321,56 @@ def _check_removals(
     return dropped, withheld
 
 
+def _label(target: tuple[str, int]) -> str:
+    kind, number = target
+    return f"{dict(finding='', hit='s', added='a')[kind]}{number}"
+
+
 def _spec_outputs(
     records: Records, findings: list[Any], dropped_positions: set[int],
-    withheld_positions: set[int],
-) -> tuple[dict[int, str], list[dict[str, str]], str | None]:
+    withheld_positions: set[int], withheld_added: set[int],
+) -> tuple[dict[tuple[str, int], str], list[dict[str, str]], str | None]:
     """The tag of each kept finding, the coverage in record order and the reject
     text. Raises ApplyError when a kept finding lacks its tag or is tagged twice,
     a tag names a dropped or missing finding, no cover record is given, or a
     criterion or the rejection is given twice."""
-    tags: dict[int, str] = {}
-    tag_lines: dict[int, int] = {}
+    tags: dict[tuple[str, int], str] = {}
+    tag_lines: dict[tuple[str, int], int] = {}
     for item in records.tags:
         where = records.at(item.line)
-        if item.position >= len(findings):
-            raise ApplyError(f"{where}: tag {item.position} names no finding")
-        if item.position in dropped_positions:
-            raise ApplyError(f"{where}: finding {item.position} is dropped and cannot be tagged")
-        if item.position in withheld_positions:
-            raise ApplyError(f"{where}: finding {item.position} is withheld and cannot be tagged")
-        if item.position in tags:
+        kind, number = item.target
+        name = f"{kind if kind == 'added' else 'finding'} {_label(item.target)}"
+        if kind == "added":
+            if number > len(records.adds):
+                raise ApplyError(f"{where}: tag {_label(item.target)} names no added finding")
+            if number in withheld_added:
+                raise ApplyError(f"{where}: {name} is withheld and cannot be tagged")
+        else:
+            if number >= len(findings):
+                raise ApplyError(f"{where}: tag {number} names no finding")
+            if number in dropped_positions:
+                raise ApplyError(f"{where}: {name} is dropped and cannot be tagged")
+            if number in withheld_positions:
+                raise ApplyError(f"{where}: {name} is withheld and cannot be tagged")
+        if item.target in tags:
             raise ApplyError(
-                f"{where}: finding {item.position} is already tagged on "
-                f"{records.ref(tag_lines[item.position])}"
+                f"{where}: {name} is already tagged on {records.ref(tag_lines[item.target])}"
             )
-        tags[item.position] = item.tag
-        tag_lines[item.position] = item.line
+        tags[item.target] = item.tag
+        tag_lines[item.target] = item.line
     removed = dropped_positions | withheld_positions
-    missing = [n for n in range(len(findings)) if n not in removed and n not in tags]
-    if missing:
-        raise ApplyError(
-            f"{records.label}: no tag record for kept finding(s) {missing}"
-        )
+    missing = [
+        n for n in range(len(findings)) if n not in removed and ("finding", n) not in tags
+    ]
+    missing_added = [
+        f"a{n}" for n in range(1, len(records.adds) + 1)
+        if n not in withheld_added and ("added", n) not in tags
+    ]
+    if missing or missing_added:
+        named = [f"kept finding(s) {missing}"] if missing else []
+        if missing_added:
+            named.append(f"added finding(s) {', '.join(missing_added)}")
+        raise ApplyError(f"{records.label}: no tag record for {' and '.join(named)}")
     if not records.covers:
         raise ApplyError(f"{records.label}: spec mode needs at least one cover record")
     coverage: list[dict[str, str]] = []
@@ -350,33 +441,42 @@ def run_apply_drops(args: argparse.Namespace) -> int:
                 "document (an object with a 'findings' array): a bare array cannot state how "
                 "many candidates were withheld"
             )
-        given = (*records.drops, *records.withholds, *records.spec_records)
-        if given and isinstance(document, dict) and KEY_WITHHELD_DIGEST in document:
+        # A pass with no record is refused too: it would empty the withheld file.
+        if isinstance(document, dict) and KEY_WITHHELD_DIGEST in document:
+            given = (*records.drops, *records.withholds, *records.adds, *records.spec_records)
+            at = f"{records.at(min(item.line for item in given))}: " if given else ""
             raise ApplyError(
-                f"{records.at(min(item.line for item in given))}: the findings document already "
-                "states withheld candidates; give every record at once, on the findings document "
-                "`run` wrote"
+                f"{at}the findings document already states withheld candidates; give every "
+                "record at once, on the findings document `run` wrote"
             )
-        dropped, withheld = _check_removals(records, findings, hits)
+        added = _added_findings(records)
+        dropped, withheld = _check_removals(records, findings, hits, added)
         dropped_positions = {n for kind, n in (d.target for d in records.drops) if kind == "finding"}
         withheld_positions = {
             n for kind, n in (w.target for w in records.withholds) if kind == "finding"
         }
-        tags: dict[int, str] = {}
+        withheld_added = {n for kind, n in (w.target for w in records.withholds) if kind == "added"}
+        _check_added(records, added, findings, hits)
+        tags: dict[tuple[str, int], str] = {}
         coverage: list[dict[str, str]] = []
         reject: str | None = None
         if spec_mode:
             tags, coverage, reject = _spec_outputs(
-                records, findings, dropped_positions, withheld_positions
+                records, findings, dropped_positions, withheld_positions, withheld_added
             )
         read_at = head if args.manifest is not None else None
         if read_at is not None:
             dropped = [{**entry, "read_at": read_at} for entry in dropped]
             withheld = [{**entry, "read_at": read_at} for entry in withheld]
         kept = [
-            {**item, "spec_tag": tags[n]} if spec_mode else item
+            {**item, "spec_tag": tags[("finding", n)]} if spec_mode else item
             for n, item in enumerate(findings)
             if n not in dropped_positions and n not in withheld_positions
+        ]
+        kept += [
+            {**item, "spec_tag": tags[("added", n)]} if spec_mode else item
+            for n, item in enumerate(added, start=1)
+            if n not in withheld_added
         ]
         judged: Any = {**document, "findings": kept} if isinstance(document, dict) else kept
         # The bytes as written, which is what the judged findings state the digest of.
@@ -426,6 +526,10 @@ def run_apply_drops(args: argparse.Namespace) -> int:
                 },
                 "withheld_counts": counts_of(withheld),
                 "withheld": withheld,
+                "added": [
+                    {"id": f"a{n}", **item, **({"withheld": True} if n in withheld_added else {})}
+                    for n, item in enumerate(added, start=1)
+                ],
                 "read_at": read_at,
                 "hits": [
                     {

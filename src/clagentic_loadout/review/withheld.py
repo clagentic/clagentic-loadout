@@ -256,6 +256,24 @@ class Withheld:
         return [f"{self.open_count} candidate(s) withheld as open", *reasons]
 
 
+def holds_withheld_text(files: Iterable[bytes]) -> bool:
+    """Whether any of *files* itself holds withheld text: a judged findings
+    document that states a withheld digest, or a list with an entry in a withheld
+    state."""
+    for raw in files:
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(data, dict) and KEY_WITHHELD_DIGEST in data:
+            return True
+        if isinstance(data, list) and any(
+            isinstance(entry, dict) and entry.get("state") in WITHHELD_STATES for entry in data
+        ):
+            return True
+    return False
+
+
 def parse_withheld(raw: bytes | None, *, label: str) -> Withheld:
     """The withheld input in *raw*, or none when it was not staged. Raises
     WithheldError naming *label* and the entry's position, never its content."""
@@ -263,7 +281,7 @@ def parse_withheld(raw: bytes | None, *, label: str) -> Withheld:
         return Withheld()
     try:
         data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise WithheldError(f"cannot read {label}: {exc}") from exc
     if not isinstance(data, list):
         raise WithheldError(f"{label} must be a JSON array of withheld candidates")
@@ -292,5 +310,6 @@ __all__ = [
     "check_settlements",
     "counts_of",
     "digest_of",
+    "holds_withheld_text",
     "parse_withheld",
 ]

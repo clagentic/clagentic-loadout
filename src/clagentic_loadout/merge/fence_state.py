@@ -70,7 +70,7 @@ fence_schema_version 3 fence adds:
   policy_base_sha   <sha>                the base revision policy was read from;
                                          omitted when it was not known
   evaluated_findings [{file, line, rule_id, message, facts?, fingerprint?,
-                       defect_class?, class_fix?}]
+                       defect_class?, class_fix?, reviewer_added?}]
                                          the findings the outcome was computed
                                          from, so the merge gate can compute it
                                          again under the policy it reads itself;
@@ -80,7 +80,10 @@ fence_schema_version 3 fence adds:
                                          the reviewer's own statement of a
                                          recurring defect class and the change
                                          that removes it, and the gate ignores
-                                         both
+                                         both; reviewer_added (true, and only on
+                                         a fence_schema_version 12 fence) marks a
+                                         finding the reviewer added to what the
+                                         run raised, and the gate ignores it
 
 WITHHELD field records candidates the reviewer kept out of the comment, and is
 what a fence_schema_version 11 fence adds. It holds counts and ids, nothing else:
@@ -205,6 +208,11 @@ DROPPED_READ_FENCE_SCHEMA_VERSION = 10
 #: verdict that holds a withheld candidate open as one that holds nothing.
 WITHHELD_FENCE_SCHEMA_VERSION = 11
 
+#: Version stamped on a fence whose evaluated_findings carry reviewer_added. A
+#: superset of version 11: a reader below it refuses the unknown key. Additive:
+#: stamped only when an entry carries the mark.
+ADDED_FENCE_SCHEMA_VERSION = 12
+
 #: THE definition of the fence versions a reader accepts, and the one place a
 #: new version is added: one step constant above, one entry here. The fence
 #: regex below is derived from it; the review-result schema's enum and the
@@ -222,6 +230,7 @@ FENCE_SCHEMA_VERSIONS = (
     PASSES_FENCE_SCHEMA_VERSION,
     DROPPED_READ_FENCE_SCHEMA_VERSION,
     WITHHELD_FENCE_SCHEMA_VERSION,
+    ADDED_FENCE_SCHEMA_VERSION,
 )
 
 KEY_FENCE_SCHEMA_VERSION = "fence_schema_version"
@@ -233,6 +242,8 @@ KEY_DEFECT_CLASS = "defect_class"
 KEY_CLASS_FIX = "class_fix"
 CLASS_KEYS = (KEY_DEFECT_CLASS, KEY_CLASS_FIX)
 MAX_CLASS_CHARS = 200
+#: The mark of a finding the reviewer added to what the run raised; only ever true.
+KEY_REVIEWER_ADDED = "reviewer_added"
 KEY_FINDINGS_OPEN = "findings_open"
 KEY_SUPERSEDES = "supersedes"
 KEY_CLEARED_CLAIMS = "cleared_claims"
@@ -873,6 +884,8 @@ def normalize_findings_state(
         if holds_withheld(withheld):
             out[KEY_WITHHELD] = withheld
             out[KEY_FENCE_SCHEMA_VERSION] = WITHHELD_FENCE_SCHEMA_VERSION
+    if any(KEY_REVIEWER_ADDED in entry for entry in out.get(KEY_EVALUATED_FINDINGS, ())):
+        out[KEY_FENCE_SCHEMA_VERSION] = ADDED_FENCE_SCHEMA_VERSION
     return out
 
 
@@ -1106,7 +1119,7 @@ def _normalize_evaluated_findings(value: Any) -> list[dict[str, Any]]:
             entry,
             (
                 "file", "line", "rule_id", "message", "facts", "severity", "fingerprint",
-                *CLASS_KEYS, *PASSES_KEYS,
+                *CLASS_KEYS, *PASSES_KEYS, KEY_REVIEWER_ADDED,
             ),
             where,
         )
@@ -1152,6 +1165,13 @@ def _normalize_evaluated_findings(value: Any) -> list[dict[str, Any]]:
                     f"{where}.severity may only be {_PRAISE!r}, got {entry['severity']!r}"
                 )
             item["severity"] = _PRAISE
+        if KEY_REVIEWER_ADDED in entry:
+            if entry[KEY_REVIEWER_ADDED] is not True:
+                raise ValueError(
+                    f"{where}.{KEY_REVIEWER_ADDED} may only be true, "
+                    f"got {entry[KEY_REVIEWER_ADDED]!r}"
+                )
+            item[KEY_REVIEWER_ADDED] = True
         rendered.append(item)
     return rendered
 

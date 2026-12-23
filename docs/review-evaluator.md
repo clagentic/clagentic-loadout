@@ -414,6 +414,12 @@ shapes are non-blocking because the evaluator can check them itself:
    `file:line:rule_id`), and the posted comment and fence list it as dropped with the
    reason.
 
+A defect the run did not raise is added by the reviewer (`apply-drops`,
+`add <file>:<line> <rule_id> <facts> <message>`; see
+[verbs.md](verbs.md#applying-drops-and-keeping-evidence)). It states the same facts a finding of
+the run states, `category` required and each other fact left out `unknown`, and is scored by the
+same rules. Its `reviewer_added` mark is never read by the evaluator.
+
 A candidate whose text must not be posted is withheld instead (`apply-drops`,
 `withhold <id> <dropped|open> <reason>`; see [verbs.md](verbs.md#applying-drops-and-keeping-evidence)).
 It is removed from the findings before evaluation. One withheld as `dropped` changes nothing

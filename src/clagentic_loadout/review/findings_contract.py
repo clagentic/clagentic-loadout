@@ -18,6 +18,7 @@ from typing import Any
 from clagentic_loadout.merge.fence_state import (
     KEY_PASSES_SEEN,
     KEY_PASSES_TOTAL,
+    KEY_REVIEWER_ADDED,
     KEY_SPEC_TAG,
     SPEC_TAGS,
 )
@@ -139,6 +140,7 @@ def validate_finding(
     carry_spec_tag: bool = False,
     carry_class: bool = False,
     carry_passes: bool = False,
+    carry_added: bool = False,
     reply_contract: bool = False,
     problems: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -188,6 +190,12 @@ def validate_finding(
     multi-pass run: both must be integers with 1 <= passes_seen <= passes_total,
     and a pair that is not is left out without touching the finding. A model
     reply never sets them.
+
+    ``reviewer_added`` marks a finding `apply-drops` added for a reviewer. It is
+    carried only with ``carry_added``, for findings read back for a post, and
+    only as the boolean true; any other value is refused. A marked finding's
+    fingerprint is not carried: the post computes it from the diff. A model reply
+    never sets the mark.
 
     ``facts`` (see review.facts) is optional and additive: it is carried through
     only with ``carry_facts``, exactly as the reader found it, because judging it
@@ -275,6 +283,14 @@ def validate_finding(
         validated[KEY_FACTS] = item[KEY_FACTS]
         if reply_contract:
             _relocate_nested_sequence(validated, truncate_message, position, problems)
+    if carry_added and KEY_REVIEWER_ADDED in item:
+        if item[KEY_REVIEWER_ADDED] is not True:
+            raise InvalidReplyError(
+                f"finding {position} {KEY_REVIEWER_ADDED} may only be true, "
+                f"got {item[KEY_REVIEWER_ADDED]!r}"
+            )
+        validated[KEY_REVIEWER_ADDED] = True
+        validated.pop(KEY_FINGERPRINT, None)
     return validated
 
 

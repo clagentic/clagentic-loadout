@@ -592,10 +592,14 @@ established from trusted input, and an absent, unknown, unrecognised or unverifi
 resolves to the worst case. The gate is a one-way barrier: it adds refusals and never clears
 a block on its own authority.
 
+A finding the reviewer added to what the run raised is one of these findings, marked
+`reviewer_added: true` (`fence_schema_version` 12). The gate does not read the mark. A release
+that does not know the version refuses the fence.
+
 ### A withheld candidate
 
 A fence may state that the reviewer kept candidates out of the comment (`withheld`: counts and
-random ids; `fence_schema_version` 11). For each fence of a role at the head, the gate first
+random ids; `fence_schema_version` 11 or higher). For each fence of a role at the head, the gate first
 works out which ids withheld as `open` **no later fence of the same role at the same head
 settles** (`settled_ids`). An id settled by the same or an earlier fence, by another role or
 at another head is not settled.

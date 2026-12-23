@@ -49,6 +49,11 @@ STEPS = {
     9: {**EVALUATION, "evaluated_findings": [{**FINDING, "passes_seen": 1, "passes_total": 2}]},
     10: {"dropped": [{**FINDING, "reason": "r", "read_at": "c" * 40, "proven": False}]},
     11: {"withheld": {"dropped": 1, "open": 0, "open_ids": [], "settled_ids": []}},
+    12: {
+        **EVALUATION,
+        "withheld": {"dropped": 1, "open": 0, "open_ids": [], "settled_ids": []},
+        "evaluated_findings": [{**FINDING, "reviewer_added": True}],
+    },
 }
 
 
@@ -70,7 +75,7 @@ def test_every_definition_of_the_accepted_fence_versions_agrees():
         assert scanned is (1 < version <= top), version
     # The stamping chain reaches each stamped version, and the top one is the newest.
     assert {_stamped(raw) for raw in STEPS.values()} == set(FENCE_SCHEMA_VERSIONS) - {1}
-    assert _stamped(STEPS[11]) == top
+    assert _stamped(STEPS[12]) == top
     for version, raw in STEPS.items():
         body = build_verdict_block("reviewer", "blocking", HEAD, 1, findings_state=raw)
         assert parse_verdict_block(body)["fence_schema_version"] == _stamped(raw), version
@@ -113,10 +118,13 @@ def test_a_malformed_stability_block_is_refused(bad):
 
 @pytest.mark.parametrize(
     "pair",
-    [{"passes_seen": 1}, {"passes_seen": 3, "passes_total": 2}, {"passes_seen": 1, "passes_total": 1}],
-    ids=["half-a-pair", "seen-above-total", "one-pass"],
+    [
+        {"passes_seen": 1}, {"passes_seen": 3, "passes_total": 2},
+        {"passes_seen": 1, "passes_total": 1}, {"reviewer_added": False}, {"reviewer_added": "yes"},
+    ],
+    ids=["half-a-pair", "seen-above-total", "one-pass", "mark-false", "mark-a-word"],
 )
-def test_a_malformed_pass_pair_on_a_finding_is_refused(pair):
+def test_a_malformed_optional_key_on_a_finding_is_refused(pair):
     raw = {**EVALUATION, "evaluated_findings": [{**FINDING, **pair}]}
 
     with pytest.raises(ValueError):

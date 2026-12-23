@@ -1668,7 +1668,8 @@ text with one record per line, blank lines ignored) or inline, one record per re
 | --- | --- |
 | `drop <id> <reason>` | drop a finding (`<id>` is its zero-based position in the `findings` array) or a scanner hit (`sN`, the 1-based number of the hit in `--scanner-input`: scanners in file order, hits in each scanner's order) |
 | `withhold <id> <dropped\|open> <reason>` | keep a candidate out of the posted comment (`<id>` as for `drop`). See "Withholding a candidate" below |
-| `tag <n> <in-spec\|out-of-spec\|fix-caused>` | spec mode: the tag of kept finding `<n>` |
+| `add <file>:<line> <rule_id> <facts> <message>` | add a finding the run did not raise. See "Adding a finding" below |
+| `tag <n> <in-spec\|out-of-spec\|fix-caused>` | spec mode: the tag of kept finding `<n>`, or of added finding `aN` |
 | `cover <criterion-id> <met\|unmet>` | spec mode: the coverage of one criterion |
 | `reject <text>` | spec mode: reject the docs-only justification, in one line (the check `post --reject-justification` applies) |
 
@@ -1700,8 +1701,8 @@ the candidate, only a short reason or where the ruling is recorded. The records 
 Outputs, each replacing an earlier file at its path atomically:
 
 - **judged** (`--judged-out`): the findings document with the dropped and withheld findings
-  removed and every other key unchanged, plus `spec_tag` on each kept finding in spec mode. Give
-  it to `post --findings`.
+  removed and every other key unchanged, the added findings after the kept ones, plus `spec_tag`
+  on each kept or added finding in spec mode. Give it to `post --findings`.
 - **dropped** (`--dropped-out`): `[{file, line, rule_id, message, reason}]` for each
   dropped finding and hit, in record order, the message collapsed to one line, plus
   `read_at` (the manifest's `head_sha`) on every entry when `--manifest` is given. Give it
@@ -1720,14 +1721,74 @@ Outputs, each replacing an earlier file at its path atomically:
   when the records hold no `reject` record.
 
 Standard output is one JSON object: `result` (`written`), the output paths, the drop counts,
-`withheld_counts` (`dropped` and `open`), `withheld` (the entries in full), `read_at` (or null)
+`withheld_counts` (`dropped` and `open`), `withheld` (the entries in full), `added` (each added
+finding with its `aN` id, and `withheld: true` on one withheld), `read_at` (or null)
 and `hits`, every scanner hit with its `sN` id, `scanner`, `file`, `line` and `rule_id`. Exit
 **64** names the line number (or the path, or for an inline record the `--record` argument
 number) of an unreadable or malformed file, an unknown record, an id that names no finding or
 hit, an id dropped or withheld twice (or both), a `withhold` without its state or reason,
-without `--withheld-out` or on a bare findings array, any record on a document that already
-states `withheld_digest`, a tag on a dropped or withheld finding, a kept finding with no tag,
-or a spec record outside spec mode.
+without `--withheld-out` or on a bare findings array, a tag on a dropped or withheld finding,
+a kept or added finding with no tag, or a spec record outside spec mode. The refusals of an
+`add` record are under "Adding a finding". A findings document that states `withheld_digest`
+takes no further pass, with records or without, so that the withheld file is never emptied.
+
+**Adding a finding.** A defect the reviewer finds by reading the code, which the run did not
+raise, is added with `add`. It states facts, not a severity: the verdict is computed from them,
+here and again at the merge gate.
+
+```
+add src/orders.py:12 RULE-1 category=correctness,reachable=yes,attacker_precondition=none,confidentiality=none,integrity=partial,availability=none,durability=durable the total is lost when the call is retried
+```
+
+`<file>:<line>` is split at the last colon and the line is 1 or more. A path that holds
+whitespace cannot be named in this grammar. The message is the rest of the line and is not
+blank. `<facts>` is one word without whitespace, `name=value` pairs joined by commas:
+
+| Name | Values |
+| --- | --- |
+| `category` (required) | `injection`, `authn_authz`, `secrets_exposure`, `crypto`, `deserialization`, `ssrf`, `path_traversal`, `input_validation`, `supply_chain`, `ci_workflow`, `data_exposure`, `resource_exhaustion`, `concurrency`, `error_handling`, `correctness`, `api_contract`, `performance`, `maintainability`, `test_gap`, `other` |
+| `reachable` | `yes`, `no`, `unknown` |
+| `attacker_precondition` | `none`, `can_open_pr`, `can_merge`, `has_host_access`, `unknown` |
+| `confidentiality`, `integrity`, `availability` | `none`, `partial`, `full`, `unknown` |
+| `durability` | `durable`, `ephemeral`, `unknown` |
+| `cwe` (optional) | like `CWE-79` |
+
+A fact left out, other than `category` and `cwe`, is stored as `unknown` and scored as the worst
+case, so leaving one out never makes a finding milder. The added findings are `a1`, `a2`, ... in
+record order; `tag a1 <tag>` and `withhold a1 open <reason>` take those ids. Each enters the
+judged findings with `reviewer_added: true`, no severity and no fingerprint. A bare findings
+array takes an `add` too.
+
+`apply-drops` refuses (exit **64**) an `add` without `category`, with a name or value outside the
+table or a name twice, without a line or with a blank message; one with the same file, line,
+rule id and message (runs of whitespace counted as one space) as any candidate of the run, kept
+ones included (the run already raised it: to state other facts, drop that candidate and add it
+in other words), or as another `add`; one at the file, line and rule id of a hit in `--scanner-input`
+(its finding would stand in its place: judge the hit itself); `drop aN` and
+`withhold aN dropped` (leave the `add` out instead); and an `aN` that names no `add`.
+
+`post` checks the line against the diff the host serves for the reviewed head: it must be one
+the diff shows on the new side inside a hunk, added or unchanged, which is what a review run
+gives its engine. Otherwise, or when the diff does not list the file, nothing is posted (exit
+**32**, naming the file and line); a diff that cannot be read stops the post too. A defect
+caused by a deleted line is pointed at by a shown line next to it. `post` computes the
+fingerprint from the text of the line, ignoring one written into the findings file, and from
+then on the finding is treated like one of the run. The comment prints `added by the reviewer`
+under it, and its `evaluated_findings` entry carries `reviewer_added: true`
+(`fence_schema_version` 12, stamped only then). Neither the evaluator nor the merge gate reads
+the mark.
+
+Limits: a `--resolved-findings` entry matches an added finding of the same post by
+`file:line:rule_id`, not by fingerprint, which is computed later. A judged findings file that
+holds an added finding cannot be given to `run --prior-findings`, which needs a severity on
+every finding; a delta review takes the previous verdict's head with `--prior-head-sha`.
+
+A finding whose detail must stay private: when its place may be public, give it a neutral
+message; when it may not, add it and withhold it as open in one call (`add ...` with
+`withhold a1 open <reason>`). Its place is then not checked against the diff, because nothing of
+it is posted, and everything under "Withholding a candidate" applies to it. An inline `--record`
+can be read by other local users while the command runs, so the text of a private one goes in by
+the records file (`--records`).
 
 **Withholding a candidate.** Three records remove a candidate from the findings; they differ
 in what the public comment says.
@@ -1746,7 +1807,7 @@ outside-range list), failure sequences, spec tags, open and evaluated findings, 
 guidance, and the run's dropped, resolved and pass-stability entries. The comment header adds
 `N withheld`, the body one line, `Withheld candidates: N (D dropped, O open); not shown
 here.`, and the fence a `withheld` object with those two counts and random ids and nothing
-else (`fence_schema_version` 11). A `post` result carries `withheld_counts` and `withheld` in
+else (`fence_schema_version` 11, or 12 with an added finding). A `post` result carries `withheld_counts` and `withheld` in
 full, and so does the private companion of the [review record](#review-records). What the
 comment still shows: another candidate at the same place that was not withheld, and text the
 caller supplies as such (a scanner's status reason, a clearance's evidence, the docs-only
@@ -1837,8 +1898,10 @@ the user-level `review_evidence.dir` setting, then `<user config root>/state/rev
 the permission rule is that of the review records store. Nothing prunes the store.
 **Who can read what.** When the review withheld or settled a candidate, every file of the kept
 set is mode `0600` from its creation, also when it replaces an earlier set, so only the user
-that wrote it can read it; the set of any other review is mode `0644`. `keep-evidence` follows
-the review record in the same way.
+that wrote it can read it. The same holds when the files themselves hold withheld text (a
+findings document that states `withheld_digest`, or a list with a withheld entry), whatever the
+present post or the newest record says, as after an earlier post that failed. The set of any
+other review is mode `0644`. `keep-evidence` applies both rules in the same way.
 
 **Reject reason file.** The staged `reject_justification` input (`stage-inputs
 --reject-justification-file <path>`) is read as UTF-8, one trailing newline is removed, and
@@ -3141,7 +3204,10 @@ path and the file.
 host, so it holds nothing of a withheld candidate. The candidates in full (each open one with
 its `withheld_id`) and the reasons for settling are in a second file beside it,
 `<root>/<head sha>/<comment id>.private.json`, mode `0600` from its creation, also when it
-replaces one: the user that wrote it can read it and no other. It is written with the store's
+replaces one: the user that wrote it can read it and no other. An identical body is not posted
+twice, so a second post can be written for the same comment: the entries already in the file
+stay and the new ones that differ are added, and a file that cannot be read is not overwritten.
+It is written with the store's
 own writer and refusals, and no listing or lookup of records takes it for a record. A companion
 that cannot be written is reported in the `post` result (`companion`) and on stderr, changes no
 exit code, and the record says so; the `post` result holds the full text in any case.
@@ -5768,6 +5834,7 @@ every earlier version.
 | review-result fence (`review-result.schema.json`) | `fence_schema_version` 1 to 8 | 1 to 9 | adds the optional `stability` block and, on each `evaluated_findings` entry, `passes_seen` and `passes_total` at version 9, a superset of version 8 that adds nothing to the computed verdict. It is stamped only on a fence of a review whose `review.profiles.<name>.passes` was above 1; every other fence keeps the version it had, and every earlier fence is still read. A reader below version 9 refuses a fence that carries them, so every reader of a deployment must be at this release before `passes` is raised above 1 for a reviewer. The accepted versions are defined once, as `FENCE_SCHEMA_VERSIONS` in `merge/fence_state.py`; the regex that scans a damaged fence is derived from it, and one test holds the schema's enum and the stamping chain to it |
 | review record (`review-record.schema.json`) | `schema_version` 1 | 1 to 2 | adds the optional `passes_total` and `stability` at version 2, and `passes_seen` and `passes_total` on each `findings.evaluated` entry. Stamped only for a review of more than one pass; every other record stays version 1 |
 | review-result fence (`review-result.schema.json`) | `fence_schema_version` 1 to 10 | 1 to 11 | adds the optional `withheld` object, counts and random ids, at version 11. It is stamped only on a fence of a post that withheld or settled a candidate; every other fence keeps the version it had. A reader below version 11 refuses a fence that carries it, so every reader of a deployment must be at this release before `withhold` is used. A fence that withholds one as open also states `findings_open`, empty if need be, so that such a reader treats it as holding state when it is not the newest one |
+| review-result fence (`review-result.schema.json`) | `fence_schema_version` 1 to 11 | 1 to 12 | adds the optional `reviewer_added` mark on an `evaluated_findings` entry at version 12, a superset of version 11 that adds nothing to the computed verdict. It is stamped only on a fence with an added finding; every other fence keeps the version it had. A reader below version 12 refuses a fence that carries it, so every reader of a deployment must be at this release before `add` is used |
 | review record (`review-record.schema.json`) | `schema_version` 1 to 2 | 1 to 3 | adds the optional `withheld` object, counts and ids, at version 3. Stamped only for a review that withheld or settled a candidate |
 
 A reader that predates a version refuses a fence or record that carries it, which is why

@@ -29,6 +29,7 @@ from typing import Any
 from clagentic_loadout._version import get_version
 from clagentic_loadout.platform_detect import PLATFORM_FORGEJO
 from clagentic_loadout.review.atomic_io import create_private_dir
+from clagentic_loadout.review.drop_records import facts_form
 from clagentic_loadout.review.profile_spec_section import show_line
 from clagentic_loadout.review.stage_manifest import MANIFEST_NAME
 
@@ -323,6 +324,14 @@ def build_lines(inputs: ProcedureInputs) -> list[dict[str, str]]:
     return steps
 
 
+#: A complete record that adds a finding, printed as an example.
+ADD_EXAMPLE = (
+    "add src/orders.py:12 RULE-1 category=correctness,reachable=yes,"
+    "attacker_precondition=none,confidentiality=none,integrity=partial,availability=none,"
+    "durability=durable the total is lost when the call is retried"
+)
+
+
 def records_input() -> dict[str, str]:
     """Which printed step takes the reviewer's records and how one is added to it."""
     return {
@@ -338,7 +347,13 @@ def records_input() -> dict[str, str]:
             "on a reviewer's own judgement, only after the caller's ruling, and the reason "
             "names where that ruling is recorded. A reason in a --record or --settle-withheld "
             "argument can be read by other local users and kept in a shell history, so write "
-            "no text of the candidate there."
+            "no text of the candidate there. A defect the run did not raise is added with "
+            "'add <file>:<line> <rule_id> <facts> <message>', on a line the diff shows, for "
+            f"example '{ADD_EXAMPLE}'; <facts> is name=value pairs joined by commas, category "
+            f"required and each fact left out counting as the worst case ({facts_form()}). A "
+            "private one is added and withheld in one call, 'withhold a1 open <reason>' (a1 is "
+            "the first add record), and its text goes in by a records file given with "
+            "--records instead of --record."
         ),
     }
 

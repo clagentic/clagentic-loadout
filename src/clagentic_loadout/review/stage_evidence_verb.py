@@ -38,6 +38,7 @@ from clagentic_loadout.review.keep_evidence_verb import (
     read_files,
     refuse,
 )
+from clagentic_loadout.review.withheld import holds_withheld_text
 from clagentic_loadout.transport.body_env import resolve_staging_dir
 from clagentic_loadout.verdict_record.review_evidence import describe_files, keep_files
 
@@ -236,7 +237,8 @@ def keep_staged_evidence(
     *comment_id*, and return the ``evidence`` report of the post result: kept,
     none_staged (nothing is staged), or not_kept with the entry and the check it failed.
     All or nothing: a failed check keeps nothing and leaves the staged set in place.
-    With *private* every kept file is owner only.
+    With *private*, or when the files themselves hold withheld text, every kept
+    file is owner only.
     Never raises, so the evidence outcome cannot change the post's exit code."""
     uid = os.geteuid()
     try:
@@ -255,6 +257,7 @@ def keep_staged_evidence(
         except OSError as exc:
             return _not_kept(str(directory), f"cannot be listed (errno {exc.errno})")
         try:
+            private = private or holds_withheld_text(files.values())
             mode = {"mode": PRIVATE_FILE_MODE} if private else {}
             kept = keep_files(evidence_root, head_sha, comment_id, files, **mode)
         except StoreError as exc:
