@@ -84,7 +84,12 @@ QUEUE_DIR = "host-queue"
 QUEUE_MUTEX = "host-queue.mutex"
 TICKET_PREFIX = "ticket-"
 TICKET_SUFFIX = ".json"
+# The pause between two passes of a waiter starts short, for a lock that comes free soon
+# after the run arrives, and doubles up to the cap. Every pass reads every waiter's
+# ticket, so at a short fixed pause a queue spends CPU on nothing but waiting; a wait
+# that has lasted seconds usually lasts minutes, and one second is little beside that.
 _POLL_SECONDS = 0.05
+_POLL_CAP_SECONDS = 1.0
 # What a non-blocking flock reports when another holder has the lock; EACCES is how
 # some platforms say it.
 _CONTENTION_ERRNOS = (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES)
@@ -380,8 +385,8 @@ def _acquire(
     on_wait: Callable[[str, list[dict[str, str]], list[str] | None], None] | None = None,
     ticket: Path | None = None,
 ) -> tuple[int, Path, float]:
-    """Take the first free lock of *paths*, polling until it is free or *deadline*
-    (monotonic) passes, and record *holder* beside it. With a *ticket* a waiter tries
+    """Take the first free lock of *paths*, looking again after a pause that grows while
+    the wait lasts, until it is free or *deadline* (monotonic) passes, and record *holder* beside it. With a *ticket* a waiter tries
     the locks only when no live waiter is queued ahead of it, so locks go in arrival
     order. *on_wait* is called with the scope, the holders of the locks and the run ids
     queued ahead (None without a ticket) each time that set changes while waiting
@@ -390,6 +395,7 @@ def _acquire(
     started = time.monotonic()
     announced: tuple[list[dict[str, str]], list[str] | None] | None = None
     seen: list[dict[str, str]] = []
+    pause = _POLL_SECONDS
     while True:
         ahead = _runs_ahead(ticket) if ticket is not None else None
         if not ahead:
@@ -403,9 +409,12 @@ def _acquire(
         if on_wait is not None and (seen, ahead) != announced:
             announced = (seen, ahead)
             on_wait(scope, seen, ahead)
-        if deadline is not None and time.monotonic() >= deadline:
-            raise LockWaitTimeout(scope, time.monotonic() - started, seen)
-        time.sleep(_POLL_SECONDS)
+        now = time.monotonic()
+        if deadline is not None and now >= deadline:
+            raise LockWaitTimeout(scope, now - started, seen)
+        # Never past the deadline: a wait ends at its budget, not at the next pass.
+        time.sleep(pause if deadline is None else min(pause, deadline - now))
+        pause = min(pause * 2, _POLL_CAP_SECONDS)
 
 
 def _take(held: Held, fd: int, path: Path, holder: Mapping[str, Any] | None) -> None:
