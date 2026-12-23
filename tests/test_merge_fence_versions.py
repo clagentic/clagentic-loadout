@@ -48,7 +48,7 @@ STEPS = {
     8: {**EVALUATION, "evaluated_findings": [{**FINDING, "defect_class": "c"}]},
     9: {**EVALUATION, "evaluated_findings": [{**FINDING, "passes_seen": 1, "passes_total": 2}]},
     10: {"dropped": [{**FINDING, "reason": "r", "read_at": "c" * 40, "proven": False}]},
-    11: {"withheld": {"dropped": 1, "open": 0}},
+    11: {"withheld": {"dropped": 1, "open": 0, "open_ids": [], "settled_ids": []}},
 }
 
 

@@ -43,24 +43,34 @@ class TestNormalize:
         assert out["fence_schema_version"] == FENCE_SCHEMA_VERSION == 2
 
     @pytest.mark.parametrize(
-        "counts,status",
+        "change,status",
         [
-            ({"dropped": 1}, "blocking"),
-            ({"dropped": 1, "open": -1}, "blocking"),
-            ({"dropped": True, "open": 0}, "blocking"),
-            ({"dropped": 1, "open": 0, "files": ["a.py"]}, "blocking"),
-            ([1, 0], "blocking"),
-            ({"dropped": 0, "open": 1}, "clean"),
+            ({"open": None}, "blocking"),
+            ({"open": -1}, "blocking"),
+            ({"dropped": True}, "blocking"),
+            ({"files": ["a.py"]}, "blocking"),
+            ({"open_ids": []}, "blocking"),
+            ({"open_ids": ["wh-nothex000000"]}, "blocking"),
+            ({"settled_ids": None}, "blocking"),
+            ({"settled_ids": ["wh-0123456789ab"]}, "blocking"),
+            ({"settled_ids": ["wh-" + "1" * 12] * 2}, "blocking"),
+            ({}, "clean"),
         ],
-        ids=["a-count-missing", "negative", "not-an-integer", "another-key", "not-an-object",
-             "open-on-clean"],
+        ids=["a-count-missing", "negative", "not-an-integer", "another-key", "an-id-missing",
+             "a-malformed-id", "no-settled-list", "settles-its-own", "an-id-twice", "open-on-clean"],
     )
-    def test_malformed_withheld_counts_are_refused(self, counts, status):
+    def test_a_malformed_withheld_object_is_refused(self, change, status):
+        good = {"dropped": 0, "open": 1, "open_ids": ["wh-0123456789ab"], "settled_ids": []}
         with pytest.raises(ValueError):
-            _normalize({"withheld": counts}, status=status)
+            _normalize({"withheld": {**good, **change}}, status=status)
 
-    def test_withheld_counts_that_are_both_zero_are_left_out(self):
-        assert _normalize({"withheld": {"dropped": 0, "open": 0}}) == {}
+    def test_a_withheld_object_that_holds_nothing_is_left_out(self):
+        empty = {"dropped": 0, "open": 0, "open_ids": [], "settled_ids": []}
+        assert _normalize({"withheld": empty}) == {}
+        settled = {**empty, "settled_ids": ["wh-0123456789ab"]}
+        assert _normalize({"withheld": settled}, status="clean") == {
+            "withheld": settled, "fence_schema_version": 11,
+        }
 
     def test_all_four_fields_round_trip(self):
         out = _normalize(

@@ -450,7 +450,8 @@ def test_a_ruling_that_clears_every_listed_finding_does_not_clear_one_withheld_a
     repo, use_registry, capsys
 ):
     use_registry([ruling(kind="false_positive")])
-    fence = _fence("BLOCKED", findings=[_finding()], withheld={"dropped": 0, "open": 1})
+    withheld = {"dropped": 0, "open": 1, "open_ids": ["wh-0123456789ab"], "settled_ids": []}
+    fence = _fence("BLOCKED", findings=[_finding()], withheld=withheld)
 
     run = _gate(sorted(PLATFORMS)[0], [_comment(1, fence)], repo, capsys)
 

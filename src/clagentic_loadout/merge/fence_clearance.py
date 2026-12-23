@@ -36,10 +36,16 @@ one the old way refused:
 A clearance never reaches another role's fence (fences are read per role, by the
 platform's login), another head's, or a finding that is not listed as held open.
 It is not a ``by_design`` ruling and creates no disposition.
+
+SETTLING. A candidate withheld as open is in no list; a later fence of the same
+role at the same head settles it by its id (``withheld.settled_ids``). The
+settling step works out, before any check below or at the gate, which ids of each
+fence no later fence settles. Only those still count against the fence.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -98,6 +104,82 @@ class SupersededFence:
             f"{' '.join(item.evidence.split())}"
             for item in self.clearances
         ]
+
+
+@dataclass(frozen=True)
+class Settlement:
+    """One candidate withheld as open and the later fence that settled it."""
+
+    withheld_id: str
+    withheld_in: Any
+    settled_in: Any
+
+
+def open_withheld(
+    fences: Sequence[ReviewerVerdict],
+) -> tuple[list[tuple[ReviewerVerdict, str]], list[Settlement]]:
+    """For *fences* of one role at one head, oldest first: each
+    ``(fence, id)`` withheld as open that no later fence settles, and the ones a
+    later fence does settle. An id settled in the same or an earlier fence stays
+    open."""
+    still_open: list[tuple[ReviewerVerdict, str]] = []
+    settlements: list[Settlement] = []
+    for index, fence in enumerate(fences):
+        for withheld_id in fence.state.withheld_ids:
+            settled_by = next(
+                (
+                    later
+                    for later in fences[index + 1 :]
+                    if withheld_id in later.state.withheld_settled
+                ),
+                None,
+            )
+            if settled_by is None:
+                still_open.append((fence, withheld_id))
+            else:
+                settlements.append(
+                    Settlement(withheld_id, fence.comment_id, settled_by.comment_id)
+                )
+    return still_open, settlements
+
+
+def settle_withheld(
+    head_fences: Sequence[ReviewerVerdict],
+) -> tuple[tuple[ReviewerVerdict, ...], tuple[Settlement, ...]]:
+    """*head_fences* (newest first, as merge.fence_union.collect_head_fences
+    returns them), each counting only the withheld candidates that are still
+    open, and what was settled. The count comes down by the settled ids alone,
+    so a count with no id to settle it stands."""
+    _, settlements = open_withheld(list(reversed(head_fences)))
+    settled = {(item.withheld_in, item.withheld_id) for item in settlements}
+    out: list[ReviewerVerdict] = []
+    for fence in head_fences:
+        state = fence.state
+        remaining = tuple(i for i in state.withheld_ids if (fence.comment_id, i) not in settled)
+        gone = len(state.withheld_ids) - len(remaining)
+        if gone:
+            left = state.withheld_open - gone
+            fence = dataclasses.replace(
+                fence,
+                state=dataclasses.replace(
+                    state,
+                    withheld_open=left,
+                    withheld_ids=remaining,
+                    withheld_released=left == 0,
+                ),
+            )
+        out.append(fence)
+    return tuple(out), tuple(settlements)
+
+
+def settled_line(reviewer_name: str, settlements: Sequence[Settlement]) -> str:
+    """One line for what a role settled at the head: the number, each id and the
+    comment that settled it. Numbers and ids only."""
+    listed = ", ".join(f"{item.withheld_id} by comment #{item.settled_in}" for item in settlements)
+    return (
+        f"{reviewer_name.upper()}: {len(settlements)} candidate(s) withheld as open were settled "
+        f"at this head: {listed}"
+    )
 
 
 def _nonblank(value: Any) -> bool:
@@ -332,10 +414,14 @@ __all__ = [
     "SOURCE_CLAIM",
     "SOURCE_DROPPED",
     "Clearance",
+    "Settlement",
     "SupersededFence",
     "apply_clearances",
     "clearances_in",
     "open_findings",
+    "open_withheld",
     "read_clearance_policy",
+    "settle_withheld",
+    "settled_line",
     "supersede_at_gate",
 ]

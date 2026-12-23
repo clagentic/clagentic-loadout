@@ -140,6 +140,7 @@ def build_attestation_body(
     removed_behaviour: "list[str] | tuple[str, ...] | None" = None,
     criterion_evidence: "list[str] | tuple[str, ...] | None" = None,
     unproven_drops: "list[str] | tuple[str, ...]" = (),
+    settled_withheld: "list[str] | tuple[str, ...]" = (),
     identity_provider: str | None = None,
     self_declared: bool | None = None,
     detached_pre_checks: "list[str] | tuple[str, ...]" = (),
@@ -214,6 +215,10 @@ def build_attestation_body(
         unproven (reviewer, file:line:rule_id, the revision it was read at or its
         absence), from merge.unproven_drops. Rendered as an `Unproven drops` row;
         report only, it changes no gate. Omitted when empty.
+      - `settled_withheld`: one line per role that settled, at the gated head,
+        candidates it had withheld as open, from merge.fence_clearance.settled_line:
+        the number, ids and comments only. Rendered as a `Settled withheld
+        candidates` row. Omitted when empty.
       - `identity_provider`, `self_declared`: which identity provider vouched for
         the merging actor (`legacy` when no provider is configured) and whether
         nothing outside the process vouched for it. Rendered as `Identity
@@ -275,6 +280,13 @@ def build_attestation_body(
     if unproven_drops:
         rows.append(
             ("Unproven drops", "<br>".join(_escape_table_cell(line) for line in unproven_drops))
+        )
+    if settled_withheld:
+        rows.append(
+            (
+                "Settled withheld candidates",
+                "<br>".join(_escape_table_cell(line) for line in settled_withheld),
+            )
         )
     if detached_pre_checks:
         rows.append(

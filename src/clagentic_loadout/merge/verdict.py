@@ -452,13 +452,15 @@ def build_findings_verdict_body(
     resolved_by_caller = [e for e in evidence.get(KEY_RESOLVED, []) if e["by"] == RESOLVED_BY_CALLER]
 
     withheld = evidence.get(KEY_WITHHELD)
+    hidden = withheld["dropped"] + withheld["open"] if withheld else 0
+    settled = len(withheld["settled_ids"]) if withheld else 0
 
     status_label = "clean" if review_status == "clean" else "blocking"
     counts = f"{len(findings)} finding(s)"
     if dropped:
         counts += f", {len(dropped)} dropped"
-    if withheld:
-        counts += f", {sum(withheld.values())} withheld"
+    if hidden:
+        counts += f", {hidden} withheld"
     if resolved_by_reviewer or resolved_by_caller:
         counts += f", {len(resolved_by_reviewer) + len(resolved_by_caller)} resolved"
     lines = [f"{reviewer.upper()} — {status_label} ({counts})"]
@@ -501,13 +503,16 @@ def build_findings_verdict_body(
                 f"- {entry['file']}:{entry['line']} [{entry['rule_id']}] "
                 f"{entry['message']} (reason: {entry['reason']}){mark}"
             )
-    if withheld:
-        # The counts are all the comment says about a withheld candidate.
+    # The numbers are all the comment's text says about a withheld candidate.
+    if hidden:
         lines.append("")
         lines.append(
-            f"Withheld candidates: {sum(withheld.values())} ({withheld['dropped']} dropped, "
+            f"Withheld candidates: {hidden} ({withheld['dropped']} dropped, "
             f"{withheld['open']} open); not shown here."
         )
+    if settled:
+        lines.append("")
+        lines.append(f"Settled: {settled} candidate(s) withheld as open earlier at this head.")
     if outside_range:
         lines.append("")
         lines.append(

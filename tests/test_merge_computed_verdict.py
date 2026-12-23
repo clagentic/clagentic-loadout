@@ -588,14 +588,24 @@ class TestRecordedBlocksMatchedIndividually:
         assert len(unmatched_recorded_blocks([self._block_entry()], computed, evaluated)) == 1
 
 
-_WITHHELD_OPEN = {"dropped": 0, "open": 1}
+FIRST, SECOND = "wh-" + "1" * 12, "wh-" + "2" * 12
+
+
+def _withheld(*opened, dropped=0, settled=()) -> dict:
+    return {
+        "dropped": dropped, "open": len(opened), "open_ids": list(opened),
+        "settled_ids": list(settled),
+    }
+
+
+_WITHHELD_OPEN = _withheld(FIRST)
 
 
 def _clean_fence_that_withholds_open() -> str:
     """A CLEAN fence with a clean status that withholds one as open, which the
     builder refuses to make, so it is written by hand."""
-    body = _fence("CLEAN", findings=[], withheld={"dropped": 1, "open": 0})
-    return body.replace('"open": 0', '"open": 1')
+    body = _fence("CLEAN", findings=[], withheld=_withheld(dropped=1))
+    return body.replace('"open": 0, "open_ids": []', f'"open": 1, "open_ids": ["{FIRST}"]')
 
 
 #: (id, fence, gate keys, dispositions at the base). Without the number each of
@@ -625,6 +635,7 @@ def test_a_fence_that_withholds_one_as_open_refuses_whatever_else_would_clear_it
 
     assert run.code == verb.EXIT_GATE_RESULT_BLOCKED, run.err
     assert "comment #1" in run.err and "withholds 1 candidate(s) as open" in run.err
+    assert FIRST in run.err
 
 
 def test_a_later_head_that_withholds_nothing_as_open_is_not_refused_for_the_earlier_one(
@@ -632,8 +643,83 @@ def test_a_later_head_that_withholds_nothing_as_open_is_not_refused_for_the_earl
 ):
     repo = _repo(tmp_path)
     earlier = _fence("BLOCKED", findings=[], head=OTHER_HEAD, withheld=_WITHHELD_OPEN, opened=[])
-    later = _fence("CLEAN", findings=[], withheld={"dropped": 1, "open": 0})
+    later = _fence("CLEAN", findings=[], withheld=_withheld(dropped=1))
 
     run = _merge([_comment(1, earlier), _comment(2, later)], repo, capsys)
 
     assert run.code == verb.EXIT_OK, run.err
+
+
+def _holding(*opened, findings=()):
+    return _fence("BLOCKED", findings=list(findings), withheld=_withheld(*opened),
+                  opened=_open_entries(list(findings)))
+
+
+def _settling(*settled, **more):
+    return _fence("CLEAN", findings=[], withheld=_withheld(settled=settled), **more)
+
+
+#: (id, comments oldest first, what is left unsettled). A comment given as a
+#: pair is posted by another reviewer's login.
+UNSETTLED_ROWS = [
+    ("one-of-two-settled", lambda: [_holding(FIRST, SECOND), _settling(FIRST)], (SECOND,)),
+    ("a-later-verdict-says-nothing", lambda: [_holding(FIRST), _fence("CLEAN", findings=[])],
+     (FIRST,)),
+    ("settled-by-an-earlier-comment",
+     lambda: [_settling(FIRST), _holding(FIRST), _fence("CLEAN", findings=[])], (FIRST,)),
+    ("settled-at-another-head",
+     lambda: [_holding(FIRST), _settling(FIRST, head=OTHER_HEAD), _fence("CLEAN", findings=[])],
+     (FIRST,)),
+    ("settled-under-another-login",
+     lambda: [_holding(FIRST), ("another-login", _settling(FIRST))], (FIRST,)),
+    ("withheld-again-after-it-was-settled",
+     lambda: [_holding(FIRST), _settling(FIRST), _holding(SECOND)], (SECOND,)),
+]
+
+
+def _posted(comments):
+    return [
+        {**_comment(n, body[1]), "user": {"login": body[0]}} if isinstance(body, tuple)
+        else _comment(n, body)
+        for n, body in enumerate(comments, start=1)
+    ]
+
+
+@pytest.mark.parametrize(
+    "comments,left", [r[1:] for r in UNSETTLED_ROWS], ids=[r[0] for r in UNSETTLED_ROWS]
+)
+def test_the_gate_refuses_for_what_no_later_verdict_settles(tmp_path, capsys, comments, left):
+    run = _merge(_posted(comments()), _repo(tmp_path), capsys)
+
+    assert run.code == verb.EXIT_GATE_RESULT_BLOCKED, run.err
+    assert f"withholds {len(left)} candidate(s) as open" in run.err
+    assert f"(ids: {', '.join(left)})" in run.err
+
+
+#: (id, comments, dispositions, the gate passes)
+SETTLED_ROWS = [
+    ("nothing-listed", lambda: [_holding(FIRST), _settling(FIRST)], None, True),
+    ("settled-over-two-verdicts",
+     lambda: [_holding(FIRST, SECOND), _settling(FIRST), _settling(SECOND)], None, True),
+    ("a-listed-finding-stays",
+     lambda: [_holding(FIRST, findings=[_finding()]), _settling(FIRST)], None, False),
+    ("a-listed-finding-and-its-disposition",
+     lambda: [_holding(FIRST, findings=[_finding()]), _settling(FIRST)], _disposition_file(), True),
+]
+
+
+@pytest.mark.parametrize(
+    "comments,dispositions,passes", [r[1:] for r in SETTLED_ROWS], ids=[r[0] for r in SETTLED_ROWS]
+)
+def test_a_verdict_whose_withheld_ids_are_settled_is_judged_as_if_it_had_none(
+    tmp_path, capsys, comments, dispositions, passes
+):
+    run = _merge(_posted(comments()), _repo(tmp_path, dispositions=dispositions), capsys)
+
+    expected = verb.EXIT_OK if passes else verb.EXIT_GATE_RESULT_BLOCKED
+    assert run.code == expected, run.err
+    assert "withholds" not in run.err and f"{FIRST} by comment #2" in run.err
+    if passes:
+        result = json.loads(run.out.strip().splitlines()[-1])
+        assert FIRST in result["settled_withheld"][0]
+        assert "Settled withheld candidates" in run.posted[-1] and FIRST in run.posted[-1]

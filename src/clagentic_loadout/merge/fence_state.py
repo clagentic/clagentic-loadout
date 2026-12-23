@@ -83,14 +83,18 @@ fence_schema_version 3 fence adds:
                                          both
 
 WITHHELD field records candidates the reviewer kept out of the comment, and is
-what a fence_schema_version 11 fence adds. It holds two counts and nothing else:
+what a fence_schema_version 11 fence adds. It holds counts and ids, nothing else:
 
-  withheld          {dropped, open}      how many candidates were withheld as
-                                         ruled out, and how many as held to be
-                                         real. A merge gate refuses a fence whose
-                                         open count is not zero.
+  withheld          {dropped, open, open_ids, settled_ids}
+                                         how many candidates were withheld as
+                                         ruled out and as held to be real, one
+                                         random id for each held to be real, and
+                                         the ids of earlier ones this verdict
+                                         settles. A merge gate refuses while an
+                                         id of a fence is settled by no later
+                                         fence of the same role at the same head.
 
-It is left out when both are zero.
+It is left out when it would hold nothing.
 
 They are present together or not at all (policy_base_sha excepted). A fence at
 version 1 or 2 carries none of them and reads as NOT EVALUATED: its
@@ -196,7 +200,7 @@ PASSES_FENCE_SCHEMA_VERSION = 9
 #: neither stamps what it always did.
 DROPPED_READ_FENCE_SCHEMA_VERSION = 10
 
-#: Version stamped on a fence that carries the withheld counts. A superset of
+#: Version stamped on a fence that carries the withheld object. A superset of
 #: version 10: a reader below it refuses the unknown key, so it cannot read a
 #: verdict that holds a withheld candidate open as one that holds nothing.
 WITHHELD_FENCE_SCHEMA_VERSION = 11
@@ -250,6 +254,12 @@ KEY_WITHHELD = "withheld"
 WITHHELD_DROPPED = "dropped"
 WITHHELD_OPEN = "open"
 WITHHELD_STATES = (WITHHELD_DROPPED, WITHHELD_OPEN)
+#: The ids of the candidates a fence withholds as open, and of those it settles.
+WITHHELD_OPEN_IDS = "open_ids"
+WITHHELD_SETTLED_IDS = "settled_ids"
+WITHHELD_ID_PREFIX = "wh-"
+#: An id is random (review.withheld makes it) and states nothing of a candidate.
+_WITHHELD_ID_RE = re.compile(rf"\A{WITHHELD_ID_PREFIX}[0-9a-f]{{12}}\Z")
 KEY_OUTSIDE_RANGE = "outside_range"
 KEY_RANGE = "range"
 KEY_ENGINES = "engines"
@@ -391,8 +401,15 @@ class FindingsState:
     #: to find the spec for a notice; the gate never reads it.
     spec_hash: str | None = None
     #: How many candidates the reviewer withheld as open: counted against the
-    #: verdict and not shown. The merge gate refuses on any.
+    #: verdict and not shown. The merge gate refuses on any. The gate's settling
+    #: step (merge.fence_clearance) takes off those a later fence settles.
     withheld_open: int = 0
+    #: The ids of those withheld as open, and the ids this verdict settles.
+    withheld_ids: tuple[str, ...] = ()
+    withheld_settled: tuple[str, ...] = ()
+    #: Set by the settling step alone: this fence withheld one or more as open
+    #: and every one of them is settled.
+    withheld_released: bool = False
 
     @property
     def evaluated(self) -> bool:
@@ -653,14 +670,40 @@ def _normalize_stability(value: Any) -> dict[str, Any]:
     return {KEY_PASSES_TOTAL: total, KEY_STABLE: value[KEY_STABLE], KEY_SEEN_IN_SOME_PASSES: partial}
 
 
-def _normalize_withheld(value: Any) -> dict[str, int]:
+def _withheld_ids(value: Any, where: str) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError(f"{where} must be a JSON array, got {type(value).__name__}")
+    for item in value:
+        if not isinstance(item, str) or not _WITHHELD_ID_RE.match(item):
+            raise ValueError(f"{where} holds {item!r}, which is not a withheld id")
+    if len(set(value)) != len(value):
+        raise ValueError(f"{where} lists an id twice")
+    return list(value)
+
+
+def _normalize_withheld(value: Any) -> dict[str, Any]:
     if not isinstance(value, Mapping):
         raise ValueError(f"{KEY_WITHHELD} must be a JSON object, got {type(value).__name__}")
-    _exact_keys(value, WITHHELD_STATES, KEY_WITHHELD)
-    return {
+    _exact_keys(value, (*WITHHELD_STATES, WITHHELD_OPEN_IDS, WITHHELD_SETTLED_IDS), KEY_WITHHELD)
+    out: dict[str, Any] = {
         state: _count(value.get(state), f"{KEY_WITHHELD}.{state}", at_least=0)
         for state in WITHHELD_STATES
     }
+    for key in (WITHHELD_OPEN_IDS, WITHHELD_SETTLED_IDS):
+        out[key] = _withheld_ids(value.get(key), f"{KEY_WITHHELD}.{key}")
+    if len(out[WITHHELD_OPEN_IDS]) != out[WITHHELD_OPEN]:
+        raise ValueError(
+            f"{KEY_WITHHELD}.{WITHHELD_OPEN_IDS} must hold one id for each of the "
+            f"{out[WITHHELD_OPEN]} withheld as open"
+        )
+    if set(out[WITHHELD_OPEN_IDS]) & set(out[WITHHELD_SETTLED_IDS]):
+        raise ValueError(f"{KEY_WITHHELD} both withholds and settles an id")
+    return out
+
+
+def holds_withheld(value: Mapping[str, Any]) -> bool:
+    """Whether a withheld object says anything; one that does not is left out."""
+    return any(value.values())
 
 
 def normalize_findings_state(
@@ -821,14 +864,14 @@ def normalize_findings_state(
     if any(key in entry for entry in out.get(KEY_DROPPED, ()) for key in DROPPED_READ_KEYS):
         out[KEY_FENCE_SCHEMA_VERSION] = DROPPED_READ_FENCE_SCHEMA_VERSION
     if KEY_WITHHELD in raw:
-        counts = _normalize_withheld(raw[KEY_WITHHELD])
-        if counts[WITHHELD_OPEN] and review_status == "clean":
+        withheld = _normalize_withheld(raw[KEY_WITHHELD])
+        if withheld[WITHHELD_OPEN] and review_status == "clean":
             raise ValueError(
-                f"{KEY_WITHHELD} holds {counts[WITHHELD_OPEN]} candidate(s) open on a clean "
+                f"{KEY_WITHHELD} holds {withheld[WITHHELD_OPEN]} candidate(s) open on a clean "
                 "verdict; a verdict that holds one open is blocking"
             )
-        if any(counts.values()):
-            out[KEY_WITHHELD] = counts
+        if holds_withheld(withheld):
+            out[KEY_WITHHELD] = withheld
             out[KEY_FENCE_SCHEMA_VERSION] = WITHHELD_FENCE_SCHEMA_VERSION
     return out
 
@@ -1168,13 +1211,30 @@ def state_from_fence(data: Mapping[str, Any]) -> FindingsState:
             if isinstance(data.get(KEY_SPEC_HASH), str) and _SPEC_HASH_RE.match(data[KEY_SPEC_HASH])
             else None
         ),
-        withheld_open=_withheld_open(data.get(KEY_WITHHELD)),
+        **_withheld_fields(data.get(KEY_WITHHELD)),
     )
 
 
-def _withheld_open(value: Any) -> int:
-    count = value.get(WITHHELD_OPEN) if isinstance(value, Mapping) else None
-    return int(count) if isinstance(count, (int, float)) and count > 0 else 0
+def _withheld_fields(value: Any) -> dict[str, Any]:
+    """The withheld fields of a fence. A fence read without its schema check is
+    read for what is well formed; a count stands whatever its ids are."""
+    if not isinstance(value, Mapping):
+        return {}
+    count = value.get(WITHHELD_OPEN)
+
+    def ids(key: str) -> tuple[str, ...]:
+        listed = value.get(key)
+        return tuple(
+            item
+            for item in (listed if isinstance(listed, list) else ())
+            if isinstance(item, str) and _WITHHELD_ID_RE.match(item)
+        )
+
+    return {
+        "withheld_open": int(count) if isinstance(count, (int, float)) and count > 0 else 0,
+        "withheld_ids": ids(WITHHELD_OPEN_IDS),
+        "withheld_settled": ids(WITHHELD_SETTLED_IDS),
+    }
 
 
 def _resolved_ids(state: FindingsState) -> set[str]:
@@ -1336,8 +1396,12 @@ __all__ = [
     "KEY_WITHHELD",
     "WITHHELD_DROPPED",
     "WITHHELD_FENCE_SCHEMA_VERSION",
+    "WITHHELD_ID_PREFIX",
     "WITHHELD_OPEN",
+    "WITHHELD_OPEN_IDS",
+    "WITHHELD_SETTLED_IDS",
     "WITHHELD_STATES",
+    "holds_withheld",
     "KEY_DROPPED",
     "KEY_PROVEN",
     "KEY_READ_AT",

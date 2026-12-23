@@ -561,7 +561,11 @@ from clagentic_loadout.merge.errors import (
     VerdictScannerFailedError,
     VerdictStaleError,
 )
-from clagentic_loadout.merge.fence_clearance import supersede_at_gate
+from clagentic_loadout.merge.fence_clearance import (
+    settle_withheld,
+    settled_line,
+    supersede_at_gate,
+)
 from clagentic_loadout.merge.fence_union import collect_head_fences
 from clagentic_loadout.merge.gate_evaluation import GateEvaluation, evaluate_at_gate
 from clagentic_loadout.merge.merge_readback import verify_merge_landed
@@ -1851,6 +1855,8 @@ def _run(
     # Dropped candidates whose read revision a passing fence marks unproven, named
     # in the merge output and the attestation; report only, no gate reads it.
     unproven_drops: list[str] = []
+    # Candidates withheld as open that a later verdict settled, one line a role.
+    settled_withheld: list[str] = []
     # Records read from fences the checks below accepted at the exact head, for a
     # verdict posted before verdict records existed (verdict_record.reader).
     fence_records: dict[str, list[VerdictRecord]] = {}
@@ -2032,6 +2038,13 @@ def _run(
                         comments, bot_login, args.pr_number, owner, repo
                     ),
                 )
+                # Before every check: a candidate withheld as open counts only
+                # while no later fence of the role at this head settles it.
+                head_fences, settlements = settle_withheld(head_fences)
+                if settlements:
+                    line = settled_line(reviewer_name, settlements)
+                    settled_withheld.append(line)
+                    print(f"merge: NOTICE -- {line}", file=sys.stderr)
                 # An earlier blocking fence the same role answered with an
                 # evidence-bearing clearance at this head, for a finding the
                 # base-branch policy classes as process record, no longer has
@@ -2656,6 +2669,8 @@ def _run(
             print(f"merge: report-only -- verdict {gate_evaluation.attestation_line()}")
             if gate_evaluation.docs_only_waiver is not None:
                 print(f"merge: report-only -- waiver {gate_evaluation.docs_only_waiver}")
+        for settled in settled_withheld:
+            print(f"merge: report-only -- {settled}")
         for unproven_line in unproven_drops:
             print(f"merge: report-only -- {unproven_line}")
         print(
@@ -2785,6 +2800,7 @@ def _run(
         removed_behaviour=list(removed_notices.attestation),
         criterion_evidence=list(criterion_evidence.lines),
         unproven_drops=unproven_drops,
+        settled_withheld=settled_withheld,
         identity_provider=provider_fields(attested_identity)["provider"],
         self_declared=provider_fields(attested_identity)["self_declared"],
         detached_pre_checks=detached_attestation_lines,
@@ -2837,6 +2853,7 @@ def _run(
         ),
         **({"removed_undisposed": list(removed_notices.undisposed)} if removed_notices.undisposed else {}),
         **({"unproven_drops": list(unproven_drops)} if unproven_drops else {}),
+        **({"settled_withheld": list(settled_withheld)} if settled_withheld else {}),
         "install_channel": channel.name,
         "install_channel_source": channel.source,
         **({"install_channel_forced": True} if channel.forced else {}),
