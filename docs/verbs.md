@@ -1833,6 +1833,10 @@ verified comment cannot be taken back, so the evidence outcome never changes `po
 **Where evidence lives.** The root is, in order: `CLAGENTIC_LOADOUT_REVIEW_EVIDENCE_DIR`,
 the user-level `review_evidence.dir` setting, then `<user config root>/state/review-evidence`;
 the permission rule is that of the review records store. Nothing prunes the store.
+**Who can read what.** When the review withheld or settled a candidate, every file of the kept
+set is mode `0600` from its creation, also when it replaces an earlier set, so only the user
+that wrote it can read it; the set of any other review is mode `0644`. `keep-evidence` follows
+the review record in the same way.
 
 **Reject reason file.** The staged `reject_justification` input (`stage-inputs
 --reject-justification-file <path>`) is read as UTF-8, one trailing newline is removed, and
@@ -3139,8 +3143,8 @@ own writer and refusals, and no listing or lookup of records takes it for a reco
 that cannot be written is reported in the `post` result (`companion`) and on stderr, changes no
 exit code, and the record says so; the `post` result holds the full text in any case.
 `loadout-review open` reads it, and without it, or without the right to read it, lists the id
-and says why. The review evidence store, which keeps the files a review was built from, is a
-different store with its own modes.
+and says why. The files the review evidence store keeps for such a review are owner-only too
+(see "Where evidence lives" above).
 
 **Where records live.** One file per record, `<root>/<head sha>/<comment id>.json`,
 in the shared head-keyed store: written atomically, readable by every user on the

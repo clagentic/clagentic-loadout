@@ -22,6 +22,7 @@ from typing import Any
 from clagentic_loadout._version import get_version
 from clagentic_loadout.artifact_store import StoreError
 from clagentic_loadout.identity.delivery import add_identity_dir_argument
+from clagentic_loadout.review.atomic_io import PRIVATE_FILE_MODE
 from clagentic_loadout.verdict_record.record import is_full_sha
 from clagentic_loadout.verdict_record.review_evidence import (
     describe_files,
@@ -149,7 +150,9 @@ def read_files(paths: list[str]) -> dict[str, bytes]:
 
 def _comment_id(
     args: argparse.Namespace, repo: str, caller: str, config_root
-) -> tuple[str, str]:
+) -> tuple[str, str, bool]:
+    """The comment to keep under, where its id came from, and whether its record
+    states that the review withheld or settled a candidate."""
     if args.comment_id is not None and COMMENT_ID_RE.match(args.comment_id) is None:
         raise Refused(f"--comment-id must be decimal digits, got {args.comment_id!r}")
     root = review_records_root(config_root=config_root)
@@ -163,14 +166,15 @@ def _comment_id(
                 f"no review record under {str(root)!r} for repo {repo!r}, pr {args.pr}, role "
                 f"{caller!r} at head {args.head_sha}; post the review first"
             )
-        return records[0]["comment_id"], "review record"
-    if args.comment_id not in {record["comment_id"] for record in records}:
+        return records[0]["comment_id"], "review record", "withheld" in records[0]
+    matching = [record for record in records if record["comment_id"] == args.comment_id]
+    if not matching:
         raise Refused(
             f"--comment-id {args.comment_id!r} is not on a review record of caller {caller!r} "
             f"for repo {repo!r}, pr {args.pr} at head {args.head_sha} under {str(root)!r}; "
             f"evidence is kept only for a review this caller posted"
         )
-    return args.comment_id, "argument"
+    return args.comment_id, "argument", any("withheld" in record for record in matching)
 
 
 def run_keep_evidence(args: argparse.Namespace, *, caller: str, config_root=None) -> int:
@@ -184,9 +188,10 @@ def run_keep_evidence(args: argparse.Namespace, *, caller: str, config_root=None
                 f"kept only for the caller's own reviews"
             )
         files = read_files(args.files)
-        comment_id, source = _comment_id(args, repo, caller, config_root)
+        comment_id, source, private = _comment_id(args, repo, caller, config_root)
+        mode = {"mode": PRIVATE_FILE_MODE} if private else {}
         directory = keep_files(
-            review_evidence_root(config_root=config_root), args.head_sha, comment_id, files
+            review_evidence_root(config_root=config_root), args.head_sha, comment_id, files, **mode
         )
     except (Refused, StoreError) as exc:
         return refuse(str(exc))

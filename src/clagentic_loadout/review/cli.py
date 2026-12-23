@@ -2387,6 +2387,7 @@ def _post_staged(
         evidence_root=review_evidence_root(config_root=config_root),
         head_sha=head_sha,
         comment_id=str(posted["verified_id"]),
+        private=holds_private,
     )
     if guidance is not None:
         result[KEY_GUIDANCE] = {

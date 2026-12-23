@@ -29,6 +29,7 @@ from urllib.parse import quote
 from clagentic_loadout._version import get_version
 from clagentic_loadout.artifact_store import StoreError
 from clagentic_loadout.identity.delivery import add_identity_dir_argument
+from clagentic_loadout.review.atomic_io import PRIVATE_FILE_MODE
 from clagentic_loadout.review.keep_evidence_verb import (
     EXIT_OK,
     EXIT_REFUSED,
@@ -229,12 +230,13 @@ def _remove_set(dir_fd: int, directory: Path, names: list[str]) -> bool:
 
 
 def keep_staged_evidence(
-    directory: Path, *, evidence_root: Path, head_sha: str, comment_id: str
+    directory: Path, *, evidence_root: Path, head_sha: str, comment_id: str, private: bool = False
 ) -> dict[str, Any]:
     """Move the set staged at *directory* into the review evidence store under
     *comment_id*, and return the ``evidence`` report of the post result: kept,
     none_staged (nothing is staged), or not_kept with the entry and the check it failed.
     All or nothing: a failed check keeps nothing and leaves the staged set in place.
+    With *private* every kept file is owner only.
     Never raises, so the evidence outcome cannot change the post's exit code."""
     uid = os.geteuid()
     try:
@@ -253,7 +255,8 @@ def keep_staged_evidence(
         except OSError as exc:
             return _not_kept(str(directory), f"cannot be listed (errno {exc.errno})")
         try:
-            kept = keep_files(evidence_root, head_sha, comment_id, files)
+            mode = {"mode": PRIVATE_FILE_MODE} if private else {}
+            kept = keep_files(evidence_root, head_sha, comment_id, files, **mode)
         except StoreError as exc:
             return _not_kept(str(evidence_root), f"evidence store refused the set: {exc}")
         return {
