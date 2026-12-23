@@ -2,15 +2,15 @@
 
 A reviewer's judgement of its candidates is a records file or inline --record
 arguments (review.drop_records):
-which findings and scanner hits it drops and why, which findings it adds, and in a spec review the tag of
-each kept finding, the coverage of each criterion and, optionally, a rejection of
+which findings and scanner hits it drops and why, which findings it adds, and, in
+a spec review, the tag of each kept finding, the coverage of each criterion and, optionally, a rejection of
 the docs-only justification. `apply-drops` turns it into the files `post` reads:
 the judged findings, the dropped entries, the coverage and the rejection reason.
 A withheld candidate leaves the judged findings like a dropped one but never
 enters the dropped entries: it is written in full to an output of its own, and the
 judged findings document states the digest of that file, so a withhold record needs
 a findings document and not a bare array. A document that states one takes no
-further record. The withheld file, and a records file that holds a withhold
+further pass. The withheld file, and a records file that holds a withhold
 record, are readable by their owner only.
 
 An added finding follows the kept ones in the judged findings, with its facts and
@@ -238,10 +238,6 @@ def _added_findings(records: Records) -> list[dict[str, Any]]:
     ]
 
 
-def _collapsed_listing(entries: Any) -> dict[str, set[str] | None]:
-    return messages_by_id(entries, form=_one_line)
-
-
 def _check_added(
     records: Records,
     added: list[dict[str, Any]],
@@ -252,7 +248,7 @@ def _check_added(
     out every finding equal to a dropped or withheld candidate, and lets a scanner
     hit stand for its place. Two equal adds are merged into one."""
     scanner_places = {candidate_id(_hit_source(hit)) for hit in hits}
-    listed = _collapsed_listing(removed)
+    listed = messages_by_id(removed, form=_one_line)
     seen: dict[str, set[str]] = {}
     for add, finding in zip(records.adds, added):
         where = records.at(add.line)
