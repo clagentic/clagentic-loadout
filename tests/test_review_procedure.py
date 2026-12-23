@@ -5,7 +5,9 @@ points of the verbs they name, with no stub of any of them."""
 from __future__ import annotations
 
 import json
+import os
 import shlex
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -583,12 +585,23 @@ def _assert_only_the_number(world, result, state) -> str:
     )
     assert line in body and ", 1 withheld" in body.splitlines()[0]
     fence = merge_verdict.parse_verdict_block(body)
-    assert fence["withheld"] == counts and fence["fence_schema_version"] == 11
+    opened = [e["withheld_id"] for e in result["withheld"] if e["state"] == "open"]
+    assert fence["withheld"] == {**counts, "open_ids": opened, "settled_ids": []}
+    assert fence["fence_schema_version"] == 11
     assert result["withheld_counts"] == counts
     assert result["withheld"][0]["message"] == PRIVATE["message"]
     assert result["withheld"][0]["reason"] == "zqreason"
-    record = load_review_record(review_records_root(), str(result["verified_id"]))
-    assert record["withheld"] == result["withheld"]
+    # The record every user can read states numbers and ids; the text is in the
+    # companion beside it, which its owner alone can read.
+    root = review_records_root()
+    record = load_review_record(root, str(result["verified_id"]))
+    head = record["head_sha"]
+    assert record["withheld"] == {**fence["withheld"], "companion": {"written": True}}
+    public = (root / head / f"{result['verified_id']}.json").read_text(encoding="utf-8")
+    assert [text for text in PRIVATE_TEXTS if text in public] == []
+    companion = root / head / f"{result['verified_id']}.private.json"
+    assert stat.S_IMODE(companion.stat().st_mode) == 0o600
+    assert json.loads(companion.read_text(encoding="utf-8"))["withheld"] == result["withheld"]
     return body
 
 
@@ -608,26 +621,35 @@ def test_a_candidate_withheld_as_dropped_is_only_a_number_in_the_posted_body(
     _assert_only_the_number(world, result, "dropped")
 
 
-def _merge_at(world, tmp_path, capsys, head: str) -> tuple[int, str]:
-    """`loadout-merge` over the comments the review host holds, at *head*."""
-    root = tmp_path / "gate"
-    root.mkdir()
-    repo = gate_repo(root)
+def _merge_at(world, tmp_path, capsys, head: str, *mode: str) -> tuple[int, str]:
+    """`loadout-merge` over the comments the review host holds, at *head*. The
+    text returned is everything it printed and posted."""
+    root = tmp_path / f"gate{len(mode)}"
+    root.mkdir(exist_ok=True)
+    repo = root / "repo" if (root / "repo").is_dir() else gate_repo(root)
+    merge_posts: list[str] = []
     info = {
         "head": {"sha": head}, "title": "feat: x",
         "base": {"ref": "main", "sha": tip(repo), "repo": {"private": True}},
     }
+    inner = make_opener(pr_info=info, comments=world.host.comments)
+
+    def opener(req, timeout=15):
+        if req.get_method() == "POST" and "/comments" in req.full_url:
+            merge_posts.append(json.loads(req.data.decode("utf-8"))["body"])
+        return inner(req, timeout)
     argv = base_args(**{
         "--pr": world.host.number, "--required-reviewer": f"{ROLE}:{ROLE}", "--repo-path": str(repo),
     })
     capsys.readouterr()
     code = merge_verb.main(
-        argv,
+        [*argv, *mode],
         token_provider=RecordingTokenProvider(),
         authority_provider=AllowingAuthorityProvider(),
-        opener=make_opener(pr_info=info, comments=world.host.comments),
+        opener=opener,
     )
-    return code, capsys.readouterr().err
+    captured = capsys.readouterr()
+    return code, "\n".join([captured.out, captured.err, *merge_posts])
 
 
 def test_a_candidate_withheld_as_open_blocks_the_post_and_the_merge(
@@ -670,3 +692,159 @@ def test_a_candidate_withheld_as_open_blocks_the_post_and_the_merge(
         world.host.posted[-1], pr_number=world.host.number, reviewer_name=ROLE
     )
     assert earlier.kind == merge_verdict.EARLIER_FENCE_UNREADABLE_STATEFUL
+
+
+#: Why a withheld candidate is settled; it is private like the candidate.
+SETTLE_REASON = "zqsettled by the ruling recorded at zqticket"
+
+
+def _open_one(world, tmp_path, capsys):
+    """A blocking post that withholds PRIVATE as open, and nothing else open."""
+    payload, post = _withhold_and_post(world, tmp_path, capsys, "plain", "open")
+    code, result, err = post("blocking")
+    assert code == 0, err
+    return payload, result, result["withheld"][0]["withheld_id"]
+
+
+def _later_post(world, tmp_path, capsys, payload, status: str, *settle: tuple[str, str]):
+    """A second review at the same head, with nothing to withhold, over the run's
+    own findings without the candidate."""
+    lines = {item["step"]: item["line"] for item in payload["lines"]}
+    path = Path(payload["files"]["findings"])
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for key in ("resolved", "stability"):
+        document.pop(key, None)
+    document["findings"] = document["findings"][:1]
+    path.write_text(json.dumps(document), encoding="utf-8")
+    apply = f"{lines['apply']} --record {shlex.quote('drop 0 not a defect')}"
+    for line in (apply, lines["stage_inputs"]):
+        code, _, err = world.execute(line, capsys)
+        assert code == 0, err
+    post = lines[f"post_{status}"]
+    for withheld_id, reason in settle:
+        post += f" --settle-withheld {shlex.quote(withheld_id)} {shlex.quote(reason)}"
+    return world.execute(post, capsys)
+
+
+def _open_listing(world, capsys) -> list[dict]:
+    capsys.readouterr()
+    code = review_cli.main(
+        ["open", "--caller", ROLE, "--repo", REPO, *world.host.platform_args()],
+        token_provider=world.env.token_provider,
+        opener=world.host.opener,
+        identity_provider=identity_provider(ROLE),
+        config_root=world.env.cfg,
+    )
+    assert code == 0
+    return json.loads(capsys.readouterr().out.strip().splitlines()[-1]).get("withheld_open", [])
+
+
+def test_the_same_reviewer_settles_an_open_one_and_only_numbers_and_ids_show(
+    world, tmp_path, capsys
+):
+    payload, first, withheld_id = _open_one(world, tmp_path, capsys)
+    listed = _open_listing(world, capsys)
+    assert [(item["id"], item["candidate"]["message"]) for item in listed] == [
+        (withheld_id, PRIVATE["message"])
+    ]
+    companion = review_records_root() / world.host.head_sha / f"{first['verified_id']}.private.json"
+    kept = companion.read_bytes()
+    os.unlink(companion)
+    [gone] = _open_listing(world, capsys)
+    assert gone["candidate"] is None and "no private companion" in gone["candidate_unavailable"]
+    companion.write_bytes(kept)
+
+    code, result, err = _later_post(
+        world, tmp_path, capsys, payload, "clean", (withheld_id, SETTLE_REASON)
+    )
+
+    assert code == 0, err
+    [settled] = result["settled"]
+    assert (settled["id"], settled["reason"]) == (withheld_id, SETTLE_REASON)
+    assert settled["candidate"]["message"] == PRIVATE["message"]
+    body = world.host.last_body
+    private = [*PRIVATE_TEXTS, "zqsettled", "zqticket"]
+    assert [text for text in private if text in body] == []
+    assert "Settled: 1 candidate(s) withheld as open earlier at this head." in body
+    assert merge_verdict.parse_verdict_block(body)["withheld"] == {
+        "dropped": 0, "open": 0, "open_ids": [], "settled_ids": [withheld_id],
+    }
+    root = review_records_root()
+    public = (root / world.host.head_sha / f"{result['verified_id']}.json").read_text("utf-8")
+    assert [text for text in private if text in public] == [] and withheld_id in public
+    held = json.loads(
+        (root / world.host.head_sha / f"{result['verified_id']}.private.json").read_text("utf-8")
+    )
+    assert held["settled"] == result["settled"]
+    assert _open_listing(world, capsys) == []
+
+    for mode in (("--report-only",), ()):
+        merged, printed = _merge_at(world, tmp_path, capsys, world.host.head_sha, *mode)
+        assert merged == merge_verb.EXIT_OK, printed
+        assert f"{withheld_id} by comment #{result['verified_id']}" in printed
+        assert [text for text in private if text in printed] == []
+
+
+def test_a_companion_that_cannot_be_written_is_reported_and_the_post_stands(
+    world, tmp_path, capsys, monkeypatch
+):
+    from clagentic_loadout.verdict_record import companion as companion_module
+
+    def refuse(*args, **kwargs):
+        raise OSError("no space")
+
+    monkeypatch.setattr(companion_module, "write_into_head_dir", refuse)
+
+    _, post = _withhold_and_post(world, tmp_path, capsys, "plain", "open")
+    code, result, err = post("blocking")
+
+    assert code == 0, err
+    assert result["companion"]["written"] is False and "no private companion" in err
+    record = load_review_record(review_records_root(), str(result["verified_id"]))
+    assert record["withheld"]["companion"] == result["companion"]
+    assert result["withheld"][0]["message"] == PRIVATE["message"]
+
+
+#: (id, the --settle-withheld arguments given the open id, what the refusal says)
+SETTLE_REFUSALS = [
+    ("unknown-id", lambda opened: [("wh-000000000000", "r")], "is not a candidate"),
+    ("named-twice", lambda opened: [(opened, "r"), (opened, "s")], "named more than once"),
+    ("blank-reason", lambda opened: [(opened, "  ")], "needs a reason"),
+]
+
+
+@pytest.mark.parametrize(
+    "given,needle", [r[1:] for r in SETTLE_REFUSALS], ids=[r[0] for r in SETTLE_REFUSALS]
+)
+def test_a_settlement_that_does_not_fit_is_refused_before_the_comment(
+    world, tmp_path, capsys, given, needle
+):
+    payload, _, withheld_id = _open_one(world, tmp_path, capsys)
+
+    code, _, err = _later_post(world, tmp_path, capsys, payload, "clean", *given(withheld_id))
+
+    assert code == review_cli.EXIT_FINDINGS_INVALID and needle in err
+    assert f"(open: {withheld_id})" in err and len(world.host.posted) == 1
+
+
+def test_an_id_already_settled_is_refused(world, tmp_path, capsys):
+    payload, _, withheld_id = _open_one(world, tmp_path, capsys)
+    assert _later_post(world, tmp_path, capsys, payload, "clean", (withheld_id, "r"))[0] == 0
+
+    code, _, err = _later_post(world, tmp_path, capsys, payload, "clean", (withheld_id, "r"))
+
+    assert code == review_cli.EXIT_FINDINGS_INVALID and "(open: none)" in err
+    assert len(world.host.posted) == 2
+
+
+def test_the_same_candidate_withheld_again_gets_another_id(world, tmp_path, capsys):
+    ids = []
+    for name in ("first", "second"):
+        (tmp_path / name).mkdir()
+        _, post = _withhold_and_post(world, tmp_path / name, capsys, "plain", "open")
+        code, result, err = post("blocking")
+        assert code == 0, err
+        ids.append(result["withheld"][0]["withheld_id"])
+
+    assert len(set(ids)) == 2 and all(len(item) == len("wh-") + 12 for item in ids)
+    assert [item["id"] for item in _open_listing(world, capsys)] == ids

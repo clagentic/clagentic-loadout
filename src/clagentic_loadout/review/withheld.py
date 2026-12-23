@@ -9,15 +9,21 @@ A candidate is matched as review.dropped_overlap matches a dropped one, by
 ``file:line:rule_id`` and message, with runs of whitespace counted as one space
 because a dropped entry and a scanner hit carry their message on one line.
 
-The judged findings `apply-drops` writes state how many candidates were withheld,
-so that a `post` given no withheld input, or another one, is refused instead of
-posting as if nothing, or less, had been withheld.
+The judged findings `apply-drops` writes state the digest of the withheld file it
+wrote, so that a `post` given no withheld input, or another one, is refused
+instead of posting as if nothing, or something else, had been withheld.
+
+`post` gives each candidate withheld as open a random id. A later verdict of the
+same role at the same head settles it by that id; the reason and the candidate
+stay with the caller.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
+import secrets
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -27,7 +33,10 @@ from clagentic_loadout.merge.fence_state import (
     KEY_RESOLVED,
     KEY_SEEN_IN_SOME_PASSES,
     KEY_STABILITY,
+    WITHHELD_ID_PREFIX,
     WITHHELD_OPEN,
+    WITHHELD_OPEN_IDS,
+    WITHHELD_SETTLED_IDS,
     WITHHELD_STATES,
 )
 from clagentic_loadout.review.dropped_overlap import candidate_id, is_listed, messages_by_id
@@ -35,13 +44,45 @@ from clagentic_loadout.review.evaluate import OUTCOME_BLOCKED, OUTCOME_CLEAN, Ve
 from clagentic_loadout.review.scanner_findings import Ingestion, finding_rule_id
 from clagentic_loadout.review.scanner_input import ScannerInput
 
-#: The key of the judged findings document that states the counts. It is left out
-#: when nothing is withheld, and it never reaches the comment or its fence.
-KEY_WITHHELD_COUNTS = "withheld_counts"
+#: The key of the judged findings document that states the digest of the withheld
+#: file. It is left out when nothing is withheld, and it never reaches the comment
+#: or its fence.
+KEY_WITHHELD_DIGEST = "withheld_digest"
+#: The key `post` puts a candidate's id under, for one withheld as open.
+KEY_WITHHELD_ID = "withheld_id"
 
 
 class WithheldError(ValueError):
     """The withheld input cannot be used."""
+
+
+def digest_of(withheld_raw: bytes) -> str:
+    """The digest the judged findings state for the withheld file *withheld_raw*."""
+    return hashlib.sha256(withheld_raw).hexdigest()
+
+
+def check_settlements(
+    requests: Sequence[Sequence[str]], open_ids: Sequence[str]
+) -> list[tuple[str, str]]:
+    """Each ``(id, reason)`` of *requests*, checked: the id is one of *open_ids*
+    (this role's own, at this head, not yet settled), named once, with a reason.
+    Raises WithheldError naming the ids that are open and nothing of a candidate."""
+    listed = ", ".join(open_ids) or "none"
+    checked: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for withheld_id, reason in requests:
+        if withheld_id not in open_ids:
+            problem = "is not a candidate this reviewer holds withheld as open at this head"
+        elif withheld_id in seen:
+            problem = "is named more than once"
+        elif not reason.strip():
+            problem = "needs a reason"
+        else:
+            seen.add(withheld_id)
+            checked.append((withheld_id, reason.strip()))
+            continue
+        raise WithheldError(f"--settle-withheld {withheld_id}: it {problem} (open: {listed})")
+    return checked
 
 
 def _collapsed(message: str) -> str:
@@ -67,13 +108,39 @@ class Withheld:
     def open_count(self) -> int:
         return self.counts()[WITHHELD_OPEN]
 
-    def matches_findings(self, findings_raw: bytes) -> bool:
-        """Whether these are as many candidates, in each state, as the findings
-        document in *findings_raw* states were withheld. A document that states
-        none, a bare array included, states zero of each."""
+    def matches_findings(self, findings_raw: bytes, withheld_raw: bytes | None) -> bool:
+        """Whether *withheld_raw*, the withheld input, is the file the findings
+        document in *findings_raw* states by digest. A document that states none,
+        a bare array included, takes no withheld candidate at all."""
         document = json.loads(findings_raw.decode("utf-8"))
-        stated = document.get(KEY_WITHHELD_COUNTS) if isinstance(document, dict) else None
-        return (counts_of(()) if stated is None else stated) == self.counts()
+        stated = document.get(KEY_WITHHELD_DIGEST) if isinstance(document, dict) else None
+        if stated is None:
+            return not self.entries
+        return withheld_raw is not None and stated == digest_of(withheld_raw)
+
+    def identified(self) -> "Withheld":
+        """These with a new random id on each one withheld as open. An id is drawn,
+        never computed: nothing about the candidate can be learnt or checked
+        against it."""
+        return Withheld(
+            tuple(
+                {**entry, KEY_WITHHELD_ID: f"{WITHHELD_ID_PREFIX}{secrets.token_hex(6)}"}
+                if entry["state"] == WITHHELD_OPEN
+                else entry
+                for entry in self.entries
+            )
+        )
+
+    def open_ids(self) -> list[str]:
+        return [entry[KEY_WITHHELD_ID] for entry in self.entries if KEY_WITHHELD_ID in entry]
+
+    def fence_object(self, settled_ids: Sequence[str]) -> dict[str, Any]:
+        """All the fence says: the counts, the open ids and the settled ids."""
+        return {
+            **self.counts(),
+            WITHHELD_OPEN_IDS: self.open_ids(),
+            WITHHELD_SETTLED_IDS: list(settled_ids),
+        }
 
     def unmatched_hits(self, scanner_input: ScannerInput | None) -> list[int]:
         """The positions (from 1) of the withheld scanner hits that *scanner_input*
@@ -217,4 +284,13 @@ def parse_withheld(raw: bytes | None, *, label: str) -> Withheld:
     return Withheld(tuple(data))
 
 
-__all__ = ["KEY_WITHHELD_COUNTS", "Withheld", "WithheldError", "counts_of", "parse_withheld"]
+__all__ = [
+    "KEY_WITHHELD_DIGEST",
+    "KEY_WITHHELD_ID",
+    "Withheld",
+    "WithheldError",
+    "check_settlements",
+    "counts_of",
+    "digest_of",
+    "parse_withheld",
+]

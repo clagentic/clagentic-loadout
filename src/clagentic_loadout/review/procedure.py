@@ -332,7 +332,10 @@ def records_input() -> dict[str, str]:
             f"line; with no records the line runs as printed. The {STEP_APPLY} step writes "
             "the records it used to the records file. A candidate whose text must not be "
             "posted takes 'withhold <id> <dropped|open> <reason>' instead of drop: the "
-            "comment states only how many are withheld, and an open one blocks."
+            "comment states only how many are withheld, and an open one blocks. A later post "
+            "at the same head settles an open one with --settle-withheld <id> <reason>: never "
+            "on a reviewer's own judgement, only after the caller's ruling, and the reason "
+            "names where that ruling is recorded."
         ),
     }
 

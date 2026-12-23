@@ -95,9 +95,26 @@
       "description": "The findings the review dropped, each with its reason."
     },
     "withheld": {
-      "type": "array",
-      "items": {"type": "object"},
-      "description": "OPTIONAL, version 3. The candidates the reviewer kept out of the posted comment, each in full with its state and reason. This record is the only place a post keeps them."
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dropped", "open", "open_ids", "settled_ids", "companion"],
+      "description": "OPTIONAL, version 3. The candidates the review withheld from the posted comment, or settled: counts and ids only. Their text, and the reasons for settling, are in the private companion file beside the record, which only the user that wrote it can read.",
+      "properties": {
+        "dropped": {"type": "integer", "minimum": 0, "description": "Withheld as ruled out."},
+        "open": {"type": "integer", "minimum": 0, "description": "Withheld as held to be real."},
+        "open_ids": {"type": "array", "items": {"type": "string"}, "description": "The id of each withheld as open."},
+        "settled_ids": {"type": "array", "items": {"type": "string"}, "description": "The ids this review settled."},
+        "companion": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["written"],
+          "description": "Whether the private companion was written, and why not.",
+          "properties": {
+            "written": {"type": "boolean", "description": "True when the companion file was written."},
+            "reason": {"type": "string", "minLength": 1, "description": "Why it was not written."}
+          }
+        }
+      }
     },
     "chunks": {
       "type": ["array", "null"],

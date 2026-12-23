@@ -32,8 +32,9 @@ or null when the findings file predates span recording). ``chunks`` is null when
 the findings file carried no chunk record at all. A review of several independent
 passes adds ``passes_total`` and ``stability`` (``schema_version`` 2), and each
 entry of ``findings.evaluated`` may carry ``passes_seen`` and ``passes_total``.
-A review that withheld candidates adds ``withheld``, each in full with its state
-and reason (``schema_version`` 3).
+A review that withheld or settled candidates adds ``withheld``: the counts, the
+ids withheld as open, the ids settled, and whether the private companion was
+written (``schema_version`` 3). It holds nothing of a candidate.
 """
 
 from __future__ import annotations
@@ -68,7 +69,9 @@ SCHEMA_VERSION = 1
 #: fence: a single-pass review's record stays version 1.
 PASSES_SCHEMA_VERSION = 2
 
-#: Stamped on a record that holds withheld candidates, by content as above.
+#: Stamped on a record of a review that withheld or settled candidates, by content
+#: as above. Such a record holds numbers and ids; the text is in its private
+#: companion (verdict_record.companion).
 WITHHELD_SCHEMA_VERSION = 3
 
 #: A host's comment id is a decimal integer; anything else never reaches a path.
@@ -95,6 +98,11 @@ class ReviewRecordNotFoundError(StoreError):
 
 class ReviewRecordInvalidError(StoreError):
     """A file stored under a comment id is not a valid review record."""
+
+
+def review_records_kind() -> StoreKind:
+    """The store the records are kept in."""
+    return _REVIEW_RECORDS_KIND
 
 
 def review_records_root(
@@ -161,7 +169,7 @@ def build_review_record(
     dropped: Sequence[Mapping[str, Any]] | None,
     chunks: Any,
     stability: Mapping[str, Any] | None = None,
-    withheld: Sequence[Mapping[str, Any]] | None = None,
+    withheld: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The record for one verified comment. Raises StoreError when *comment_id*
     is not a decimal id. A review of several passes gives its *stability* block;
@@ -178,7 +186,7 @@ def build_review_record(
     version = PASSES_SCHEMA_VERSION if passes else SCHEMA_VERSION
     held: dict[str, Any] = {}
     if withheld:
-        held = {"withheld": [dict(item) for item in withheld]}
+        held = {"withheld": dict(withheld)}
         version = WITHHELD_SCHEMA_VERSION
     return {
         **passes,
@@ -350,6 +358,7 @@ __all__ = [
     "build_review_record",
     "chunk_boundaries",
     "find_review_records",
+    "review_records_kind",
     "load_review_record",
     "load_review_records",
     "review_records_root",

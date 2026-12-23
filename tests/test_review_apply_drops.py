@@ -3,7 +3,10 @@ scanner input, stage manifest and records files."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import stat
 import subprocess
 from pathlib import Path
 
@@ -450,16 +453,24 @@ def test_an_unusable_withhold_record_is_refused_and_nothing_is_written(
 def test_a_withheld_candidate_is_written_in_full_to_its_own_output_only(area, capsys):
     scanner = area.write("scanner.json", SCANNERS)
     out = str(area.root / "withheld.json")
+    records_out = area.root / "records-out.txt"
+    # A wide umask and a readable file already there: neither widens the outputs.
+    Path(out).write_text("[]", encoding="utf-8")
+    os.chmod(out, 0o644)
+    umask = os.umask(0)
 
     code, result, _ = area.apply(
         "withhold 1 open real and private\nwithhold s2 dropped private too\ndrop 0 public\n",
-        "--scanner-input", scanner, "--withheld-out", out, "--manifest", area.manifest(), capsys=capsys,
+        "--scanner-input", scanner, "--withheld-out", out, "--manifest", area.manifest(),
+        "--records-out", str(records_out), capsys=capsys,
     )
+    os.umask(umask)
+    assert [stat.S_IMODE(os.stat(p).st_mode) for p in (out, records_out)] == [0o600, 0o600]
 
     assert code == 0
     assert area.read("judged.json") == {
         **DOCUMENT, "findings": [DOCUMENT["findings"][2]],
-        "withheld_counts": {"dropped": 1, "open": 1},
+        "withheld_digest": hashlib.sha256(Path(out).read_bytes()).hexdigest(),
     }
     assert [entry["rule_id"] for entry in area.read("dropped.json")] == ["R0"]
     assert area.read("withheld.json") == result["withheld"] == [
@@ -485,7 +496,7 @@ def test_a_withheld_finding_needs_no_spec_tag_and_cannot_take_one(area, capsys):
     "document,needle",
     [
         (DOCUMENT["findings"], "a bare array cannot state"),
-        ({**DOCUMENT, "withheld_counts": {"dropped": 1, "open": 0}}, "already states withheld"),
+        ({**DOCUMENT, "withheld_digest": "0" * 64}, "already states withheld"),
     ],
     ids=["a-bare-array", "an-already-judged-document"],
 )
@@ -498,3 +509,14 @@ def test_a_document_that_cannot_take_a_withhold_record_is_refused(area, capsys, 
 
     assert code == REFUSED and needle in err
     assert not out.exists() and not (area.root / "judged.json").exists()
+
+
+@pytest.mark.parametrize("record", ["drop 0 r", "tag 0 in-spec", "cover a met"])
+def test_an_already_judged_document_takes_no_record_of_any_kind(area, capsys, record):
+    code, _, err = area.apply(
+        record, "--withheld-out", str(area.root / "withheld.json"), capsys=capsys,
+        document={**DOCUMENT, "withheld_digest": "0" * 64}, spec=not record.startswith("drop"),
+    )
+
+    assert code == REFUSED and "already states withheld" in err
+    assert not (area.root / "withheld.json").exists() and not (area.root / "judged.json").exists()

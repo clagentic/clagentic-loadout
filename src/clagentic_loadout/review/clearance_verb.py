@@ -27,7 +27,7 @@ from typing import Any
 
 from clagentic_loadout.acquire.contract import CommentBackend
 from clagentic_loadout.acquire.errors import AcquireFetchError
-from clagentic_loadout.merge.fence_clearance import open_findings
+from clagentic_loadout.merge.fence_clearance import open_findings, open_withheld
 from clagentic_loadout.merge.fence_state import (
     KEY_FINGERPRINT,
     is_fingerprint,
@@ -81,6 +81,19 @@ def _fence_of(comment: Mapping[str, Any], pr_number: int, head_sha: str) -> Revi
     )
 
 
+def _role_fences(
+    comments: Sequence[Mapping[str, Any]], *, login: str, pr_number: int, head_sha: str
+) -> list[ReviewerVerdict]:
+    """*login*'s fences for this pull request at *head_sha*, oldest first."""
+    return [
+        fence
+        for comment in _in_post_order(
+            [c for c in comments if isinstance(c, Mapping) and _author(c) == login]
+        )
+        if (fence := _fence_of(comment, pr_number, head_sha)) is not None
+    ]
+
+
 def open_findings_of(
     comments: Sequence[Mapping[str, Any]], *, login: str, pr_number: int, head_sha: str
 ) -> list[dict[str, Any]]:
@@ -88,13 +101,7 @@ def open_findings_of(
     entry names the id to clear it by, its rule, fingerprint when the fence
     stated one, the comment that holds it open, and (from that fence's evaluated
     findings) where it sits and what it claimed."""
-    fences = [
-        fence
-        for comment in _in_post_order(
-            [c for c in comments if isinstance(c, Mapping) and _author(c) == login]
-        )
-        if (fence := _fence_of(comment, pr_number, head_sha)) is not None
-    ]
+    fences = _role_fences(comments, login=login, pr_number=pr_number, head_sha=head_sha)
     found: list[dict[str, Any]] = []
     for fence, entry in open_findings(fences):
         item: dict[str, Any] = {
@@ -128,6 +135,35 @@ def read_open_findings(
     except AcquireFetchError as exc:
         raise ClearanceError(str(exc)) from exc
     return open_findings_of(comments, login=login, pr_number=pr_number, head_sha=head_sha)
+
+
+def read_open_withheld(
+    backend: Any,
+    *,
+    owner: str,
+    repo: str,
+    pr_number: int,
+    login: str,
+    reviewer: str,
+    head_sha: str,
+) -> list[tuple[Any, str]]:
+    """``(comment id, withheld id)`` for each candidate the *reviewer* role's own
+    fences at *head_sha* withhold as open and no later one of them settles, oldest
+    first: the merge gate's own reading (merge.fence_clearance.open_withheld).
+    Raises ClearanceError when the comments cannot be read in full."""
+    if not isinstance(backend, CommentBackend):
+        raise ClearanceError("the host backend cannot list comments")
+    try:
+        comments = backend.fetch_issue_comments(owner=owner, repo=repo, pr_number=pr_number)
+    except AcquireFetchError as exc:
+        raise ClearanceError(str(exc)) from exc
+    fences = [
+        fence
+        for fence in _role_fences(comments, login=login, pr_number=pr_number, head_sha=head_sha)
+        if fence.reviewer.casefold() == reviewer.casefold()
+    ]
+    still_open, _ = open_withheld(fences)
+    return [(fence.comment_id, withheld_id) for fence, withheld_id in still_open]
 
 
 def clearance_claims(
@@ -175,8 +211,14 @@ def clearance_claims(
     return claims
 
 
-def render_open(login: str, pr_number: int, head_sha: str, open_set: Sequence[Mapping[str, Any]]) -> str:
-    """The JSON the `open` verb prints."""
+def render_open(
+    login: str,
+    pr_number: int,
+    head_sha: str,
+    open_set: Sequence[Mapping[str, Any]],
+    withheld_open: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    """The JSON the `open` verb prints; ``withheld_open`` only when there are any."""
     return json.dumps(
         {
             "result": "open_findings",
@@ -184,6 +226,7 @@ def render_open(login: str, pr_number: int, head_sha: str, open_set: Sequence[Ma
             "reviewer_login": login,
             "head_sha": head_sha,
             "open": list(open_set),
+            **({"withheld_open": list(withheld_open)} if withheld_open else {}),
         }
     )
 
@@ -193,5 +236,6 @@ __all__ = [
     "clearance_claims",
     "open_findings_of",
     "read_open_findings",
+    "read_open_withheld",
     "render_open",
 ]

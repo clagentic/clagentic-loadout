@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,11 @@ import pytest
 
 from clagentic_loadout.transport import provider_config
 from clagentic_loadout.verdict_record import verb as record_verb
+from clagentic_loadout.verdict_record.companion import (
+    CompanionUnreadableError,
+    read_companion,
+    write_companion,
+)
 from clagentic_loadout.verdict_record.emit import emit_record, try_emit_record
 from clagentic_loadout.verdict_record.reader import (
     STATUS_FAILED,
@@ -30,6 +36,8 @@ from clagentic_loadout.verdict_record.record import (
     validate_record_dict,
 )
 from clagentic_loadout.verdict_record.review_record import (
+    load_review_records,
+    find_review_records,
     REVIEW_RECORDS_DIR_ENV_VAR,
     build_review_record,
     load_review_record,
@@ -498,6 +506,47 @@ class TestReviewRecords:
 
         with pytest.raises(StoreError):
             write_review_record(tmp_path / "records", record)
+
+    def test_a_private_companion_is_owner_only_and_is_never_taken_for_a_record(self, tmp_path):
+        root = review_records_root(config_root=tmp_path)
+        record = _review_record("77")
+        write_review_record(root, record)
+        target = root / HEAD_A / "77.private.json"
+        target.write_text("{}", encoding="utf-8")
+        os.chmod(target, 0o644)
+        where = dict(config_root=tmp_path, head_sha=HEAD_A, comment_id=77)
+        umask = os.umask(0)
+
+        written = write_companion(content={"withheld": [{"message": "zqmessage"}]}, **where)
+        os.umask(umask)
+
+        assert written == {"written": True, "path": str(target)}
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        assert stat.S_IMODE((root / HEAD_A / "77.json").stat().st_mode) == 0o644
+        assert read_companion(**where)["withheld"] == [{"message": "zqmessage"}]
+        assert load_review_records(root, "77") == [record]
+        assert find_review_records(
+            root, head=HEAD_A, repo="some-owner/some-repo", pr=3, role="reviewer"
+        ) == [record]
+
+    @pytest.mark.parametrize("case", ["a-symlinked-head", "an-untrusted-root", "none-there"])
+    def test_a_companion_that_cannot_be_written_or_read_says_why(self, tmp_path, case):
+        root = review_records_root(config_root=tmp_path)
+        where = dict(config_root=tmp_path, head_sha=HEAD_A, comment_id="77")
+        if case == "none-there":
+            with pytest.raises(CompanionUnreadableError, match="no private companion"):
+                read_companion(**where)
+            return
+        root.mkdir(parents=True)
+        untrusted = [root] if case == "an-untrusted-root" else []
+        if case == "a-symlinked-head":
+            (tmp_path / "elsewhere").mkdir()
+            (root / HEAD_A).symlink_to(tmp_path / "elsewhere")
+
+        written = write_companion(content={"withheld": []}, untrusted_roots=untrusted, **where)
+
+        assert written["written"] is False and "77" in written["reason"]
+        assert not list(tmp_path.glob("**/77.private.json"))
 
     def test_a_comment_id_that_is_not_digits_never_reaches_a_path(self, tmp_path):
         with pytest.raises(StoreError):

@@ -136,6 +136,7 @@ from clagentic_loadout.review.clearance_verb import (
     ClearanceError,
     clearance_claims,
     read_open_findings,
+    read_open_withheld,
     render_open,
 )
 from clagentic_loadout.review.delta import resolve_delta
@@ -153,7 +154,12 @@ from clagentic_loadout.review.docs_only_review import (
 from clagentic_loadout.review.changed_lines import DiffUnreadableError
 from clagentic_loadout.review.drop_check import annotate_dropped
 from clagentic_loadout.review.dropped_overlap import drop_overlapping
-from clagentic_loadout.review.withheld import WithheldError, parse_withheld
+from clagentic_loadout.review.withheld import (
+    WithheldError,
+    check_settlements,
+    parse_withheld,
+)
+from clagentic_loadout.verdict_record.companion import withheld_candidate, write_companion
 from clagentic_loadout.review.evaluate import OUTCOME_CLEAN, Verdict
 from clagentic_loadout.review.evaluate_render import finding_notes
 from clagentic_loadout.review.evaluate_verb import (
@@ -490,6 +496,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "the staged findings are a bare array.",
     )
     post.add_argument(
+        "--settle-withheld",
+        action="append",
+        nargs=2,
+        default=[],
+        metavar=("WITHHELD_ID", "REASON"),
+        help="Settle a candidate this reviewer's own earlier verdict at this head withholds as "
+        "open: WITHHELD_ID as listed by `loadout-review open`, REASON why it no longer stands. "
+        "Repeatable. Not on a reviewer's own judgement: only after the caller's ruling, and "
+        "the reason names where that ruling is recorded. The comment and fence carry the id "
+        "alone; the reason and the candidate go to the result and the local record.",
+    )
+    post.add_argument(
         "--clear",
         action="append",
         nargs=2,
@@ -539,7 +557,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="List the findings this role's own posted fences hold open at the current head.",
         description="Read-only. Prints the findings the reviewer's own posted verdict fences "
         "on a pull request leave open at its current head, each with the id that "
-        "`loadout-review post --clear` takes.",
+        "`loadout-review post --clear` takes, and the ids of candidates they withhold as open "
+        "(for `post --settle-withheld`), each with the candidate from the private local record "
+        "when this user can read it.",
     )
     add_common(open_findings)
 
@@ -1440,6 +1460,7 @@ def _open_command(
     platform: str,
     token_provider,
     opener,
+    config_root,
 ) -> int:
     """`open`: the role's own open findings at the PR's current head, read-only."""
     login = _own_login(caller, platform)
@@ -1455,9 +1476,24 @@ def _open_command(
         found = read_open_findings(
             backend, owner=owner, repo=repo, pr_number=args.pr, login=login, head_sha=live.head_sha
         )
+        withheld = read_open_withheld(
+            backend, owner=owner, repo=repo, pr_number=args.pr, login=login, reviewer=caller,
+            head_sha=live.head_sha,
+        )
     except ClearanceError as exc:
         _fail(str(exc), EXIT_ACQUIRE_FAILED)
-    print(render_open(login, args.pr, live.head_sha, found))
+    held = [
+        {
+            "id": withheld_id,
+            "comment_id": comment_id,
+            **withheld_candidate(
+                config_root=config_root, head_sha=live.head_sha, comment_id=comment_id,
+                withheld_id=withheld_id,
+            ),
+        }
+        for comment_id, withheld_id in withheld
+    ]
+    print(render_open(login, args.pr, live.head_sha, found, held))
     return EXIT_OK
 
 
@@ -1502,6 +1538,53 @@ def _clearance_state(
     except ValueError as exc:
         _fail(f"--clear: {exc}", EXIT_FINDINGS_INVALID)
     return merged
+
+
+def _settled_withheld(
+    args: argparse.Namespace,
+    *,
+    owner: str,
+    repo: str,
+    caller: str,
+    platform: str,
+    head_sha: str,
+    token_provider,
+    opener,
+    config_root,
+) -> list[dict[str, Any]]:
+    """What `--settle-withheld` asks for, each checked against the ids the role's
+    own fences at *head_sha* leave open, with the candidate from the local record
+    when it can be read. With none asked for the host is not read."""
+    if not args.settle_withheld:
+        return []
+    login = _own_login(caller, platform)
+    backend = _build_acquire_backend(
+        args, owner=owner, repo=repo, caller=caller, platform=platform,
+        token_provider=token_provider, opener=opener,
+    )
+    try:
+        held = {
+            withheld_id: comment_id
+            for comment_id, withheld_id in read_open_withheld(
+                backend, owner=owner, repo=repo, pr_number=args.pr, login=login,
+                reviewer=caller, head_sha=head_sha,
+            )
+        }
+        requests = check_settlements(args.settle_withheld, list(held))
+    except (ClearanceError, WithheldError) as exc:
+        _fail(str(exc), EXIT_FINDINGS_INVALID)
+    return [
+        {
+            "id": withheld_id,
+            "reason": reason,
+            "comment_id": held[withheld_id],
+            **withheld_candidate(
+                config_root=config_root, head_sha=head_sha, comment_id=held[withheld_id],
+                withheld_id=withheld_id,
+            ),
+        }
+        for withheld_id, reason in requests
+    ]
 
 
 def _stage_command(
@@ -1856,14 +1939,15 @@ def _post_staged(
         )
     except WithheldError as exc:
         _fail(str(exc), EXIT_FINDINGS_INVALID)
-    if not withheld.matches_findings(inputs["findings"]):
+    if not withheld.matches_findings(inputs["findings"], inputs.get("withheld")):
         _fail(
-            f"the {staged_inputs.input_label('findings')} and the "
-            f"{staged_inputs.input_label('withheld')} do not agree on how many candidates are "
-            f"withheld; run {staged_inputs.STAGE_COMMAND} with the --findings and --withheld "
-            "files that one `apply-drops` wrote",
+            f"the {staged_inputs.input_label('withheld')} is not the file the "
+            f"{staged_inputs.input_label('findings')} states was written with it; run "
+            f"{staged_inputs.STAGE_COMMAND} with the --findings and --withheld files that one "
+            "`apply-drops` wrote",
             EXIT_INPUT_NOT_STAGED,
         )
+    withheld = withheld.identified()
     findings = withheld.without(findings)
     resolutions = _parse_resolutions(
         inputs.get("resolved_findings"), label=staged_inputs.input_label("resolved_findings")
@@ -2054,6 +2138,12 @@ def _post_staged(
         args, state, open_findings, owner=owner, repo=repo, caller=caller, platform=platform,
         head_sha=head_sha, token_provider=token_provider, opener=opener,
     )
+    settled = _settled_withheld(
+        args, owner=owner, repo=repo, caller=caller, platform=platform, head_sha=head_sha,
+        token_provider=token_provider, opener=opener, config_root=config_root,
+    )
+    holds_private = bool(withheld.entries or settled)
+    fence_withheld = withheld.fence_object([item["id"] for item in settled])
 
     guidance = (
         class_guidance.build_guidance([*annotated, *advisory])
@@ -2109,7 +2199,7 @@ def _post_staged(
             {KEY_FINDINGS_OPEN: open_findings} if open_findings or withheld.open_count else {}
         ),
         **evidence,
-        **({KEY_WITHHELD: withheld.counts()} if withheld.entries else {}),
+        **({KEY_WITHHELD: fence_withheld} if holds_private else {}),
         **fence_fields,
         **_spec_fence_fields(spec_fields, [*annotated, *advisory]),
         **({KEY_DOCS_ONLY: docs_decision.evidence} if docs_decision.evidence is not None else {}),
@@ -2244,6 +2334,28 @@ def _post_staged(
     # The comment is verified and cannot be taken back, so the record is written
     # whatever happens next (including a head that has since moved), and a failure
     # to write it is reported in the result without changing the exit code.
+    # What the comment does not say is kept for the caller's user alone, and the
+    # record, which every user can read, states only numbers and ids.
+    public_withheld = None
+    if holds_private:
+        companion = write_companion(
+            config_root=config_root,
+            head_sha=head_sha,
+            comment_id=posted["verified_id"],
+            content={
+                "repo": f"{owner}/{repo}",
+                "pr": args.pr,
+                "head_sha": head_sha,
+                "role": caller,
+                "withheld": list(withheld.entries),
+                "settled": settled,
+            },
+        )
+        result["companion"] = companion
+        public_withheld = {
+            **fence_withheld,
+            "companion": {k: v for k, v in companion.items() if k != "path"},
+        }
     result["record"] = record_posted_review(
         config_root=config_root,
         comment_id=posted["verified_id"],
@@ -2258,9 +2370,10 @@ def _post_staged(
         evaluated=body[KEY_EVALUATED_FINDINGS],
         open_findings=open_findings,
         advisory=[{k: item[k] for k in _FINDING_KEYS if k in item} for item in advisory],
-        dropped=dropped_as_given if dropped_as_given else evidence.get(KEY_DROPPED),
+        # A copy of a withheld candidate that was also dropped stays out too.
+        dropped=withheld.without(dropped_as_given) if dropped_as_given else evidence.get(KEY_DROPPED),
         chunks=loaded_meta.get("chunks"),
-        withheld=withheld.entries,
+        withheld=public_withheld,
     )
     # The comment is verified, so the evidence staged for this caller, repository, pull
     # request and head is kept under its id; whatever happens to it is reported and never
@@ -2289,6 +2402,8 @@ def _post_staged(
         result["dropped_count"] = len(evidence[KEY_DROPPED])
     result["withheld_counts"] = withheld.counts()
     result["withheld"] = list(withheld.entries)
+    if settled:
+        result["settled"] = settled
     if docs_decision.evidence is not None or (
         spec_facts is not None and spec_facts.docs_only_justification is not None
     ):
@@ -2436,7 +2551,7 @@ def main(
         if args.command == "open":
             return _open_command(
                 args, caller, owner=owner, repo=repo, platform=platform,
-                token_provider=token_provider, opener=opener,
+                token_provider=token_provider, opener=opener, config_root=config_root,
             )
         if args.command == "stage":
             return _stage_command(
