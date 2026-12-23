@@ -15,6 +15,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from clagentic_loadout import proc_files
+
 _PROC = Path("/proc")
 _BOOT_ID = _PROC / "sys" / "kernel" / "random" / "boot_id"
 # Fields of /proc/<pid>/stat after the parenthesised command name: state is the
@@ -36,13 +38,7 @@ def _boot_id() -> str | None:
 
 def _stat_fields(pid: int) -> tuple[str, int] | None:
     """(state, start ticks) of *pid*, or None when it has gone or cannot be read."""
-    try:
-        stat = (_PROC / str(pid) / "stat").read_text()
-    except OSError:
-        return None
-    # The command name may contain spaces and parentheses; the rest starts after
-    # the last closing parenthesis.
-    fields = stat.rpartition(")")[2].split()
+    fields = proc_files.stat_fields(_PROC, pid)
     try:
         return fields[_STATE_FIELD], int(fields[_START_TICKS_FIELD])
     except (IndexError, ValueError):
@@ -60,11 +56,7 @@ def capture_identity(pid: int) -> dict[str, Any]:
 
 
 def _parent_pid(pid: int) -> int | None:
-    try:
-        stat = (_PROC / str(pid) / "stat").read_text()
-    except OSError:
-        return None
-    fields = stat.rpartition(")")[2].split()
+    fields = proc_files.stat_fields(_PROC, pid)
     try:
         return int(fields[_PPID_FIELD])
     except (IndexError, ValueError):
@@ -76,11 +68,15 @@ def cgroup_of(pid: int) -> tuple[str | None, str | None]:
     host has one, else the first hierarchy listed; None with the reason when the file
     cannot be read or names no hierarchy, as on a host without /proc."""
     try:
-        text = (_PROC / str(pid) / "cgroup").read_text()
+        # A cgroup path may hold any bytes; escapes keep it writable to a run record.
+        text = (_PROC / str(pid) / "cgroup").read_bytes().decode("utf-8", "backslashreplace")
     except OSError as exc:
         return None, f"cannot read /proc/{pid}/cgroup: {exc.strerror or type(exc).__name__}"
-    paths = [line.split(":", 2)[2] for line in text.splitlines() if line.count(":") >= 2]
-    unified = [line.split(":", 2)[2] for line in text.splitlines() if line.startswith(_UNIFIED_CGROUP_PREFIX)]
+    # Only a newline ends a line: a path may hold other characters that text
+    # splitting treats as line ends.
+    lines = text.split("\n")
+    paths = [line.split(":", 2)[2] for line in lines if line.count(":") >= 2]
+    unified = [line.split(":", 2)[2] for line in lines if line.startswith(_UNIFIED_CGROUP_PREFIX)]
     chosen = (unified or paths or [None])[0]
     if not chosen:
         return None, f"/proc/{pid}/cgroup names no cgroup"

@@ -761,3 +761,44 @@ def test_a_supervisor_killed_with_sigkill_leaves_evidence_that_dates_the_death(
     assert evidence["interrupt_first_read_at"] == first["finished_at"]
     assert "not the time of death" in err and "not the time of death" in evidence["note"]
     assert first["supervisor_placement"]["cgroup"] and again["interrupt_evidence"] == evidence
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param(b"\xff\xfe", id="not-utf8"),
+        pytest.param(b"a) Z 9 9\x0c) Z 9 9", id="parentheses-spaces-and-a-form-feed"),
+    ],
+)
+def test_a_processs_identity_and_parent_are_read_whatever_its_name_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: bytes
+) -> None:
+    # Written files stand for the /proc entry: no real process gets the name.
+    pid = 2**22 + 7
+    (tmp_path / str(pid)).mkdir()
+    (tmp_path / str(pid) / "stat").write_bytes(b"%d (%s) S 4242 1 1 %s 987" % (pid, name, b"0 " * 15))
+    monkeypatch.setattr(liveness, "_PROC", tmp_path)
+
+    identity = liveness.capture_identity(pid)
+
+    assert identity["start_ticks"] == 987
+    assert liveness.capture_placement(pid)["parent_pid"] == 4242
+    assert liveness.is_alive(identity)
+
+
+def test_a_cgroup_path_that_is_not_utf8_is_recorded_with_escapes(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A foreground run records this process; only its cgroup file is written here.
+    entry = tmp_path / "proc" / str(os.getpid())
+    entry.mkdir(parents=True)
+    (entry / "stat").symlink_to(f"/proc/{os.getpid()}/stat")
+    (entry / "cgroup").write_bytes(b"0::/odd-\xff\x0cend.slice\n")
+    monkeypatch.setattr(liveness, "_PROC", tmp_path / "proc")
+    repo = make_repo(tmp_path / "repo")
+
+    _, ran, _ = _call(capsys, "run", "full", "--repo-root", str(repo))
+    _, done, _ = _call(capsys, "report", ran["run_id"], "--summary")
+
+    placement = done["supervisor_placement"]
+    assert (placement["cgroup"], placement["cgroup_unavailable"]) == ("/odd-\\xff\x0cend.slice", None)
