@@ -838,7 +838,9 @@ def _push_one_address(
     verbose: bool,
 ) -> tuple[subprocess.CompletedProcess, bool]:
     """Read the remote's current commit, run the pre-push hook, push. Returns the
-    outcome of the last step run, and whether that step was the push itself."""
+    outcome as `git push` prints it (the hook's output before the push's), and
+    whether the push itself ran."""
+    hook = None
     if tip is not None:
         with open_repo() as repo, env_for(token) as env:
             listing = repo.ls_remote(env, url, branch)
@@ -863,7 +865,12 @@ def _push_one_address(
         if tip is not None:
             repo.set_branch(branch, tip)
         with env_for(token) as env:
-            return repo.push(env, url, branch, dry_run=dry_run, verbose=verbose), True
+            pushed = repo.push(env, url, branch, dry_run=dry_run, verbose=verbose)
+    if hook is not None:
+        pushed = subprocess.CompletedProcess(
+            pushed.args, pushed.returncode, hook.stdout + pushed.stdout, hook.stderr + pushed.stderr
+        )
+    return pushed, True
 
 
 def _push_from_private_repo(
@@ -879,7 +886,8 @@ def _push_from_private_repo(
     temp_parent: str | None,
 ) -> subprocess.CompletedProcess:
     """One push per approved URL, as git does. Returns the outcome shaped like
-    the single `git push` it stands for.
+    the single `git push` it stands for: the output of every address in order,
+    and the exit code of the failure.
 
     Raises GitPushError when a later address cannot be prepared after an earlier
     one was already pushed to: that is a failed push, not a refusal."""
@@ -919,18 +927,31 @@ def _push_from_private_repo(
                 refspec=f"{branch}:{branch}",
                 known_secrets=(token,),
             ) from exc
-        outcomes.append(outcome)
         sent = sent or (pushed and not dry_run)
-        if pushed and outcome.returncode == 0 and tip is not None and not dry_run:
-            checkout.record_pushed(remote, branch, tip)
+        if pushed and outcome.returncode == 0 and tip is not None:
+            if not dry_run:
+                checkout.record_pushed(remote, branch, tip)
+            # `push --set-upstream` says so on stdout, which the failure report
+            # reads; the remote is not named here.
+            said = "would set up" if dry_run else "set up"
+            outcome = subprocess.CompletedProcess(
+                outcome.args,
+                outcome.returncode,
+                f"{outcome.stdout}branch '{branch}' {said} to track its tracking remote.\n",
+                outcome.stderr,
+            )
+        outcomes.append(outcome)
+        # git goes on after a rejected ref or a refusing hook (exit 1) and ends
+        # at a fatal error.
+        if outcome.returncode not in (0, 1):
+            break
 
-    failed = [o for o in outcomes if o.returncode != 0]
-    shown = failed or outcomes
+    last = next((o for o in reversed(outcomes) if o.returncode != 0), outcomes[-1])
     return subprocess.CompletedProcess(
-        shown[0].args,
-        shown[0].returncode,
-        "".join(o.stdout for o in shown),
-        "".join(o.stderr for o in shown),
+        last.args,
+        last.returncode,
+        "".join(o.stdout for o in outcomes),
+        "".join(o.stderr for o in outcomes),
     )
 
 
