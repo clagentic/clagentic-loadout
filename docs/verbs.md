@@ -2663,6 +2663,54 @@ credential machinery is neutralized on every credentialed call (including the
 `$XDG_CONFIG_HOME/git/config` fallback global-config path), what cannot be neutralized and
 is validated instead, and why.
 
+#### Fixed git environment — optional, default off
+
+With this setting on, git runs in the push use a fixed hook and config environment. Turn
+it on with `CLAGENTIC_LOADOUT_FIXED_GIT_ENV=1`, or in the user-level config file
+(`~/.config/clagentic/loadout/config.yaml`):
+
+```yaml
+fixed_git_env:
+  enabled: true
+  proxy: http://proxy.example.com:3128   # optional
+  ca_file: /path/to/ca.pem               # optional, an absolute path
+```
+
+The environment variable (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`) wins over the
+file. A repository's own config cannot turn the setting on or off. Any other value of
+`enabled` or of the variable is refused. `ca_file` is an absolute path, after `~` is
+expanded. With the setting on, the verb says on stderr which path each network operation
+took; no such line means the setting is off. A `proxy` with a user name needs a password
+too: git cannot ask for one here.
+
+What it does, for `loadout-push` and for the fetches of `loadout-merge` and
+`loadout-post-merge`:
+
+- each network git command runs from a private bare repository that is created for the
+  call and removed afterwards, to the address the destination check approved;
+- fetched objects, the tracking ref and the upstream are written to the checkout by
+  separate git commands;
+- the repository's `pre-push` hook runs as its own step, with the arguments, standard
+  input, directory and environment `git push` gives it. A non-zero exit stops the push
+  before anything is sent and is reported as `local-hook-rejected`;
+- a local path or `file://` destination is handled as with the setting off.
+
+What differs with it on:
+
+- a `pre-push` hook that itself talks to the remote, such as the Git LFS one, needs its
+  own sign-in;
+- no other hook of the checkout runs during these git commands;
+- submodules are never pushed or fetched along;
+- a fetch does not bring tags;
+- `FETCH_HEAD` names the private repository's path instead of the remote's URL;
+- proxy and certificate settings in the checkout's config are not used (a note says so).
+  Use `proxy` and `ca_file` above, or the proxy and certificate environment variables git
+  reads;
+- other settings in the checkout's config for these network commands are not read either, such as `push.gpgSign`, `push.followTags`, `push.pushOption` or `http.postBuffer`;
+- a partial clone is refused with nothing sent; turn the setting off for it;
+- a push from a checkout that defines a `pre-push` hook in its config (`hook.<name>.event`) is refused with nothing sent; a hook file runs as before;
+- git 2.32 or newer is needed.
+
 **Working-tree contention check — OPTIONAL, DEFAULT OFF, `push.contention_check`:** a
 pre-flight READ, on the create-PR path only, that refuses when the checked-out branch
 looks like another unit of work is already in flight in **this** checkout. Absent config,
@@ -3301,7 +3349,7 @@ on both platforms:
 
 **Merge-path fetch destination.** Before the merge path runs a git fetch of the
 base branch, the base branch's tracking remote must be a configured remote whose
-fetch destination is an http(s) URL on the platform host and port, or a local path
+fetch destination is an http(s) URL with the scheme, host and port of the platform, or a local path
 or `file://` URL. ssh, scp-style, `git://` and remote-helper destinations are
 refused. A refusal exits `1` before any git network call, with a message that
 names only the category of the refusal. An anchored (http(s)) fetch authenticates
@@ -4472,7 +4520,7 @@ merge-embedded run would have, via the SAME
 The advance of `--repo-path` to the merged SHA fetches under the same
 destination rule as `loadout-merge` (see "Merge-path fetch destination"
 above): the base branch's tracking remote must be a configured remote whose fetch
-destination is an http(s) URL on the platform host and port, or a local path or
+destination is an http(s) URL with the scheme, host and port of the platform, or a local path or
 `file://` URL; ssh, scp-style, `git://` and remote-helper destinations exit `1`
 before any git network call, with a category-only message. An anchored fetch
 uses the minted merger credential and no ambient credential or global/system git

@@ -130,9 +130,19 @@ stale assumption about what version might be installed.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
+
+#: Per-command configuration under which a git command runs no hook and no
+#: fsmonitor helper, whatever any config file says.
+NO_EXECUTION_CONFIG = (
+    "-c",
+    f"core.hooksPath={os.devnull}",
+    "-c",
+    "core.fsmonitor=false",
+)
 
 #: Minimum git version this package requires for its hermeticity guarantee
 #: to hold (see module docstring, MINIMUM GIT VERSION).
@@ -358,6 +368,7 @@ def _hazard_category(key: str) -> str | None:
 
 __all__ = [
     "MIN_GIT_VERSION",
+    "NO_EXECUTION_CONFIG",
     "GitVersionTooOldError",
     "RepoLocalConfigHazardError",
     "check_git_version",

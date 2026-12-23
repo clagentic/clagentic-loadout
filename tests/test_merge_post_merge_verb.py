@@ -38,6 +38,7 @@ from clagentic_loadout.merge import post_merge_verb
 from clagentic_loadout.transport import provider_config
 from clagentic_loadout.transport.credential_provider import CredentialProviderError
 from tests._gate_repo import CONFIRMABLE_GITHUB_ORIGIN, make_origin_confirmable
+from tests._support.served_remote import TRACKING_REMOTES, tracking_remote
 from tests._merge_support import (
     INSTALL_CHANNEL_ROWS,
     make_post_merge_github_opener as _make_github_opener,
@@ -256,33 +257,39 @@ class TestPostMergeRerunAgainstAlreadyMergedPr:
     """THE CORE ACCEPTANCE CRITERION (lr-dd99e7): NAOMI can re-run
     post_merge_steps for a specified already-merged PR without re-merging."""
 
-    def test_step_runs_against_the_merged_sha_without_any_merge_call(self, tmp_path):
+    @pytest.mark.parametrize("remote", TRACKING_REMOTES)
+    def test_step_runs_against_the_merged_sha_without_any_merge_call(
+        self, tmp_path, monkeypatch, capsys, remote
+    ):
         merged_sha = _init_repo_with_origin(tmp_path)
         marker = tmp_path / "redeployed.txt"
         _write_merge_config(
             tmp_path,
             [{"cmd": [_PY, "-c", f"open(r'{marker}', 'w').write('ok')"]}],
         )
-        argv = _base_args(str(tmp_path))
-        code = post_merge_verb.main(
-            argv,
-            token_provider=_RecordingTokenProvider(),
-            authority_provider=_AllowingAuthorityProvider(),
-            # merge_commit_sha intentionally omitted (None) so tree_sync
-            # takes the base-branch-fallback path -- proves the SAME
-            # advance_repo_to_merged_sha function this verb reuses lands on
-            # the real merged tip fetched from origin, exactly like
-            # merge.verb's own step 10 does for the Forgejo backend (which
-            # has no merged-SHA response field either).
-            opener=_make_opener(merge_commit_sha=None),
-        )
+        with tracking_remote(tmp_path, remote, "tok-123", monkeypatch) as (extra, later):
+            argv = _base_args(str(tmp_path), **extra)
+            code = post_merge_verb.main(
+                argv,
+                token_provider=_RecordingTokenProvider(),
+                authority_provider=_AllowingAuthorityProvider(),
+                # merge_commit_sha intentionally omitted (None) so tree_sync
+                # takes the base-branch-fallback path -- proves the SAME
+                # advance_repo_to_merged_sha function this verb reuses lands on
+                # the real merged tip fetched from origin, exactly like
+                # merge.verb's own step 10 does for the Forgejo backend (which
+                # has no merged-SHA response field either).
+                opener=_make_opener(merge_commit_sha=None),
+            )
         assert code == post_merge_verb.EXIT_OK
         assert marker.read_text() == "ok"
 
         rev_parse = subprocess.run(
             ["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=str(tmp_path)
         )
-        assert rev_parse.stdout.strip() == merged_sha
+        assert rev_parse.stdout.strip() == (later or merged_sha)
+        err = capsys.readouterr().err
+        assert ("from a private repository" in err) is remote.endswith("-on")
 
     def test_github_platform_dispatches_to_github_backend(self, tmp_path):
         merged_sha = _init_repo_with_origin(tmp_path)

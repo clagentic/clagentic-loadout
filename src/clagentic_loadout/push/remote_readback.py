@@ -192,9 +192,14 @@ def read_remote_head(
                 f"post-push remote readback FAILED -- hermeticity pre-flight "
                 f"refused the read: {exc}"
             ) from exc
+        except OSError as exc:
+            raise RemoteReadbackError(
+                f"post-push remote readback FAILED -- the read could not be run "
+                f"({type(exc).__name__})"
+            ) from exc
     else:
         result = _run_git(
-            ["ls-remote", "--exit-code", remote, f"refs/heads/{ref}"], cwd=project_root
+            ["ls-remote", "--exit-code", "--", remote, f"refs/heads/{ref}"], cwd=project_root
         )
     if result.returncode != 0:
         # git's ls-remote diagnostics quote the remote URL, and *remote* is

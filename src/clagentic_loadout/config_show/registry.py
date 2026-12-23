@@ -23,6 +23,7 @@ OWNER_MODULES: tuple[str, ...] = (
     "provisioning.roles",
     "push.host_guard",
     "push.identity_config",
+    "push.private_repo",
     "push.verify_config",
     "repo_checks.store",
     "repo_test.store",

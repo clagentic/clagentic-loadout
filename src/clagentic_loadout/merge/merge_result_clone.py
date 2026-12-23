@@ -60,6 +60,7 @@ from typing import Iterator, Mapping
 from clagentic_loadout.merge.commit_files import CommitFileReadError, ensure_commit_present
 from clagentic_loadout.merge.fetch_transport import MergeFetchAuth, MergeFetchDeniedError
 from clagentic_loadout.merge.pre_check_env import without_git_location
+from clagentic_loadout.push.git_hermeticity import NO_EXECUTION_CONFIG
 
 _TREE_NAME = "tree"
 _STDERR_EXCERPT = 400
@@ -91,14 +92,7 @@ class MergeResultConflictError(MergeResultCloneError):
 #: a template directory and a `core.fsmonitor` helper would otherwise execute
 #: during clone/checkout. Command-line `-c` outranks every config file.
 #: Signing is off so the synthetic commit never asks for a key.
-_NO_EXECUTION_CONFIG = (
-    "-c",
-    f"core.hooksPath={os.devnull}",
-    "-c",
-    "core.fsmonitor=false",
-    "-c",
-    "commit.gpgsign=false",
-)
+_NO_EXECUTION_CONFIG = (*NO_EXECUTION_CONFIG, "-c", "commit.gpgsign=false")
 
 
 def _command_env(

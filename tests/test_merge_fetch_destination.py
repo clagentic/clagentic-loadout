@@ -49,7 +49,9 @@ _REPO_PATH_SUFFIX = "some-owner/some-repo.git"
 _ANCHOR_PREFIX = {"github": "https://github.com/", "forgejo": "http://127.0.0.1:3000/"}
 _PLATFORMS = ["github", "forgejo"]
 #: Ways a repo-local config entry steers the base branch's fetch to the listener.
-_STEERINGS = ["url", "second-fetch-url", "branch-remote", "insteadof"]
+_STEERINGS = ["url", "second-fetch-url", "branch-remote", "insteadof", "scheme"]
+#: The anchor's host and port under the other scheme.
+_OTHER_SCHEME = {"github": "http://github.com:443/", "forgejo": "https://127.0.0.1:3000/"}
 
 
 def _steer(tree, kind: str, listener, platform: str) -> None:
@@ -60,6 +62,8 @@ def _steer(tree, kind: str, listener, platform: str) -> None:
         git(tree, "remote", "set-url", "--add", "mirror", listener.url)
     elif kind == "branch-remote":
         git(tree, "config", "branch.main.remote", listener.url)
+    elif kind == "scheme":
+        git(tree, "config", "remote.mirror.url", f"{_OTHER_SCHEME[platform]}{_REPO_PATH_SUFFIX}")
     elif kind == "insteadof":
         git(tree, "config", "remote.mirror.url", f"{prefix}{_REPO_PATH_SUFFIX}")
         git(tree, "config", f"url.{listener.base}.insteadOf", prefix)
@@ -104,11 +108,13 @@ def _run_merge(tree, platform: str):
     return code, opener, provider
 
 
+@pytest.mark.parametrize("setting", ["0", "1"], ids=["setting-off", "setting-on"])
 @pytest.mark.parametrize("kind", _STEERINGS)
 @pytest.mark.parametrize("platform", _PLATFORMS)
 def test_m1_m2_m3_a_steered_tracking_remote_refuses_the_merge_before_any_request(
-    platform, kind, tmp_path, listener, ambient_home, capsys
+    platform, kind, setting, tmp_path, listener, ambient_home, monkeypatch, capsys
 ):
+    monkeypatch.setenv("CLAGENTIC_LOADOUT_FIXED_GIT_ENV", setting)
     tree = _merge_repo(tmp_path, platform)
     _steer(tree, kind, listener, platform)
 
@@ -122,6 +128,8 @@ def test_m1_m2_m3_a_steered_tracking_remote_refuses_the_merge_before_any_request
     assert len(provider.resolved_for) == 1
     assert listener.url not in out + err and AMBIENT not in out + err
     assert "refusing before any git network call" in err
+    if kind == "scheme":
+        assert "other than the platform host" in err
 
 
 @pytest.mark.parametrize("kind", ["url", "branch-remote"])
@@ -192,11 +200,13 @@ def test_m4_a_global_insteadof_onto_the_listener_is_not_applied(
     assert AMBIENT not in out + err
 
 
+@pytest.mark.parametrize("setting", ["0", "1"], ids=["setting-off", "setting-on"])
 @pytest.mark.parametrize("kind", _STEERINGS)
 @pytest.mark.parametrize("platform", _PLATFORMS)
 def test_m5_post_merge_with_a_steered_remote_is_refused_before_any_request(
-    platform, kind, tmp_path, listener, ambient_home, capsys
+    platform, kind, setting, tmp_path, listener, ambient_home, monkeypatch, capsys
 ):
+    monkeypatch.setenv("CLAGENTIC_LOADOUT_FIXED_GIT_ENV", setting)
     init_post_merge_repo(tmp_path)
     if platform == "github":
         make_origin_confirmable(tmp_path, url=CONFIRMABLE_GITHUB_ORIGIN)
@@ -213,6 +223,8 @@ def test_m5_post_merge_with_a_steered_remote_is_refused_before_any_request(
 
     out, err = capsys.readouterr()
     assert code == post_merge_verb.EXIT_USAGE, err
+    if kind == "scheme":
+        assert "other than the platform host" in err
     assert _no_credential_reached(listener)
     assert git(tmp_path, "rev-parse", "HEAD") == head_before
     assert git(tmp_path, "symbolic-ref", "--short", "HEAD") == "main"
