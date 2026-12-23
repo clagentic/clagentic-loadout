@@ -592,6 +592,17 @@ established from trusted input, and an absent, unknown, unrecognised or unverifi
 resolves to the worst case. The gate is a one-way barrier: it adds refusals and never clears
 a block on its own authority.
 
+### A withheld candidate
+
+A fence may state that the reviewer kept candidates out of the comment (`withheld`, two
+counts; `fence_schema_version` 11). With one or more `open`, the gate refuses the merge,
+naming the reviewer, the comment and the number. It decides this first, from the fence
+alone: the status and outcome the fence records, a disposition or ruling that clears every
+listed finding, a clearance by the same reviewer and `merge.evaluator.allow_degraded` change
+nothing, because a withheld candidate is in no list that any of them could cover. It ends only
+with a review at a new head. As for every fence, this applies to the required reviewer roles.
+Candidates withheld as `dropped` change nothing at the gate.
+
 ### Policy is read at the live base
 
 Dispositions and the repo profile (whose posture keys are the stakes) are read from the PR's **live base revision**, where the base is the
@@ -708,7 +719,7 @@ Every one of these must hold, or the earlier fence stays in force exactly as bef
 
 | Condition | Why |
 |---|---|
-| The earlier fence is evaluated, BLOCKED, carries its `evaluated_findings`, and lists its `findings_open`. | Without them nothing can be checked. |
+| The earlier fence is evaluated, BLOCKED, carries its `evaluated_findings`, lists its `findings_open` and withholds no candidate as open. | Without them nothing can be checked. |
 | **Every** finding it lists is cleared, and the latest word on each, among the role's later fences at the head, is a clearance and not a re-raise. | One finding left open keeps the block. |
 | Each clearance is by the same role (the platform login decides authorship), is for this head, and has a non-blank `evidence` (or `reason`). | A clearance by another reviewer, at another head or without evidence clears nothing. |
 | When the block states a `fingerprint`, the clearance states the same one. | A clearance without one cannot be shown to be for that finding, so it does not answer a fingerprinted block. |

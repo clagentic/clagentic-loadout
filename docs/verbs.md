@@ -1657,7 +1657,7 @@ with nothing written.
 
 **`apply-drops --findings <f> [--records <r> | --record <text> ...] [--records-out <p>]
 --judged-out <p> --dropped-out <p> [--scanner-input <s>] [--manifest <m>]
-[--coverage-out <p> --reject-reason-out <p>]`**
+[--coverage-out <p> --reject-reason-out <p>] [--withheld-out <p>]`**
 reads the findings document `run` wrote and the records, given as a records file (UTF-8
 text with one record per line, blank lines ignored) or inline, one record per repeatable
 `--record <text>` argument in the same grammar:
@@ -1665,6 +1665,7 @@ text with one record per line, blank lines ignored) or inline, one record per re
 | Record | Meaning |
 | --- | --- |
 | `drop <id> <reason>` | drop a finding (`<id>` is its zero-based position in the `findings` array) or a scanner hit (`sN`, the 1-based number of the hit in `--scanner-input`: scanners in file order, hits in each scanner's order) |
+| `withhold <id> <dropped\|open> <reason>` | keep a candidate out of the posted comment (`<id>` as for `drop`). See "Withholding a candidate" below |
 | `tag <n> <in-spec\|out-of-spec\|fix-caused>` | spec mode: the tag of kept finding `<n>` |
 | `cover <criterion-id> <met\|unmet>` | spec mode: the coverage of one criterion |
 | `reject <text>` | spec mode: reject the docs-only justification, in one line (the check `post --reject-justification` applies) |
@@ -1691,13 +1692,17 @@ or changes nothing. The file form is unchanged.
 
 Outputs, each replacing an earlier file at its path atomically:
 
-- **judged** (`--judged-out`): the findings document with the dropped findings removed
-  and every other key unchanged, plus `spec_tag` on each kept finding in spec mode. Give
+- **judged** (`--judged-out`): the findings document with the dropped and withheld findings
+  removed and every other key unchanged, plus `spec_tag` on each kept finding in spec mode. Give
   it to `post --findings`.
 - **dropped** (`--dropped-out`): `[{file, line, rule_id, message, reason}]` for each
   dropped finding and hit, in record order, the message collapsed to one line, plus
   `read_at` (the manifest's `head_sha`) on every entry when `--manifest` is given. Give it
   to `post --dropped`.
+- **withheld** (`--withheld-out`, required with a `withhold` record): an array of the withheld
+  candidates, each with every field it had, its `state` and `reason`, `scanner` for a hit, and
+  `read_at` when `--manifest` is given; empty when there are none. A withheld candidate is
+  never in the dropped entries.
 - **coverage** (`--coverage-out`): `[{criterion, status}]` in record order, the file
   `post --spec-coverage` takes.
 - **reject reason** (`--reject-reason-out`): the `reject` text, for `post
@@ -1705,11 +1710,41 @@ Outputs, each replacing an earlier file at its path atomically:
   when the records hold no `reject` record.
 
 Standard output is one JSON object: `result` (`written`), the output paths, the drop
-counts, `read_at` (or null) and `hits`, every scanner hit with its `sN` id, `scanner`,
+counts, `withheld_counts` (`dropped` and `open`), `withheld` (the entries in full), `read_at` (or null) and `hits`, every scanner hit with its `sN` id, `scanner`,
 `file`, `line` and `rule_id`. Exit **64** names the line number (or the path, or for an
 inline record the `--record` argument number) of an unreadable or malformed file, an
-unknown record, an id that names no finding or hit, an id dropped twice, a tag on a
-dropped finding, a kept finding with no tag, or a spec record outside spec mode.
+unknown record, an id that names no finding or hit, an id dropped or withheld twice (or
+both), a `withhold` without its state or reason or without `--withheld-out`, a tag on a
+dropped or withheld finding, a kept finding with no tag, or a spec record outside spec mode.
+
+**Withholding a candidate.** Three records remove a candidate from the findings; they differ
+in what the public comment says.
+
+| Use | When | The comment shows | The verdict |
+| --- | --- | --- | --- |
+| `drop <id> <reason>` | ruled out, and both the candidate and the reason may be public | the candidate and the reason, under `Dropped candidates` | unchanged |
+| `withhold <id> dropped <reason>` | ruled out, and its text must not be posted | a number | unchanged |
+| `withhold <id> open <reason>` | held to be a real defect that must not be shown | a number | never CLEAN |
+
+The tool does not decide what is private: the reviewer does, by choosing the record. `post`
+reads the withheld file as one more staged input (`stage-inputs --withheld <path>`; with none
+staged, nothing is withheld, so the file must be named when it is staged) and takes each
+withheld candidate, matched by `file:line:rule_id` and message, out of everything the comment
+is built from: the findings, the scanner hits it reads again (as findings and in the
+outside-range list), failure sequences, spec tags, open and evaluated findings, class
+guidance, and the run's dropped, resolved and pass-stability entries. The comment header adds
+`N withheld`, the body one line, `Withheld candidates: N (D dropped, O open); not shown
+here.`, and the fence a `withheld` object with those two counts and nothing else
+(`fence_schema_version` 11). A `post` result carries `withheld_counts` and `withheld` in full,
+and so does the [review record](#review-records). What the comment still shows: another
+candidate at the same place that was not withheld, and text the caller supplies as such (a
+scanner's status reason, a clearance's evidence, the docs-only rejection).
+
+With one or more withheld as open the outcome is BLOCKED (DEGRADED and STALE keep theirs), the
+reasons start with `N candidate(s) withheld as open`, and `post --status clean` is refused with
+exit 32 before anything is posted. The merge gate refuses on the number itself (see
+[merge-authority.md](merge-authority.md#computed-verdicts-at-the-gate)). Every verdict at a
+head must pass, so it holds the merge for that whole head and ends with a review at a new one.
 
 **`keep-evidence --caller <role> [--identity-dir <path>] --repo <owner/name> --pr <n>
 --head-sha <sha> [--role <role>] [--comment-id <id>] --file <path> [--file <path> ...]`**
@@ -1765,13 +1800,14 @@ is refused before any host call (exit **1** and **64**).
 
 **`stage-inputs --caller <role> [--identity-dir <path>] --repo <owner/name> --pr <n> --findings
 <path> [--dropped <path>] [--scanner-input <path>] [--spec-coverage <path>]
-[--reject-justification-file <path>] [--state-file <path>] [--resolved-findings <path>]`** is how
+[--reject-justification-file <path>] [--state-file <path>] [--resolved-findings <path>]
+[--withheld <path>]`** is how
 the files a `post` is built from reach it. `post` is a gate-store verb that runs outside the shell
 sandbox, so it reads no path a caller names; `stage-inputs` stays inside the sandbox, where the
 sandbox's read bounds apply to what it can copy. It binds `--caller` as `post` does (a mismatch
 exits **7**, before any file is read), copies each named file, byte for byte, under a fixed name
 (`findings`, `dropped`, `scanner_input`, `spec_coverage`, `reject_justification`, `state`,
-`resolved_findings`) into a directory it computes from the bound caller, repository and pull
+`resolved_findings`, `withheld`) into a directory it computes from the bound caller, repository and pull
 request (mode `0700`, files `0600`, beside the staged review body), and writes a `manifest.json`
 holding each copy's size and sha256. A staged set replaces any earlier one for the same key as a
 whole. A missing or unreadable file, a file that is not a regular file, no `--findings`, or an
@@ -1784,7 +1820,7 @@ a single link and owned by the effective user, and checks the bytes of every ent
 manifest before it reads any of them. It refuses before posting, with exit **34**, when nothing is
 staged, an input is missing, is not listed in the manifest, is listed but not staged, or does not
 match its manifest entry, naming the input and the staging step. A path given to `post` for any of
-the seven inputs is not read: `post` exits **1**, naming the flags and `stage-inputs`. A post that
+these inputs is not read: `post` exits **1**, naming the flags and `stage-inputs`. A post that
 lands removes the staged set; a post that does not keeps it.
 
 Exit codes of the two subcommands: **0** done, **64** unusable input (`apply-drops` also
@@ -1810,10 +1846,10 @@ of `{step, line}`:
 | `criteria` | `loadout-spec show <hash> --field acceptance_criteria` | with `--spec-hash` |
 | `run` | `run --caller <role> ... --out <work>/run` (with `--spec-hash`) | always |
 | `hits` | `apply-drops` with no records and its own outputs, listing the numbered scanner hits | with `--scanner-input` |
-| `apply` | `apply-drops` to `judged.json` and `dropped.json`, with `--records-out <work>/records.txt` (the records come from `--record` arguments appended to the line; see `records_input`) (with `--manifest`, so every drop carries `read_at`; with the scanner input, the coverage and the reject-reason file under a spec) | always |
+| `apply` | `apply-drops` to `judged.json`, `dropped.json` and `withheld.json` (`--withheld-out`), with `--records-out <work>/records.txt` (the records come from `--record` arguments appended to the line; see `records_input`) (with `--manifest`, so every drop carries `read_at`; with the scanner input, the coverage and the reject-reason file under a spec) | always |
 | `check` | `check-drops` against the manifest | always |
-| `stage_evidence` | `stage-evidence --caller <role> --file ...` for the findings, judged, dropped and records files, the coverage file under a spec and the scanner input; the post that lands keeps them | always |
-| `stage_inputs` | `stage-inputs --caller <role> --repo <repo> --pr <n> --findings <judged file> --dropped <dropped file>`, with the scanner input and, under a spec, `--spec-coverage <coverage file>`; the post that follows reads only these | always |
+| `stage_evidence` | `stage-evidence --caller <role> --file ...` for the findings, judged, dropped, withheld and records files, the coverage file under a spec and the scanner input; the post that lands keeps them | always |
+| `stage_inputs` | `stage-inputs --caller <role> --repo <repo> --pr <n> --findings <judged file> --dropped <dropped file> --withheld <withheld file>`, with the scanner input and, under a spec, `--spec-coverage <coverage file>`; the post that follows reads only these | always |
 | `post_clean`, `post_blocking` | `post --caller <role> ... --status clean` and `--status blocking` (with `--spec-hash`, under a spec); no input file is named | always |
 | `stage_inputs_reject` | the `stage_inputs` line plus `--reject-justification-file <reject-reason file>`, run before the reject posts | with `--spec-hash` |
 | `post_clean_reject`, `post_blocking_reject` | the same post lines, run after `stage_inputs_reject` | with `--spec-hash` |
@@ -1827,7 +1863,7 @@ procedure when given, else by none. `--role` is an opaque word printed into the 
 is the invoking identity that reads the host, and no behaviour depends on either. The
 `--scanner-input` path is where the role's scanner input will be written; it is not read when
 the procedure prints, and a file name equal to another kept file's (`findings.json`,
-`judged.json`, `dropped.json`, `records.txt`, `coverage.json`) is a usage error. Nothing is
+`judged.json`, `dropped.json`, `withheld.json`, `records.txt`, `coverage.json`) is a usage error. Nothing is
 staged for a refused input. Exit codes: **0** printed, **1** usage (a malformed `--spec-hash`, a
 control character in a value, a clashing scanner file name), **5** host unreadable, **7** caller
 mismatch, **33** the spec is not in the store, **64** `--out` unusable. The procedure runs
@@ -3044,6 +3080,7 @@ path and the file.
 | `findings.open` | the findings the computed verdict blocks on and holds open |
 | `findings.advisory` | findings kept out of judgment on the lighter docs-only path |
 | `dropped` | the candidates dropped by the caller, each with its `reason` |
+| `withheld` | only when the review withheld a candidate (`schema_version` 3): each in full, with its `state` and `reason` |
 | `chunks` | one entry per chunk: `index`, `files`, and `hunks`, the spans each hunk covers (`file`, `first`, `last` in the new numbering, `old_first`, `old_last` in the old). `hunks` is null when the findings file predates span recording, and `chunks` is null when the findings file carries no chunk record (a bare findings array) |
 
 `loadout-review run` writes the same spans into each `chunks[]` entry of
@@ -5667,6 +5704,8 @@ every earlier version.
 | review-result fence (`review-result.schema.json`) | `fence_schema_version` 1 to 7 | 1 to 8 | adds the optional `defect_class` and `class_fix` to each `evaluated_findings` entry at version 8, a superset of version 7 that adds nothing to the computed verdict. It is stamped only on a fence whose findings state a class; every other fence keeps the version it had, and every earlier fence is still read. A reader below version 8 refuses a fence that carries them, so every reader of a deployment must be at this release before `defect_class` is switched on for a reviewer |
 | review-result fence (`review-result.schema.json`) | `fence_schema_version` 1 to 8 | 1 to 9 | adds the optional `stability` block and, on each `evaluated_findings` entry, `passes_seen` and `passes_total` at version 9, a superset of version 8 that adds nothing to the computed verdict. It is stamped only on a fence of a review whose `review.profiles.<name>.passes` was above 1; every other fence keeps the version it had, and every earlier fence is still read. A reader below version 9 refuses a fence that carries them, so every reader of a deployment must be at this release before `passes` is raised above 1 for a reviewer. The accepted versions are defined once, as `FENCE_SCHEMA_VERSIONS` in `merge/fence_state.py`; the regex that scans a damaged fence is derived from it, and one test holds the schema's enum and the stamping chain to it |
 | review record (`review-record.schema.json`) | `schema_version` 1 | 1 to 2 | adds the optional `passes_total` and `stability` at version 2, and `passes_seen` and `passes_total` on each `findings.evaluated` entry. Stamped only for a review of more than one pass; every other record stays version 1 |
+| review-result fence (`review-result.schema.json`) | `fence_schema_version` 1 to 10 | 1 to 11 | adds the optional `withheld` object, two counts, at version 11. It is stamped only on a fence of a post that withheld a candidate; every other fence keeps the version it had. A reader below version 11 refuses a fence that carries it, so every reader of a deployment must be at this release before `withhold` is used. A fence that withholds one as open also states `findings_open`, empty if need be, so that such a reader treats it as holding state when it is not the newest one |
+| review record (`review-record.schema.json`) | `schema_version` 1 to 2 | 1 to 3 | adds the optional `withheld` array at version 3. Stamped only for a review that withheld a candidate |
 
 A reader that predates a version refuses a fence or record that carries it, which is why
 the versions moved; an upgrade needs every reader of a deployment to be at this release
