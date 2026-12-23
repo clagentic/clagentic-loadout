@@ -631,13 +631,16 @@ def _until(condition, what: str, seconds: float = 30.0) -> None:
 # Takes the one host slot, records its label in the order log, keeps the slot until a
 # `release-<label>` file appears, then lets go. Every change to the runs queued ahead of it
 # is appended to `seen-<label>`; with a wait budget (a fifth argument, seconds) a wait that
-# runs out leaves `expired-<label>` and no slot.
+# runs out leaves `expired-<label>` and no slot. A sixth argument, `fixed-pause`, keeps the
+# pause between passes at its starting value, as a release without the growing pause waits.
 _QUEUE_WORKER = (
     "import json, os, sys, time\n"
     "from pathlib import Path\n"
     "from clagentic_loadout.repo_test import locks\n"
     "reports, label, log = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])\n"
-    "budget = float(sys.argv[4]) if len(sys.argv) > 4 else None\n"
+    "budget = float(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] else None\n"
+    "if sys.argv[5:] == ['fixed-pause']:\n"
+    "    locks._POLL_CAP_SECONDS = locks._POLL_SECONDS\n"
     "def on_wait(scope, holders, ahead):\n"
     "    fd = os.open(log.parent / ('seen-' + label), os.O_WRONLY | os.O_APPEND | os.O_CREAT)\n"
     "    os.write(fd, (json.dumps(ahead) + '\\n').encode())\n"
@@ -665,19 +668,27 @@ def _ticket_numbers(reports: Path) -> dict[str, int]:
 
 
 # Labels in the order they ask for the slot, the one killed while it waits (or None), the
-# order the slot is then granted in (None: the order of their ticket numbers), and whether
-# they all start at once, with no wait between starts.
+# order the slot is then granted in (None: the order of their ticket numbers), whether
+# they all start at once, with no wait between starts, and which of them wait with a fixed pause.
 _QUEUE_ROWS = [
-    pytest.param(["A", "B", "C"], None, ["A", "B", "C"], False, id="arrival-order-kept"),
-    pytest.param(["A", "B", "C"], "A", ["B", "C"], False, id="dead-waiter-skipped-and-cleaned-up"),
-    pytest.param(["A", "B", "C"], "B", ["A", "C"], False, id="dead-middle-waiter-skipped"),
-    pytest.param(list("ABCDEF"), None, None, True, id="concurrent-arrivals-granted-by-ticket-number"),
+    pytest.param(["A", "B", "C"], None, ["A", "B", "C"], False, (), id="arrival-order-kept"),
+    pytest.param(["A", "B", "C"], "A", ["B", "C"], False, (), id="dead-waiter-skipped-and-cleaned-up"),
+    pytest.param(["A", "B", "C"], "B", ["A", "C"], False, (), id="dead-middle-waiter-skipped"),
+    pytest.param(list("ABCDEF"), None, None, True, (), id="concurrent-arrivals-granted-by-ticket-number"),
+    pytest.param(["A", "B"], None, ["A", "B"], False, ("A",), id="fixed-pause-waiter-ahead-of-a-growing-one"),
+    pytest.param(["A", "B"], None, ["A", "B"], False, ("B",), id="growing-pause-waiter-ahead-of-a-fixed-one"),
 ]
 
 
-@pytest.mark.parametrize("arrivals,killed,expected,concurrent", _QUEUE_ROWS)
+@pytest.mark.parametrize("arrivals,killed,expected,concurrent,fixed", _QUEUE_ROWS)
 def test_the_host_slot_goes_to_waiters_in_arrival_order(
-    tmp_path: Path, reports: Path, arrivals: list[str], killed: str | None, expected: list[str] | None, concurrent: bool
+    tmp_path: Path,
+    reports: Path,
+    arrivals: list[str],
+    killed: str | None,
+    expected: list[str] | None,
+    concurrent: bool,
+    fixed: tuple[str, ...],
 ) -> None:
     log = tmp_path / "order.log"
     holder = locks.Held()
@@ -685,8 +696,9 @@ def test_the_host_slot_goes_to_waiters_in_arrival_order(
     procs: dict[str, subprocess.Popen[str]] = {}
     try:
         for count, label in enumerate(arrivals, start=1):
+            extra = ["", "fixed-pause"] if label in fixed else []
             procs[label] = subprocess.Popen(
-                [sys.executable, "-c", _QUEUE_WORKER, str(reports), label, str(log)],
+                [sys.executable, "-c", _QUEUE_WORKER, str(reports), label, str(log), *extra],
                 env=dict(os.environ),
                 text=True,
             )
@@ -703,6 +715,9 @@ def test_the_host_slot_goes_to_waiters_in_arrival_order(
         if killed is not None:
             procs[killed].kill()
             procs[killed].wait(timeout=30)
+        if fixed:
+            # Long enough that the growing pause is at its cap when the slot comes free.
+            time.sleep(2 * locks._POLL_CAP_SECONDS)
         holder.release()
         for index, label in enumerate(expected, start=1):
             _until(lambda index=index: log.exists() and len(log.read_text().split()) == index, f"{label} taking the slot")
@@ -761,6 +776,74 @@ def test_a_wait_that_runs_out_its_budget_leaves_no_ticket_and_moves_the_queue_up
                 proc.kill()
                 proc.wait(timeout=30)
     assert log.read_text().split() == ["second"]
+    assert _tickets(reports) == []
+
+
+class _Clock:
+    """Stands in for the time module of the locks: a sleep is recorded and only moves the
+    clock, and the held lock is released during the sleep numbered *release_during*."""
+
+    def __init__(self, held: locks.Held, release_during: int | None) -> None:
+        self.now = 0.0
+        self.pauses: list[float] = []
+        self._held, self._release_during = held, release_during
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.pauses.append(seconds)
+        self.now += seconds
+        if len(self.pauses) == self._release_during:
+            self._held.release()
+
+
+_GROWING = [0.05, 0.1, 0.2, 0.4, 0.8]
+# The lock waited for, whether another run holds it, the pause during which it lets go (None:
+# never), the wait budget, and every pause the waiter then takes.
+_PAUSE_ROWS = [
+    pytest.param("host", False, None, None, [], id="a-free-lock-is-taken-without-a-pause"),
+    pytest.param("checkout", True, 8, None, [*_GROWING, 1.0, 1.0, 1.0], id="the-pause-grows-to-its-cap"),
+    pytest.param("host", True, None, 3.0, [*_GROWING, 1.0, 0.45], id="no-pause-lasts-past-the-budget"),
+]
+
+
+@pytest.mark.parametrize("scope,taken,release_during,budget,pauses", _PAUSE_ROWS)
+def test_a_waiter_pauses_longer_the_longer_it_waits_and_never_past_its_budget(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scope: str,
+    taken: bool,
+    release_during: int | None,
+    budget: float | None,
+    pauses: list[float],
+) -> None:
+    reports = tmp_path / "reports"
+
+    def acquire(held: locks.Held, deadline: float | None, run_id: str) -> float:
+        holder = {"run_id": run_id, **liveness.capture_identity(os.getpid())}
+        if scope == "host":
+            return locks.acquire_host_slot(held, reports, 1, deadline, holder=holder)
+        return locks.acquire_checkout(held, reports, tmp_path / "repo", deadline, holder=holder)
+
+    other, waiter = locks.Held(), locks.Held()
+    if taken:
+        acquire(other, None, "holder")
+    clock = _Clock(other, release_during)
+    monkeypatch.setattr(locks, "time", clock)
+    try:
+        if budget is None:
+            assert acquire(waiter, None, "waiter") == pytest.approx(sum(pauses))
+        else:
+            with pytest.raises(locks.LockWaitTimeout) as caught:
+                acquire(waiter, budget, "waiter")
+            assert caught.value.waited == pytest.approx(budget)
+            assert [item["run_id"] for item in caught.value.holders] == ["holder"]
+    finally:
+        other.release()
+        waiter.release()
+
+    assert clock.pauses == pytest.approx(pauses)
     assert _tickets(reports) == []
 
 
