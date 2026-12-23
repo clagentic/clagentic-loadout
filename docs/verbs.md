@@ -1702,20 +1702,22 @@ Outputs, each replacing an earlier file at its path atomically:
 - **withheld** (`--withheld-out`, required with a `withhold` record): an array of the withheld
   candidates, each with every field it had, its `state` and `reason`, `scanner` for a hit, and
   `read_at` when `--manifest` is given; empty when there are none. A withheld candidate is
-  never in the dropped entries.
+  never in the dropped entries. With at least one, the judged findings also carry
+  `withheld_counts` (`dropped` and `open`); with none that document has no such key.
 - **coverage** (`--coverage-out`): `[{criterion, status}]` in record order, the file
   `post --spec-coverage` takes.
 - **reject reason** (`--reject-reason-out`): the `reject` text, for `post
   --reject-justification-file`. A file left at that path by an earlier run is removed
   when the records hold no `reject` record.
 
-Standard output is one JSON object: `result` (`written`), the output paths, the drop
-counts, `withheld_counts` (`dropped` and `open`), `withheld` (the entries in full), `read_at` (or null) and `hits`, every scanner hit with its `sN` id, `scanner`,
-`file`, `line` and `rule_id`. Exit **64** names the line number (or the path, or for an
-inline record the `--record` argument number) of an unreadable or malformed file, an
-unknown record, an id that names no finding or hit, an id dropped or withheld twice (or
-both), a `withhold` without its state or reason or without `--withheld-out`, a tag on a
-dropped or withheld finding, a kept finding with no tag, or a spec record outside spec mode.
+Standard output is one JSON object: `result` (`written`), the output paths, the drop counts,
+`withheld_counts` (`dropped` and `open`), `withheld` (the entries in full), `read_at` (or null)
+and `hits`, every scanner hit with its `sN` id, `scanner`, `file`, `line` and `rule_id`. Exit
+**64** names the line number (or the path, or for an inline record the `--record` argument
+number) of an unreadable or malformed file, an unknown record, an id that names no finding or
+hit, an id dropped or withheld twice (or both), a `withhold` without its state or reason,
+without `--withheld-out` or on a bare findings array, a tag on a dropped or withheld finding, a
+kept finding with no tag, or a spec record outside spec mode.
 
 **Withholding a candidate.** Three records remove a candidate from the findings; they differ
 in what the public comment says.
@@ -1727,10 +1729,9 @@ in what the public comment says.
 | `withhold <id> open <reason>` | held to be a real defect that must not be shown | a number | never CLEAN |
 
 The tool does not decide what is private: the reviewer does, by choosing the record. `post`
-reads the withheld file as one more staged input (`stage-inputs --withheld <path>`; with none
-staged, nothing is withheld, so the file must be named when it is staged) and takes each
-withheld candidate, matched by `file:line:rule_id` and message, out of everything the comment
-is built from: the findings, the scanner hits it reads again (as findings and in the
+reads the withheld file as one more staged input (`stage-inputs --withheld <path>`) and takes
+each withheld candidate, matched by `file:line:rule_id` and message, out of everything the
+comment is built from: the findings, the scanner hits it reads again (as findings and in the
 outside-range list), failure sequences, spec tags, open and evaluated findings, class
 guidance, and the run's dropped, resolved and pass-stability entries. The comment header adds
 `N withheld`, the body one line, `Withheld candidates: N (D dropped, O open); not shown
@@ -1739,6 +1740,17 @@ here.`, and the fence a `withheld` object with those two counts and nothing else
 and so does the [review record](#review-records). What the comment still shows: another
 candidate at the same place that was not withheld, and text the caller supplies as such (a
 scanner's status reason, a clearance's evidence, the docs-only rejection).
+
+**A `post` that cannot leave them out is refused before any host call.** The judged findings
+state the two counts under `withheld_counts`, which never reaches the comment or its fence. A
+staged withheld input that is missing or holds other counts is exit **34**. A withheld scanner
+hit that the staged scanner input does not hold (by the same matching), or with no scanner
+input staged, is exit **32**, naming its position in the withheld input. Neither names the
+candidate's text. A `withhold` record on a bare findings array, which cannot state the counts,
+is refused by `apply-drops`.
+
+When an entry that is not withheld still shows the file and line of a withheld candidate,
+whatever its rule, `post` prints one notice for that candidate on stderr and posts.
 
 With one or more withheld as open the outcome is BLOCKED (DEGRADED and STALE keep theirs), the
 reasons start with `N candidate(s) withheld as open`, and `post --status clean` is refused with
