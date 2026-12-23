@@ -386,12 +386,12 @@ def _acquire(
     ticket: Path | None = None,
 ) -> tuple[int, Path, float]:
     """Take the first free lock of *paths*, looking again after a pause that grows while
-    the wait lasts, until it is free or *deadline* (monotonic) passes, and record *holder* beside it. With a *ticket* a waiter tries
-    the locks only when no live waiter is queued ahead of it, so locks go in arrival
-    order. *on_wait* is called with the scope, the holders of the locks and the run ids
-    queued ahead (None without a ticket) each time that set changes while waiting
-    (holders empty when no live holder is recorded). Returns (descriptor, lock path,
-    seconds waited)."""
+    the wait lasts, until it is free or *deadline* (monotonic) passes, and record
+    *holder* beside it. With a *ticket* a waiter tries the locks only when no live waiter
+    is queued ahead of it, so locks go in arrival order. *on_wait* is called with the
+    scope, the holders of the locks and the run ids queued ahead (None without a ticket)
+    each time that set changes while waiting (holders empty when no live holder is
+    recorded). Returns (descriptor, lock path, seconds waited)."""
     started = time.monotonic()
     announced: tuple[list[dict[str, str]], list[str] | None] | None = None
     seen: list[dict[str, str]] = []

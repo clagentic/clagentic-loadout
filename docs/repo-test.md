@@ -205,6 +205,8 @@ invocations from breaking each other. A wait never refuses a run, and it is not 
 run's `--timeout`, which bounds only the prepare step and the command and starts counting when
 they do. A run that waits for a lock is `running` with phase `queued`, and the report names who it
 waits on. A lock belongs to the open file, so it is released on every exit, a kill included.
+A waiting run looks again after a pause that grows to one second in the first seconds of a wait,
+so a freed lock is taken, and a changed position or holder is reported, within about one second.
 
 The wait has a budget of its own, `CLAGENTIC_LOADOUT_TEST_LOCK_WAIT_SECONDS`, else the user-level
 config key `test.lock_wait_seconds` (`~/.config/clagentic/loadout/config.yaml`), else no bound: the
