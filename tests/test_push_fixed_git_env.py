@@ -545,6 +545,26 @@ def test_the_result_equals_the_one_without_the_setting(shape, host, tmp_path, mo
     assert outcomes[0] == outcomes[1]
 
 
+@pytest.mark.parametrize(
+    ("event", "refused"), [("pre-push", True), ("pre-commit", False)], ids=["pre-push", "another-event"]
+)
+def test_a_pre_push_hook_defined_in_config_is_refused_for_a_push(
+    event, refused, host, setting_on, monkeypatch, capsys
+):
+    git(["config", "hook.check.command", "true"], host.repo)
+    git(["config", "hook.check.event", event], host.repo)
+
+    code = _push(host, monkeypatch)
+
+    _out, err = capsys.readouterr()
+    assert code == (verb.EXIT_HERMETICITY_FAILED if refused else verb.EXIT_OK), err
+    assert ("defines a pre-push hook in its config" in err) is refused
+    assert (host.server_ref("refs/heads/feature") is None) is refused
+    # A fetch and a read-back run no pre-push hook.
+    git_push.git_fetch_with_token("origin", "main", TOKEN, host.repo)
+    assert git_push.git_ls_remote_with_token("origin", "main", TOKEN, host.repo).returncode == 0
+
+
 def test_a_partial_clone_is_refused_with_nothing_sent(host, setting_on, tmp_path, monkeypatch, capsys):
     clone = tmp_path / "partial"
     git(["clone", "-q", "--filter=blob:none", f"file://{host.bare}", str(clone)], tmp_path)
@@ -862,8 +882,9 @@ def test_a_complete_proxy_address_is_read(address, setting_on):
     [
         ("://user:PROXY-SECRET-value@h", "PROXY-SECRET-value"),
         ("http://user:PROXY-SECRET/value@127.0.0.1:1", "PROXY-SECRET"),
+        ("http://us%65r:PROXY%2DSECRET/value@127.0.0.1:1", "PROXY-SECRET"),
     ],
-    ids=["no-scheme", "delimiter-in-password"],
+    ids=["no-scheme", "delimiter-in-password", "percent-escape-in-name"],
 )
 def test_the_user_level_proxy_is_masked_in_what_is_shown(address, secret, host, setting_on, capsys):
     _user_config(host.server, yaml.safe_dump({"fixed_git_env": {"proxy": address}}))
@@ -894,21 +915,36 @@ def test_the_read_back_id_is_not_masked(host, setting_on, monkeypatch):
 # -- a failure after the push ------------------------------------------------
 
 
+@pytest.mark.parametrize("then_fails", [False, True], ids=["one-address", "then-a-failing-address"])
 def test_a_checkout_that_cannot_be_written_after_the_push_is_a_warning(
-    host, setting_on, monkeypatch, capsys
+    then_fails, host, setting_on, tmp_path, monkeypatch, capsys
 ):
-    real = git_push._credentialed_git_env
+    if then_fails:
+        second = host.bare.parent / "second.git"
+        shutil.copytree(host.bare, second)
+        for name in ("some-repo", "second"):
+            git(["config", "--add", "remote.origin.pushurl",
+                 f"http://{host.server.authority}/some-owner/{name}.git"], host.repo)
+        _second_is_not_fast_forward(host, second, tmp_path)
+    real = private_repo.Checkout._run
 
-    def fails_once_pushed(value, **kwargs):
-        if value is None and host.server_ref("refs/heads/feature"):
+    def unwritable(self, args, **kwargs):
+        if args[0] == "update-ref" or (args[0] == "config" and args[1].startswith("branch.")):
             raise OSError("no space left")
-        return real(value, **kwargs)
+        return real(self, args, **kwargs)
 
-    monkeypatch.setattr(git_push, "_credentialed_git_env", fails_once_pushed)
+    monkeypatch.setattr(private_repo.Checkout, "_run", unwritable)
 
-    git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
+    said = []
+    if then_fails:
+        with pytest.raises(git_push.GitPushError) as excinfo:
+            git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
+        said = list(excinfo.value.local_hook_lines)
+    else:
+        git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
 
     assert "succeeded but its tracking ref" in capsys.readouterr().err
+    assert not [line for line in said if "set up to track" in line]
     assert host.server_ref("refs/heads/feature")
 
 
