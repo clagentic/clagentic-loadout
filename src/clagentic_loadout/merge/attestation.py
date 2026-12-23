@@ -152,12 +152,11 @@ def build_attestation_body(
 
       - `gated_head_sha`: the HEAD SHA the gate chain evaluated (merge.verb's
         `current_head_sha`, read once and reused by every gate above).
-      - `merged_sha`: the SHA that actually landed. Today this is the same
-        value as `gated_head_sha` (loadout-merge's merge_pr backends do not
-        return a distinct post-merge commit SHA) -- kept as a SEPARATE
-        parameter, not collapsed into one field, so a caller wired to a
-        merge_pr response that DOES report a distinct merge-commit SHA in
-        the future can pass it without this function's signature changing.
+      - `merged_sha`: the SHA the merge actually produced -- merge.verb
+        passes the post-merge readback's verified merge commit SHA, falling
+        back to merge_pr's return, else "unknown". It differs from
+        `gated_head_sha` whenever the forge makes a merge or squash commit,
+        and equals it on a fast-forward.
       - `required_reviewer_logins`: the resolved git-host logins (never agent
         names) of the reviewers whose clean verdicts gated this merge --
         merge.verb's own `required_reviewers.values()` at the point the
