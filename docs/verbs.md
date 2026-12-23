@@ -3660,9 +3660,10 @@ repo needs it.
 **A checkout that is not clean on the base branch is never moved.** The sync above
 (`git checkout --detach`, then `git checkout -B <base>`) applies only when
 `--repo-path` is on the PR's base branch with no changes to tracked files
-(`git status --porcelain --untracked-files=no` empty); a clean checkout keeps today's
-behavior, including ending on the base branch at the merged commit. When it is on any
-other branch, is detached, or has tracked changes, `loadout-merge` and
+(`git status --porcelain --untracked-files=no --ignore-submodules=none` empty, so a changed
+submodule counts whatever the repository's own submodule ignore settings say); a clean
+checkout keeps today's behavior, including ending on the base branch at the merged commit.
+When it is on any other branch, is detached, or has tracked changes, `loadout-merge` and
 `loadout-post-merge` only fetch the merged commit and run the steps in a tool-owned
 detached `git worktree` of the same repository at the merged commit, under the merge
 trees directory (`CLAGENTIC_LOADOUT_MERGE_TREES_DIR`, then user config

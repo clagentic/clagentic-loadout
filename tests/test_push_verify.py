@@ -47,7 +47,14 @@ from clagentic_loadout.push.verify_run import (
 from clagentic_loadout.verdict_record.emit import emit_record
 from clagentic_loadout.verdict_record.record import KIND_PUSH_VERIFY, gate_name, utc_timestamp
 from clagentic_loadout.verdict_record.store import records_at_head, records_root
-from tests._repo_test_support import own_session_child_program, pid_is_gone, profile_text, wait_for_file
+from tests._repo_test_support import (
+    add_submodule,
+    edit_submodule,
+    own_session_child_program,
+    pid_is_gone,
+    profile_text,
+    wait_for_file,
+)
 from tests._support.push_verb import (  # noqa: F401  (fixtures reused, not redefined)
     RecordingTokenProvider as _RecordingTokenProvider,
     RefusingTokenProvider as _RefusingTokenProvider,
@@ -1316,9 +1323,9 @@ def _tracked_then_dirty(repo, remote) -> None:
 
 
 def _tracked_then_hidden_submodule_change(repo, remote) -> None:
-    _add_submodule(repo, repo.parent / "inner")
+    add_submodule(repo, repo.parent / "inner")
     _track_upstream_at_head(repo)
-    _edit_submodule("submodule.sub.ignore")(repo)
+    edit_submodule("submodule.sub.ignore")(repo)
 
 
 def _tracked_then_committed(repo, remote) -> None:
@@ -2051,26 +2058,6 @@ def _remove_hidden_untracked(repo) -> None:
     _git_out(repo, "config", "--unset", "status.showUntrackedFiles")
 
 
-def _add_submodule(repo, origin) -> None:
-    """Commit a submodule `sub` of a new repository at *origin* into *repo*."""
-    origin.mkdir()
-    _git_out(origin, "init", "-q")
-    (origin / "inner.txt").write_text("inner\n")
-    _git_out(origin, "add", "inner.txt")
-    _git_out(origin, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "chore: inner")
-    # Git refuses a local clone for a submodule unless asked, here for this one call.
-    _git_out(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(origin), "sub")
-    _git_out(repo, "commit", "-q", "-m", "chore: add a submodule")
-
-
-def _edit_submodule(setting):
-    def change(repo) -> None:
-        _git_out(repo, "config", setting, "all")
-        (repo / "sub" / "inner.txt").write_text("edited\n")
-
-    return change
-
-
 def _restore_submodule(setting):
     def undo(repo) -> None:
         (repo / "sub" / "inner.txt").write_text("inner\n")
@@ -2103,11 +2090,11 @@ _CHANGED_UNDER_RUN = {
         "uncommitted changes, seen after the command ended",
     ),
     "submodule-edit-while-queued-ignored-by-the-submodule-setting": (
-        "queued", _edit_submodule("submodule.sub.ignore"), _restore_submodule("submodule.sub.ignore"),
+        "queued", edit_submodule("submodule.sub.ignore"), _restore_submodule("submodule.sub.ignore"),
         "uncommitted changes, seen after the locks were taken",
     ),
     "submodule-edit-while-running-ignored-by-the-diff-setting": (
-        "running", _edit_submodule("diff.ignoreSubmodules"), _restore_submodule("diff.ignoreSubmodules"),
+        "running", edit_submodule("diff.ignoreSubmodules"), _restore_submodule("diff.ignoreSubmodules"),
         "uncommitted changes, seen after the command ended",
     ),
     "head-moved-by-a-commit": (
@@ -2152,7 +2139,7 @@ class TestDetachedRunOfAChangedCheckout(TestDetachedRecorded):
     ):
         when, change, undo, problem = _CHANGED_UNDER_RUN[name]
         if name.startswith("submodule-"):
-            _add_submodule(self.repo, tmp_path / "inner")
+            add_submodule(self.repo, tmp_path / "inner")
         (tmp_path / "bin" / "clagentic-loadout").write_text(
             _REAL_TEST_VERB.replace("{python}", sys.executable)
         )

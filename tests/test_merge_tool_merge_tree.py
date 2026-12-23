@@ -24,6 +24,7 @@ from clagentic_loadout.merge import post_merge_verb, tool_merge_tree, verb
 from clagentic_loadout.transport import provider_config
 from tests import _merge_support as ms
 from tests._gate_repo import CONFIRMABLE_GITHUB_ORIGIN, make_origin_confirmable
+from tests._repo_test_support import add_submodule, edit_submodule
 
 pytestmark = pytest.mark.usefixtures("processes_ended")
 
@@ -186,6 +187,13 @@ class TestUnsafeTreeReason:
         (work / "README.md").write_text("changed\n", encoding="utf-8")
         assert "tracked files" in tool_merge_tree.unsafe_tree_reason(work, _BASE, "HEAD")
 
+
+    def test_a_changed_submodule_the_repository_ignores_is_unsafe(self, tmp_path):
+        work, _, _ = _scenario(tmp_path, shape="clean-base")
+        add_submodule(work, tmp_path / "inner")
+        assert tool_merge_tree.unsafe_tree_reason(work, _BASE, "HEAD") is None
+        edit_submodule("submodule.sub.ignore")(work)
+        assert "tracked files" in tool_merge_tree.unsafe_tree_reason(work, _BASE, "HEAD")
 
     def test_local_commit_outside_the_target_is_unsafe(self, tmp_path):
         work, merged, _ = _scenario(tmp_path, shape="local-commit")
