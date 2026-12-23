@@ -1237,6 +1237,10 @@ def _asks_on_the_later_request(world: _World) -> None:
     world.other.open_reads = True
 
 
+def _second_at_in_the_proxy(world: _World) -> None:
+    world.config("http.proxy", world.proxy.address.replace("@", "@domain:word@"))
+
+
 def _proxies_differ_between_push_addresses(world: _World) -> None:
     for url in (world.host.url, f"http://{world.front.authority}/{_REPO}.git"):
         git(["config", "--add", "remote.origin.pushurl", url], world.host.repo)
@@ -1286,6 +1290,9 @@ _LOGIN_ROWS = {
     "proxies-differ-between-push-addresses": (
         "push", "0", _proxies_differ_between_push_addresses,
         "has a user name but no password",
+    ),
+    "second-at-in-the-proxy": (
+        "push", "0", _second_at_in_the_proxy, "has a user name but no password",
     ),
     "bypassed-proxy": ("push", "0", _bypassed, None),
     "proxy-that-never-asks": ("push", "0", _open_proxy, None),
@@ -1356,10 +1363,36 @@ def test_a_login_is_answered_for_the_approved_address_only(
         assert world.host.server_ref("refs/heads/feature") is None
 
 
-def test_no_password_is_asked_for_a_proxy_on_the_git_hosts_own_name(world, tmp_path, monkeypatch):
+def _proxy_on_the_git_hosts_own_name(world: _World) -> str:
     """Without a port, such a proxy is named in a prompt as the git host is, so
     git must not ask at all. Nothing listens here: git asks before it connects."""
+    world.remote(f"http://127.0.0.1/{_REPO}.git")
+    world.config("http.proxy", "http://x-access-token@127.0.0.1")
+    return ""
+
+
+def _negotiating_push(world: _World) -> str:
+    world.config("push.negotiate", "true")
+    _open_checkout_proxy(world)
+    return world.open_proxy.address
+
+
+#: (operation, arrangement giving the proxy no prompt may name, "" for no
+#: prompt at all, whether the operation fails)
+_UNASKED_ROWS = {
+    "proxy-on-the-git-hosts-own-name": ("read-back", _proxy_on_the_git_hosts_own_name, True),
+    "negotiating-push": ("push", _negotiating_push, False),
+}
+
+
+@pytest.mark.parametrize(
+    ("operation", "arrange", "fails"), _UNASKED_ROWS.values(), ids=_UNASKED_ROWS.keys()
+)
+def test_no_password_is_asked_for_a_checkout_proxy(
+    operation, arrange, fails, world, tmp_path, monkeypatch
+):
     asked = tmp_path / "prompts"
+    asked.touch()
     build = git_push.make_askpass_script
 
     def recording(*args):
@@ -1367,12 +1400,11 @@ def test_no_password_is_asked_for_a_proxy_on_the_git_hosts_own_name(world, tmp_p
         return f"{first}\nprintf '%s\\n' \"$1\" >> '{asked}'\n{rest}"
 
     monkeypatch.setattr(git_push, "make_askpass_script", recording)
-    world.remote(f"http://127.0.0.1/{_REPO}.git")
-    world.config("http.proxy", "http://x-access-token@127.0.0.1")
+    proxy = arrange(world)
 
-    assert _failure("read-back", world.host.repo)
+    assert bool(_failure(operation, world.host.repo)) is fails
 
-    assert not asked.exists(), asked.read_text()
+    assert not [line for line in asked.read_text().splitlines() if proxy in line]
 
 
 @pytest.mark.parametrize("row", ["http_proxy-push", "http.proxy-push", "another-name-push"])

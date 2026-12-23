@@ -150,13 +150,15 @@ def checkout_proxy_arguments(
     completed = [with_empty_password(proxy) for proxy in proxies if proxy]
     if not any(completed):
         return []
-    if len(proxies) > 1 or "=" in remote:
+    if len(proxies) > 1 or "=" in remote or any("@" in _split(p)[3] for p in proxies if p):
         raise ProxyPasswordRefusedError(
             "the proxy in this checkout's config has a user name but no password; git "
             "cannot ask for one here. Write both, or neither. This step sent nothing."
         )
     login.emptied_proxy_password = True
-    return ["-c", "=".join((key, completed[0]))]
+    # A negotiating push starts a fetch that names the address, not the remote, so
+    # the option above would not reach it.
+    return ["-c", "=".join((key, completed[0])), "-c", "push.negotiate=false"]
 
 
 def _host_forms(host: str, port: str | None, default: int) -> set[str]:
