@@ -947,11 +947,14 @@ def _push_from_private_repo(
             break
 
     last = next((o for o in reversed(outcomes) if o.returncode != 0), outcomes[-1])
-    return subprocess.CompletedProcess(
-        last.args,
-        last.returncode,
-        "".join(o.stdout for o in outcomes),
-        "".join(o.stderr for o in outcomes),
+    return private_repo.without_proxy_secrets(
+        subprocess.CompletedProcess(
+            last.args,
+            last.returncode,
+            "".join(o.stdout for o in outcomes),
+            "".join(o.stderr for o in outcomes),
+        ),
+        settings,
     )
 
 
@@ -1098,6 +1101,7 @@ def git_ls_remote_with_token(
         ) as repo:
             with env_for(token) as env:
                 result = repo.ls_remote(env, urls[0], ref)
+        result = private_repo.without_proxy_secrets(result, settings, mask_stdout=False)
     return subprocess.CompletedProcess(
         result.args,
         result.returncode,

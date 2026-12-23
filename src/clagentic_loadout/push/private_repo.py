@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ from clagentic_loadout.push.git_hermeticity import (
     RepoLocalConfigHazardError,
     check_git_version,
 )
+from clagentic_loadout.push.push_redaction import redact_push_secrets, redact_remote_locations
 from clagentic_loadout.transport.provider_config import load_user_config_section
 
 CONFIG_SECTION = "fixed_git_env"
@@ -55,7 +57,7 @@ _OFF = ("0", "false", "no", "off")
 _MIN_GIT_VERSION = (2, 32)
 
 _TURN_OFF = (
-    f"Nothing was sent. To use the other path, set {CONFIG_SECTION}.{KEY_ENABLED} to false "
+    f"This step sent nothing. To use the other path, set {CONFIG_SECTION}.{KEY_ENABLED} to false "
     f"in the user-level config, or {ENABLE_ENV_VAR}=0."
 )
 
@@ -112,7 +114,7 @@ def load_settings(config_root: str | Path | None = None) -> Settings:
     if raw_env:
         if raw_env not in _ON + _OFF:
             raise FixedGitEnvRefusedError(
-                f"{ENABLE_ENV_VAR} must be one of {_ON + _OFF}, got {raw_env!r}. Nothing was sent."
+                f"{ENABLE_ENV_VAR} must be one of {_ON + _OFF}, got {raw_env!r}. This step sent nothing."
             )
         enabled = raw_env in _ON
     else:
@@ -120,7 +122,7 @@ def load_settings(config_root: str | Path | None = None) -> Settings:
         if not isinstance(enabled, bool):
             raise FixedGitEnvRefusedError(
                 f"{CONFIG_SECTION}.{KEY_ENABLED} in the user-level config must be true or "
-                f"false, got {enabled!r}. Nothing was sent."
+                f"false, got {enabled!r}. This step sent nothing."
             )
     values = {}
     for key in (KEY_PROXY, KEY_CA_FILE):
@@ -132,6 +134,26 @@ def load_settings(config_root: str | Path | None = None) -> Settings:
                 f"string. {_TURN_OFF}"
             )
         values[key] = value
+    proxy = values[KEY_PROXY]
+    if enabled and proxy is not None:
+        # As git splits it: up to the first delimiter, user name and password before the first `@`.
+        authority = re.split(r"[/?#]", proxy.split("://", 1)[-1], maxsplit=1)[0]
+        userinfo, at, _ = authority.partition("@")
+        if at and ":" not in userinfo:
+            # The value is not echoed.
+            raise FixedGitEnvRefusedError(
+                f"{CONFIG_SECTION}.{KEY_PROXY} in the user-level config has a user name but no "
+                f"password; git cannot ask for one here. Write both, or neither. {_TURN_OFF}"
+            )
+    ca_file = values[KEY_CA_FILE]
+    if enabled and ca_file is not None:
+        values[KEY_CA_FILE] = os.path.expanduser(ca_file)
+        # A relative path would be read from the working directory.
+        if not os.path.isabs(values[KEY_CA_FILE]):
+            raise FixedGitEnvRefusedError(
+                f"{CONFIG_SECTION}.{KEY_CA_FILE} in the user-level config must be an "
+                f"absolute path. {_TURN_OFF}"
+            )
     return Settings(enabled=enabled, proxy=values[KEY_PROXY], ca_file=values[KEY_CA_FILE])
 
 
@@ -142,6 +164,34 @@ def require_supported_git(git_cwd: Path | None) -> None:
             f"the fixed git environment needs git {'.'.join(map(str, _MIN_GIT_VERSION))} or "
             f"newer, this host has {'.'.join(map(str, resolved))}. {_TURN_OFF}"
         )
+
+
+def without_proxy_secrets(
+    result: subprocess.CompletedProcess, settings: Settings, *, mask_stdout: bool = True
+) -> subprocess.CompletedProcess:
+    """*result* with the user-level proxy address and its password masked in the
+    streams git can quote them in. *mask_stdout* False leaves a stdout that
+    holds ids and ref names only, which a short password could be part of."""
+    proxy = settings.proxy
+    if not proxy:
+        return result
+    user, colon, password = proxy.split("://", 1)[-1].rpartition("@")[0].partition(":")
+    secrets = [proxy]
+    if colon and password:
+        secrets += [password, urllib.parse.unquote(password)]
+        # git reads an unescaped delimiter as the end of the address and quotes
+        # what came before it.
+        head = re.split(r"[/?#]", password, maxsplit=1)[0]
+        if head != password:
+            secrets.append(f"{user}:{head}")
+
+    def mask(text: str) -> str:
+        return redact_push_secrets(
+            redact_remote_locations(text, (proxy,)), known_secrets=tuple(secrets)
+        )
+
+    stdout = mask(result.stdout) if mask_stdout else result.stdout
+    return subprocess.CompletedProcess(result.args, result.returncode, stdout, mask(result.stderr))
 
 
 def announce(action: str, *, private: bool) -> None:
@@ -290,13 +340,18 @@ class Checkout:
 
     def record_pushed(self, remote: str, branch: str, oid: str) -> None:
         """What `push --set-upstream` records in the checkout after a success."""
-        tracking = _tracking_ref(self._fetch_refspecs(remote), f"refs/heads/{branch}")
-        results = []
-        if tracking is not None:
-            results.append(self._run(["update-ref", "-m", "update by push", tracking, oid]))
-        results.append(self._run(["config", f"branch.{branch}.remote", remote]))
-        results.append(self._run(["config", f"branch.{branch}.merge", f"refs/heads/{branch}"]))
-        if any(r.returncode != 0 for r in results):
+        try:
+            tracking = _tracking_ref(self._fetch_refspecs(remote), f"refs/heads/{branch}")
+            results = []
+            if tracking is not None:
+                results.append(self._run(["update-ref", "-m", "update by push", tracking, oid]))
+            results.append(self._run(["config", f"branch.{branch}.remote", remote]))
+            results.append(self._run(["config", f"branch.{branch}.merge", f"refs/heads/{branch}"]))
+            recorded = all(r.returncode == 0 for r in results)
+        except OSError:
+            # The push has already succeeded, so this is not its failure.
+            recorded = False
+        if not recorded:
             print(
                 f"git: WARNING -- the push of {branch!r} succeeded but its tracking ref or "
                 f"upstream could not be recorded in the checkout",
@@ -440,7 +495,7 @@ def _build(path: Path, git_cwd: Path | None, settings: Settings, env: dict, temp
     if settings.proxy:
         wanted.append(("http.proxy", settings.proxy))
     if settings.ca_file:
-        wanted.append(("http.sslCAInfo", os.path.abspath(os.path.expanduser(settings.ca_file))))
+        wanted.append(("http.sslCAInfo", settings.ca_file))
     _write_config(path, wanted, own)
 
     (path / "objects" / "info").mkdir(parents=True, exist_ok=True)
@@ -487,4 +542,5 @@ __all__ = [
     "load_settings",
     "open_private_repository",
     "require_supported_git",
+    "without_proxy_secrets",
 ]
