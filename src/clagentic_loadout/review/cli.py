@@ -504,7 +504,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Settle a candidate this reviewer's own earlier verdict at this head withholds as "
         "open: WITHHELD_ID as listed by `loadout-review open`, REASON why it no longer stands. "
         "Repeatable. Not on a reviewer's own judgement: only after the caller's ruling, and "
-        "the reason names where that ruling is recorded. The comment and fence carry the id "
+        "the reason names where that ruling is recorded. It is a command argument that other "
+        "local users can read and a shell may keep, so write no text of the candidate there. "
+        "The comment and fence carry the id "
         "alone; the reason and the candidate go to the result and the local record.",
     )
     post.add_argument(

@@ -1685,6 +1685,11 @@ the records used, atomically: the records file's text byte for byte, or the inli
 records one per line. It is written only when every input is usable, so a refusal creates
 or changes nothing. The file form is unchanged.
 
+The reason of a `--record 'withhold ...'` is an argument of the command: other local users can
+read it while the command runs, and a shell may keep it in its history. Write there no text of
+the candidate, only a short reason or where the ruling is recorded. The records file form
+(`--records`) keeps it off the command line.
+
 `--coverage-out` turns spec mode on and is given together with `--reject-reason-out`
 (else exit 1). In spec mode every kept finding needs exactly one `tag`, at least one
 `cover` record is required (`post` checks the criterion ids against the spec), and a
@@ -1774,6 +1779,10 @@ comment and fence carry the settled ids and `Settled: N candidate(s) withheld as
 at this head.`; the reason and the candidate go to the result (`settled`) and the local record
 only. A later verdict that withholds the same candidate again gets a new id and blocks by
 itself.
+
+The reason of `--settle-withheld` is an argument of the command: other local users can read it
+while the command runs, and a shell may keep it in its history. Write there no text of the
+candidate, only a short reason or where the ruling is recorded.
 
 A reviewer does not settle one on its own judgement: only after the caller's ruling, and the
 reason names where that ruling is recorded. This is a matter of procedure that the tool does

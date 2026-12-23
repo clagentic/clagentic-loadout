@@ -116,9 +116,9 @@ def write_into_head_dir(
     mode: int = FILE_MODE,
 ) -> Path:
     """Store *payload* as *file_name* under the directory of *head_sha*, with
-    *mode* from its creation, and return its path. *description* names the thing written in the failure
-    message. Raises StoreError when the root is a refused location or the file
-    cannot be written."""
+    *mode* from its creation, and return its path. *description* names the thing
+    written in the failure message. Raises StoreError when the root is a refused
+    location or the file cannot be written."""
     refuse_untrusted(root, untrusted_roots, kind)
     directory = head_dir(root, head_sha)
     try:

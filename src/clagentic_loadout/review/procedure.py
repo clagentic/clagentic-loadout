@@ -335,7 +335,9 @@ def records_input() -> dict[str, str]:
             "comment states only how many are withheld, and an open one blocks. A later post "
             "at the same head settles an open one with --settle-withheld <id> <reason>: never "
             "on a reviewer's own judgement, only after the caller's ruling, and the reason "
-            "names where that ruling is recorded."
+            "names where that ruling is recorded. A reason in a --record or --settle-withheld "
+            "argument can be read by other local users and kept in a shell history, so write "
+            "no text of the candidate there."
         ),
     }
 
