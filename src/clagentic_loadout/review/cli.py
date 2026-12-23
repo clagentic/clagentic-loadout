@@ -93,6 +93,7 @@ from clagentic_loadout.merge.fence_state import (
     KEY_SPEC_HASH,
     KEY_SPEC_TAG,
     KEY_SPEC_TAGS,
+    KEY_SEEN_IN_SOME_PASSES,
     KEY_STABILITY,
     KEY_VERDICT_OUTCOME,
     KEY_VERDICT_REASONS,
@@ -1855,6 +1856,14 @@ def _post_staged(
         )
     except WithheldError as exc:
         _fail(str(exc), EXIT_FINDINGS_INVALID)
+    if not withheld.matches_findings(inputs["findings"]):
+        _fail(
+            f"the {staged_inputs.input_label('findings')} and the "
+            f"{staged_inputs.input_label('withheld')} do not agree on how many candidates are "
+            f"withheld; run {staged_inputs.STAGE_COMMAND} with the --findings and --withheld "
+            "files that one `apply-drops` wrote",
+            EXIT_INPUT_NOT_STAGED,
+        )
     findings = withheld.without(findings)
     resolutions = _parse_resolutions(
         inputs.get("resolved_findings"), label=staged_inputs.input_label("resolved_findings")
@@ -1888,6 +1897,14 @@ def _post_staged(
             state = {k: v for k, v in state.items() if k != KEY_FINDINGS_OPEN}
 
     scanner_input = _parse_scanner_input_arg(inputs.get("scanner_input"), head_sha)
+    unmatched = withheld.unmatched_hits(scanner_input)
+    if unmatched:
+        _fail(
+            f"withheld candidate(s) {unmatched} of the {staged_inputs.input_label('withheld')} "
+            "are scanner hits that the staged scanner input does not hold as they were "
+            "withheld; run `apply-drops` again with the scanner input that is staged",
+            EXIT_FINDINGS_INVALID,
+        )
     if scanner_input is not None:
         if KEY_SCANNERS_RUN in state:
             _fail(
@@ -1985,6 +2002,21 @@ def _post_staged(
                 )
             except ValueError as exc:
                 _fail(f"scanner input: {exc}", EXIT_FINDINGS_INVALID)
+    # Another candidate at the same place that was not withheld is the reviewer's
+    # choice to post; the caller is told that the place shows.
+    stability = evidence.get(KEY_STABILITY)
+    for position, path, line in withheld.still_shown(
+        findings,
+        evidence.get(KEY_DROPPED) or [],
+        evidence.get(KEY_RESOLVED) or [],
+        evidence.get(KEY_OUTSIDE_RANGE) or [],
+        stability.get(KEY_SEEN_IN_SOME_PASSES) or [] if isinstance(stability, Mapping) else [],
+    ):
+        print(
+            f"loadout-review: notice: withheld candidate {position}: {path}:{line} is still "
+            "shown in the comment, by another entry that is not withheld",
+            file=sys.stderr,
+        )
     docs_decision = _docs_only_decision(
         args, owner=owner, repo=repo, caller=caller, platform=platform,
         token_provider=token_provider, opener=opener, live_pr=live_pr, policy=policy,

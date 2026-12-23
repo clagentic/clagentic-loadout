@@ -7,7 +7,9 @@ each kept finding, the coverage of each criterion and, optionally, a rejection o
 the docs-only justification. `apply-drops` turns it into the files `post` reads:
 the judged findings, the dropped entries, the coverage and the rejection reason.
 A withheld candidate leaves the judged findings like a dropped one but never
-enters the dropped entries: it is written in full to an output of its own.
+enters the dropped entries: it is written in full to an output of its own, and the
+judged findings document states how many there are, so a withhold record needs a
+findings document and not a bare array.
 
 Nothing the reviewer wrote is passed to a shell, eval or template; reasons and
 texts are stored as strings. Offline: no host read, no caller. Every input is
@@ -43,7 +45,7 @@ from clagentic_loadout.review.scanner_input import (
     ScannerInputError,
     parse_scanner_input,
 )
-from clagentic_loadout.review.withheld import counts_of
+from clagentic_loadout.review.withheld import KEY_WITHHELD_COUNTS, counts_of
 from clagentic_loadout.sha import FULL_SHA_RE
 
 EXIT_OK = 0
@@ -68,7 +70,9 @@ def add_apply_drops_parser(subparsers: Any) -> None:
         "findings (the document without the dropped findings), the dropped entries `post "
         "--dropped` takes (with read_at, the manifest's head, when --manifest is given) and, "
         "in spec mode, the coverage and the rejection reason. A withheld candidate is left out "
-        "of the findings and the dropped entries and written to --withheld-out. Prints one "
+        "of the findings and the dropped entries and written to --withheld-out, and the judged "
+        "findings state how many there are (a bare findings array cannot, and is refused with "
+        "a withhold record). Prints one "
         "JSON object with the paths, the drop counts, the withheld counts and entries, and "
         "every scanner hit with its sN id; no records "
         "lists the hits. Nothing is written when any input is unusable (exit 64). "
@@ -337,6 +341,12 @@ def run_apply_drops(args: argparse.Namespace) -> int:
                 f"{records.at(records.withholds[0].line)}: a withhold record needs "
                 "--withheld-out, or the candidate would be lost"
             )
+        if records.withholds and not isinstance(document, dict):
+            raise ApplyError(
+                f"{records.at(records.withholds[0].line)}: a withhold record needs a findings "
+                "document (an object with a 'findings' array): a bare array cannot state how "
+                "many candidates were withheld"
+            )
         dropped, withheld = _check_removals(records, findings, hits)
         dropped_positions = {n for kind, n in (d.target for d in records.drops) if kind == "finding"}
         withheld_positions = {
@@ -359,6 +369,8 @@ def run_apply_drops(args: argparse.Namespace) -> int:
             if n not in dropped_positions and n not in withheld_positions
         ]
         judged: Any = {**document, "findings": kept} if isinstance(document, dict) else kept
+        if withheld:
+            judged[KEY_WITHHELD_COUNTS] = counts_of(withheld)
         if args.records_out is not None:
             _write(
                 args.records_out,

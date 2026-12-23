@@ -8,6 +8,10 @@ open counts against the verdict without being shown.
 A candidate is matched as review.dropped_overlap matches a dropped one, by
 ``file:line:rule_id`` and message, with runs of whitespace counted as one space
 because a dropped entry and a scanner hit carry their message on one line.
+
+The judged findings `apply-drops` writes state how many candidates were withheld,
+so that a `post` given no withheld input, or another one, is refused instead of
+posting as if nothing, or less, had been withheld.
 """
 
 from __future__ import annotations
@@ -28,7 +32,12 @@ from clagentic_loadout.merge.fence_state import (
 )
 from clagentic_loadout.review.dropped_overlap import candidate_id, is_listed, messages_by_id
 from clagentic_loadout.review.evaluate import OUTCOME_BLOCKED, OUTCOME_CLEAN, Verdict
-from clagentic_loadout.review.scanner_findings import Ingestion
+from clagentic_loadout.review.scanner_findings import Ingestion, finding_rule_id
+from clagentic_loadout.review.scanner_input import ScannerInput
+
+#: The key of the judged findings document that states the counts. It is left out
+#: when nothing is withheld, and it never reaches the comment or its fence.
+KEY_WITHHELD_COUNTS = "withheld_counts"
 
 
 class WithheldError(ValueError):
@@ -57,6 +66,52 @@ class Withheld:
     @property
     def open_count(self) -> int:
         return self.counts()[WITHHELD_OPEN]
+
+    def matches_findings(self, findings_raw: bytes) -> bool:
+        """Whether these are as many candidates, in each state, as the findings
+        document in *findings_raw* states were withheld. A document that states
+        none, a bare array included, states zero of each."""
+        document = json.loads(findings_raw.decode("utf-8"))
+        stated = document.get(KEY_WITHHELD_COUNTS) if isinstance(document, dict) else None
+        return (counts_of(()) if stated is None else stated) == self.counts()
+
+    def unmatched_hits(self, scanner_input: ScannerInput | None) -> list[int]:
+        """The positions (from 1) of the withheld scanner hits that *scanner_input*
+        does not hold, matched as they are removed. Such a hit cannot be shown to
+        be left out of what is read from that input."""
+        hits = scanner_input.hits if scanner_input is not None else ()
+        listed = messages_by_id(
+            (
+                {
+                    "file": hit.file,
+                    "line": hit.line,
+                    "rule_id": finding_rule_id(hit),
+                    "message": hit.message,
+                }
+                for hit in hits
+            ),
+            form=_collapsed,
+        )
+        return [
+            position
+            for position, entry in enumerate(self.entries, start=1)
+            if "scanner" in entry and not is_listed(entry, listed, form=_collapsed)
+        ]
+
+    def still_shown(self, *lists: Iterable[Any]) -> list[tuple[int, str, int]]:
+        """``(position, file, line)`` of each withheld candidate whose file and line
+        an entry of *lists*, the lists the comment is built from, still shows."""
+        shown = {
+            (item.get("file"), item.get("line"))
+            for items in lists
+            for item in items
+            if isinstance(item, Mapping)
+        }
+        return [
+            (position, entry["file"], entry["line"])
+            for position, entry in enumerate(self.entries, start=1)
+            if (entry["file"], entry["line"]) in shown
+        ]
 
     def without(self, items: list[Any]) -> list[Any]:
         """*items* (findings or dropped entries) without the withheld candidates."""
@@ -162,4 +217,4 @@ def parse_withheld(raw: bytes | None, *, label: str) -> Withheld:
     return Withheld(tuple(data))
 
 
-__all__ = ["Withheld", "WithheldError", "counts_of", "parse_withheld"]
+__all__ = ["KEY_WITHHELD_COUNTS", "Withheld", "WithheldError", "counts_of", "parse_withheld"]

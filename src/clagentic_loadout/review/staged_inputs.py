@@ -176,7 +176,8 @@ def add_stage_inputs_parser(
         default=None,
         help="The candidates kept out of the comment, as `apply-drops --withheld-out` writes "
         "them. `post` states only how many there are, and refuses 'clean' while one is open. "
-        "Without it nothing is withheld.",
+        "Required when the findings file states that candidates were withheld: `post` refuses "
+        "a set in which the two do not agree.",
     )
     stage.add_argument(
         "--spec-coverage",

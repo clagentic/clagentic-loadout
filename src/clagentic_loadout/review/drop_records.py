@@ -12,8 +12,9 @@ record per ``--record`` argument, parsed by the same code::
 Only the fixed leading fields are split off; everything after them is kept as a
 string, byte for byte, and never reaches a shell, eval or template. ``id`` is a
 finding's zero-based position in the findings array, or ``sN``, the 1-based number
-of a scanner hit; `withhold` takes the same ids as `drop`. This module parses and checks the shape of each record; whether
-an id names something is the caller's check, against the findings and the hits.
+of a scanner hit; `withhold` takes the same ids as `drop`. This module parses and
+checks the shape of each record; whether an id names something is the caller's
+check, against the findings and the hits.
 """
 
 from __future__ import annotations

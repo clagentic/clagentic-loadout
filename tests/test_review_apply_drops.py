@@ -457,7 +457,10 @@ def test_a_withheld_candidate_is_written_in_full_to_its_own_output_only(area, ca
     )
 
     assert code == 0
-    assert area.read("judged.json")["findings"] == [DOCUMENT["findings"][2]]
+    assert area.read("judged.json") == {
+        **DOCUMENT, "findings": [DOCUMENT["findings"][2]],
+        "withheld_counts": {"dropped": 1, "open": 1},
+    }
     assert [entry["rule_id"] for entry in area.read("dropped.json")] == ["R0"]
     assert area.read("withheld.json") == result["withheld"] == [
         {**DOCUMENT["findings"][1], "state": "open", "reason": "real and private", "read_at": HEAD},
@@ -476,3 +479,14 @@ def test_a_withheld_finding_needs_no_spec_tag_and_cannot_take_one(area, capsys):
     code, _, err = area.apply(base + "tag 1 in-spec\n", *out, capsys=capsys, spec=True)
 
     assert code == REFUSED and "finding 1 is withheld and cannot be tagged" in err
+
+
+def test_a_withhold_record_on_a_bare_findings_array_is_refused(area, capsys):
+    out = area.root / "withheld.json"
+
+    code, _, err = area.apply(
+        "withhold 0 open r", "--withheld-out", str(out), capsys=capsys, document=DOCUMENT["findings"]
+    )
+
+    assert code == REFUSED and "a bare array cannot state" in err
+    assert not out.exists() and not (area.root / "judged.json").exists()

@@ -731,34 +731,119 @@ def test_a_post_without_scanner_input_is_unchanged(world, capsys):
     assert "outside_range" not in world.fence() and "scanners_run" not in world.fence()
 
 
+def _withhold(world, scanners, findings, *records) -> tuple[dict, list]:
+    """The judged findings and the withheld entries `apply-drops` writes."""
+    withheld = world.root / "withheld.json"
+    judged = world.root / "judged.json"
+    argv = [
+        "apply-drops",
+        "--findings", world.write("run-findings.json", world.findings_document(findings)),
+        "--scanner-input",
+        world.write("run-scanners.json", {"head_sha": world.host.head_sha, "scanners": scanners}),
+        "--judged-out", str(judged), "--dropped-out", str(world.root / "run-dropped.json"),
+        "--withheld-out", str(withheld),
+    ]
+    for record in records:
+        argv += ["--record", record]
+    assert review_cli.main(argv) == 0
+    return json.loads(judged.read_text("utf-8")), json.loads(withheld.read_text("utf-8"))
+
+
+def _post_judged(world, judged, withheld, scanners, *, capsys):
+    """`post` of the judged findings; *withheld* or *scanners* None is not staged."""
+    args = ["--findings", world.write("judged-in.json", judged)]
+    if withheld is not None:
+        args += ["--withheld", world.write("withheld-in.json", withheld)]
+    if scanners is not None:
+        args += ["--scanner-input", world.write(
+            "scanners-in.json", {"head_sha": world.host.head_sha, "scanners": scanners}
+        )]
+    return world.review("post", *args, capsys=capsys)
+
+
+_HITS = [_scanner(hits=[
+    _hit(ADDED_LINE, rule="zqadded", message="zqinside"),
+    _hit(CONTEXT_LINE, rule="zqcontext", message="zqoutside"),
+])]
+
+
 class TestAWithheldScannerHit:
     @pytest.mark.parametrize("state", ["dropped", "open"])
     def test_neither_its_finding_nor_its_outside_range_entry_is_posted(self, world, capsys, state):
-        scanners = [_scanner(hits=[
-            _hit(ADDED_LINE, rule="zqadded", message="zqinside"),
-            _hit(CONTEXT_LINE, rule="zqcontext", message="zqoutside"),
-        ])]
-        document = world.findings_document([_reviewer_note()])
-        withheld = world.root / "withheld.json"
-        assert review_cli.main([
-            "apply-drops", "--findings", world.write("findings.json", document),
-            "--scanner-input",
-            world.write("scanners.json", {"head_sha": world.host.head_sha, "scanners": scanners}),
-            "--judged-out", str(world.root / "judged.json"),
-            "--dropped-out", str(world.root / "dropped.json"), "--withheld-out", str(withheld),
-            "--record", f"withhold s1 {state} zqreason",
-            "--record", f"withhold s2 {state} zqreason",
-        ]) == 0
-        capsys.readouterr()
-
-        code, result, err = world.post(
-            scanners, findings=[_reviewer_note()], capsys=capsys, extra=["--withheld", str(withheld)],
+        judged, withheld = _withhold(
+            world, _HITS, [_reviewer_note()],
+            f"withhold s1 {state} zqreason", f"withhold s2 {state} zqreason",
         )
+
+        code, result, err = _post_judged(world, judged, withheld, _HITS, capsys=capsys)
 
         assert code == 0, err
         body = world.host.last_body
-        for text in ("zqadded", "zqcontext", "zqinside", "zqoutside", "zqreason", "outside the changed"):
+        for text in ("zqadded", "zqcontext", "zqinside", "zqoutside", "zqreason",
+                     "outside the changed", "withheld_counts"):
             assert text not in body
         assert "Withheld candidates: 2 (" in body and "outside_range" not in world.fence()
         assert result["scanner_finding_count"] == 0 and result["outside_range_count"] == 0
         assert [entry["message"] for entry in result["withheld"]] == ["zqinside", "zqoutside"]
+
+    @pytest.mark.parametrize(
+        "change,expected,needle",
+        [
+            ("no-withheld-input", review_cli.EXIT_INPUT_NOT_STAGED, "do not agree"),
+            ("fewer-withheld", review_cli.EXIT_INPUT_NOT_STAGED, "do not agree"),
+            ("judged-without-counts", review_cli.EXIT_INPUT_NOT_STAGED, "do not agree"),
+            ("hit-reworded", review_cli.EXIT_FINDINGS_INVALID, "withheld candidate(s) [1]"),
+            ("hit-gone", review_cli.EXIT_FINDINGS_INVALID, "withheld candidate(s) [2]"),
+            ("no-scanner-input", review_cli.EXIT_FINDINGS_INVALID, "withheld candidate(s) [1, 2]"),
+        ],
+    )
+    def test_a_post_that_cannot_leave_it_out_is_refused_before_the_host(
+        self, world, capsys, change, expected, needle
+    ):
+        judged, withheld = _withhold(
+            world, _HITS, [_reviewer_note()], "withhold s1 open zqreason", "withhold s2 dropped zqreason"
+        )
+        scanners = _HITS
+        first, second = _HITS[0]["hits"]
+        if change == "no-withheld-input":
+            withheld = None
+        elif change == "fewer-withheld":
+            withheld = withheld[:1]
+        elif change == "judged-without-counts":
+            del judged["withheld_counts"]
+        elif change == "hit-reworded":
+            scanners = [_scanner(hits=[{**first, "message": "zqinside again"}, second])]
+        elif change == "hit-gone":
+            scanners = [_scanner(hits=[first])]
+        else:
+            scanners = None
+
+        code, _, err = _post_judged(world, judged, withheld, scanners, capsys=capsys)
+
+        assert code == expected and needle in err
+        assert "zqinside" not in err and "zqoutside" not in err
+        assert world.host.requests == [] and world.host.posted == []
+
+    @pytest.mark.parametrize("line", [ADDED_LINE, CONTEXT_LINE], ids=["finding", "outside-range"])
+    def test_a_place_another_entry_still_shows_is_told_to_the_caller(self, world, capsys, line):
+        scanners = [_scanner(hits=[
+            _hit(line, rule="zqwithheld", message="zqsecret"),
+            _hit(line, rule="other-rule", message="public"),
+        ])]
+        judged, withheld = _withhold(world, scanners, [], "withhold s1 dropped zqreason")
+
+        code, _, err = _post_judged(world, judged, withheld, scanners, capsys=capsys)
+
+        assert code == 0, err
+        assert f"withheld candidate 1: a.py:{line} is still shown" in err
+        assert "zqsecret" not in world.host.last_body
+
+    @pytest.mark.parametrize("given", [None, []], ids=["no-input", "an-empty-input"])
+    def test_a_post_without_the_new_record_carries_nothing_of_it(self, world, capsys, given):
+        judged = world.findings_document([_reviewer_note()])
+
+        code, _, err = _post_judged(world, judged, given, _HITS, capsys=capsys)
+
+        assert code == 0, err
+        assert "ithheld" not in world.host.last_body
+        assert world.fence()["fence_schema_version"] == 3
