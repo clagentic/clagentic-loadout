@@ -80,7 +80,7 @@ _PRIVATE_CONFIG = (
 
 #: Keys of the checkout's config that name a proxy or a certificate setting.
 _CHECKOUT_TRANSPORT_KEY_RE = re.compile(
-    r"^(http\.(.*\.)?(proxy|sslcainfo|sslcapath|sslverify|sslcert|sslkey)|remote\..*\.proxy)$",
+    r"^(http\.(.*\.)?(proxy|sslcainfo|sslcapath|sslverify|sslcert|sslkey)|remote\..*\.proxy)\Z",
     re.IGNORECASE,
 )
 _PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
