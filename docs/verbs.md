@@ -2699,6 +2699,7 @@ What differs with it on:
 - no other hook of the checkout runs during these git commands;
 - submodules are never pushed or fetched along;
 - a fetch does not bring tags;
+- `FETCH_HEAD` names the private repository's path instead of the remote's URL;
 - proxy and certificate settings in the checkout's config are not used (a note says so).
   Use `proxy` and `ca_file` above, or the proxy and certificate environment variables git
   reads;
