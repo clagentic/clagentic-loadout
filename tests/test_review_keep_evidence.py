@@ -404,3 +404,26 @@ def test_stage_evidence_binds_the_caller_before_any_file_is_read(area, staging, 
     assert code == MISMATCH and result == {}
     assert "builder" in err and "reviewer" in err and not staging.exists()
 
+
+
+@pytest.mark.parametrize(
+    "name,content,mode",
+    [
+        ("judged.json", b'{"findings": [], "withheld_digest": "0"}', 0o600),
+        ("withheld.json", b'[{"file": "a.py", "state": "open"}]', 0o600),
+        ("withheld.json", b"[]", 0o644),
+        ("records.txt", BINARY, 0o644),
+    ],
+    ids=["a-stated-digest", "a-withheld-entry", "nothing-withheld", "not-json"],
+)
+def test_files_that_hold_withheld_text_are_kept_owner_only_whatever_the_record_states(
+    area, capsys, name, content, mode
+):
+    area.record("4242", at="2099-01-01T00:00:01Z")
+    paths = [area.file(name, content), area.file("other.json", b"{}")]
+
+    code, result, err = area.keep(*paths, capsys=capsys)
+
+    assert code == 0, err
+    directory = Path(result["directory"])
+    assert {path.stat().st_mode & 0o777 for path in directory.iterdir()} == {mode}

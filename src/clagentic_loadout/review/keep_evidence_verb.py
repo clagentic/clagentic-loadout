@@ -23,6 +23,7 @@ from clagentic_loadout._version import get_version
 from clagentic_loadout.artifact_store import StoreError
 from clagentic_loadout.identity.delivery import add_identity_dir_argument
 from clagentic_loadout.review.atomic_io import PRIVATE_FILE_MODE
+from clagentic_loadout.review.withheld import holds_withheld_text
 from clagentic_loadout.verdict_record.record import is_full_sha
 from clagentic_loadout.verdict_record.review_evidence import (
     describe_files,
@@ -189,6 +190,7 @@ def run_keep_evidence(args: argparse.Namespace, *, caller: str, config_root=None
             )
         files = read_files(args.files)
         comment_id, source, private = _comment_id(args, repo, caller, config_root)
+        private = private or holds_withheld_text(files.values())
         mode = {"mode": PRIVATE_FILE_MODE} if private else {}
         directory = keep_files(
             review_evidence_root(config_root=config_root), args.head_sha, comment_id, files, **mode

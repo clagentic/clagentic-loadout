@@ -62,6 +62,17 @@ IMPACT_LEVELS = ("none", "partial", "full", "unknown")
 IMPACT_DIMENSIONS = ("confidentiality", "integrity", "availability")
 DURABILITY_VALUES = ("durable", "ephemeral", "unknown")
 
+#: The facts stated as one word each, with the words each takes. Where a finding
+#: is written by hand, this is what may be stated, in this order; the three
+#: impact names are stored in the ``impact`` object.
+STATED_FACTS = {
+    "category": CATEGORIES,
+    "reachable": REACHABLE_VALUES,
+    "attacker_precondition": PRECONDITIONS,
+    **{dimension: IMPACT_LEVELS for dimension in IMPACT_DIMENSIONS},
+    "durability": DURABILITY_VALUES,
+}
+
 MAX_EVIDENCE_CHARS = 300
 CWE_PATTERN = r"^CWE-[0-9]{1,5}$"
 
@@ -226,6 +237,7 @@ __all__ = [
     "MAX_EVIDENCE_CHARS",
     "PRECONDITIONS",
     "REACHABLE_VALUES",
+    "STATED_FACTS",
     "STATE_ABSENT",
     "STATE_COMPLETE",
     "STATE_INVALID",

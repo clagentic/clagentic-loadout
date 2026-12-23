@@ -52,13 +52,20 @@ def write_companion(
 ) -> dict[str, Any]:
     """Write *content* as the companion of *comment_id* and return ``{"written":
     true, "path"}``, or ``{"written": false, "reason"}``. The comment is already
-    posted, so a failure is reported (here on stderr) and never raised."""
+    posted, so a failure is reported (here on stderr) and never raised.
+
+    A comment can be written for twice, because an identical body is not posted
+    again. The entries already there are kept and the new ones that differ are
+    added; a companion that cannot be read is not overwritten."""
     # Imported here for the reason artifact_store gives: the review package
     # imports the verbs that write records.
     from clagentic_loadout.review.atomic_io import PRIVATE_FILE_MODE
 
     try:
         comment = str(comment_id)
+        content = _with_earlier(
+            content, config_root=config_root, head_sha=head_sha, comment_id=comment
+        )
         path = write_into_head_dir(
             review_records_root(config_root=config_root),
             head_sha,
@@ -74,6 +81,22 @@ def write_companion(
         print(f"loadout-review: WARNING -- {reason}", file=sys.stderr)
         return {"written": False, "reason": reason}
     return {"written": True, "path": str(path)}
+
+
+def _with_earlier(
+    content: Mapping[str, Any], *, config_root: str | Path | None, head_sha: str, comment_id: str
+) -> Mapping[str, Any]:
+    """*content* with the lists of the companion already written for this comment
+    in front. Raises CompanionUnreadableError when one is there and unreadable."""
+    path = review_records_root(config_root=config_root) / head_sha / companion_name(comment_id)
+    if not os.path.lexists(path):
+        return content
+    earlier = read_companion(config_root=config_root, head_sha=head_sha, comment_id=comment_id)
+    merged = dict(content)
+    for key in ("withheld", "settled"):
+        kept = earlier.get(key) if isinstance(earlier.get(key), list) else []
+        merged[key] = [*kept, *(item for item in content.get(key, []) if item not in kept)]
+    return merged
 
 
 def read_companion(

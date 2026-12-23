@@ -168,6 +168,16 @@ def test_unknown_severity_is_refused(env, tmp_path, capsys, bad):
     assert env.opener_state["posted_body"] is None
 
 
+@pytest.mark.parametrize("mark", [False, "yes", 1, None])
+def test_a_reviewer_added_mark_that_is_not_true_is_refused(env, tmp_path, capsys, mark):
+    findings = _write_findings(tmp_path / "f.json", [{**_NIT, "reviewer_added": mark}])
+
+    code, _ = env.post("--findings", str(findings), "--status", "blocking", capsys=capsys)
+
+    assert code == review_cli.EXIT_FINDINGS_INVALID
+    assert env.opener_state["posted_body"] is None
+
+
 def test_non_positive_line_is_refused(env, tmp_path, capsys):
     findings = _write_findings(tmp_path / "f.json", [{**_NIT, "line": 0}])
 

@@ -345,6 +345,8 @@ PARITY = [
      True, True, True, False),
     ("no-records-lists-hits", "", False, True, False, False),
     ("records-out", "drop 0 a\n\n  \ndrop 1 b  \n", False, False, False, True),
+    ("add", "drop 1 r\nadd a.py:3 R category=other it breaks\ntag 0 in-spec\ntag 2 in-spec\n"
+     "tag a1 in-spec\ncover a met\n", True, False, False, False),
 ]
 
 
@@ -511,12 +513,100 @@ def test_a_document_that_cannot_take_a_withhold_record_is_refused(area, capsys, 
     assert not out.exists() and not (area.root / "judged.json").exists()
 
 
-@pytest.mark.parametrize("record", ["drop 0 r", "tag 0 in-spec", "cover a met"])
-def test_an_already_judged_document_takes_no_record_of_any_kind(area, capsys, record):
+@pytest.mark.parametrize(
+    "record", ["", "drop 0 r", "tag 0 in-spec", "cover a met", "add a.py:1 R category=other m"]
+)
+def test_an_already_judged_document_takes_no_further_pass(area, capsys, record):
+    withheld = area.root / "withheld.json"
+    withheld.write_text("[the first pass]", encoding="utf-8")
+
     code, _, err = area.apply(
-        record, "--withheld-out", str(area.root / "withheld.json"), capsys=capsys,
-        document={**DOCUMENT, "withheld_digest": "0" * 64}, spec=not record.startswith("drop"),
+        record, "--withheld-out", str(withheld), capsys=capsys,
+        document={**DOCUMENT, "withheld_digest": "0" * 64},
+        spec=record.startswith(("tag", "cover")),
     )
 
     assert code == REFUSED and "already states withheld" in err
-    assert not (area.root / "withheld.json").exists() and not (area.root / "judged.json").exists()
+    assert withheld.read_text(encoding="utf-8") == "[the first pass]"
+    assert not (area.root / "judged.json").exists()
+
+
+#: A line that adds a finding, without its place.
+_ADDED = "R category=correctness words"
+#: (id, records, needle). RECORD stands for how the form names the refused record.
+ADD_REFUSALS = [
+    ("no-category", ["add a.py:1 R reachable=yes m"], "RECORD 1: add needs category"),
+    ("unknown-name", ["add a.py:1 R category=other,risk=high m"], "RECORD 1: add has no fact 'risk=high'"),
+    ("not-a-pair", ["add a.py:1 R other m"], "add has no fact 'other'"),
+    ("unknown-value", ["add a.py:1 R category=other,reachable=maybe m"],
+     "reachable must be one of ['yes', 'no', 'unknown'], got 'maybe'"),
+    ("unknown-category", ["add a.py:1 R category=unknown m"], "category must be one of"),
+    ("bad-cwe", ["add a.py:1 R category=other,cwe=79 m"], "cwe must look like CWE-79"),
+    ("name-twice", ["add a.py:1 R category=other,category=other m"], "'category' twice"),
+    ("no-line", [f"add a.py {_ADDED}"], "add needs <file>:<line>"),
+    ("line-zero", [f"add a.py:0 {_ADDED}"], "add needs <file>:<line>"),
+    ("path-with-a-space", [f"add my file.py:3 {_ADDED}"], "add needs <file>:<line>"),
+    ("no-message", ["add a.py:1 R category=other"], "a message that is not blank"),
+    ("blank-message", ["add a.py:1 R category=other    "], "a message that is not blank"),
+    ("drop-an-added-one", [f"add a.py:1 {_ADDED}", "drop a1 r"], "RECORD 2: drop a1 means"),
+    ("withhold-as-dropped", [f"add a.py:1 {_ADDED}", "withhold a1 dropped r"],
+     "RECORD 2: withhold a1 dropped means"),
+    ("names-no-add", ["withhold a1 open r"], "RECORD 1: a1 names no added finding"),
+    ("tag-names-no-add", [f"add a.py:1 {_ADDED}", "tag a2 in-spec"], "names no added finding"),
+    ("added-twice", [f"add a.py:1 {_ADDED}", "add a.py:1 R category=other words"],
+     "RECORD 2: a.py:1:R with this message is already added"),
+    ("equal-to-a-dropped-one", ["drop 0 r", "add src/f0.py:10 R0 category=other problem 0 spans lines"],
+     "RECORD 2: src/f0.py:10:R0 with this message is dropped or withheld"),
+    ("equal-to-a-withheld-one",
+     ["add src/f0.py:10 R0 category=other problem  0 spans lines", "withhold 0 open r"],
+     "RECORD 1: src/f0.py:10:R0 with this message is dropped or withheld"),
+    ("at-a-scanner-hit", ["add a/one.py:4 scan-a.A1 category=injection seen"],
+     "RECORD 1: a scanner hit is already at a/one.py:4:scan-a.A1"),
+]
+
+
+@pytest.mark.parametrize("form", ["inline", "file"])
+@pytest.mark.parametrize(
+    "records,needle", [r[1:] for r in ADD_REFUSALS], ids=[r[0] for r in ADD_REFUSALS]
+)
+def test_an_unusable_add_record_is_refused_and_nothing_is_written(
+    area, capsys, form, records, needle
+):
+    out = area.root / "withheld.json"
+    extra = ["--scanner-input", area.write("scanner.json", SCANNERS), "--withheld-out", str(out)]
+    in_spec = any(record.startswith("tag") for record in records)
+    if form == "inline":
+        code, _, err, directory = _inline(area, form, records, *extra, capsys=capsys, spec=in_spec)
+        needle = needle.replace("RECORD ", "--record argument ")
+    else:
+        code, _, err, directory = _file_form(
+            area, form, "\n".join(records), *extra, capsys=capsys, spec=in_spec
+        )
+        needle = needle.replace("RECORD ", "line ")
+
+    assert code == REFUSED and needle in err
+    assert not out.exists() and list(directory.iterdir()) == []
+
+
+@pytest.mark.parametrize("bare", [False, True], ids=["document", "bare-array"])
+def test_an_added_finding_follows_the_kept_ones_with_every_fact_stated(area, capsys, bare):
+    document = DOCUMENT["findings"] if bare else DOCUMENT
+
+    code, result, _ = area.apply(
+        "add dir:x/a.py:7 R9 category=injection,integrity=full,cwe=CWE-89 two  spaces  kept",
+        capsys=capsys, document=document,
+    )
+
+    added = {
+        "file": "dir:x/a.py", "line": 7, "rule_id": "R9", "message": "two  spaces  kept",
+        "facts": {
+            "category": "injection", "reachable": "unknown", "attacker_precondition": "unknown",
+            "impact": {"confidentiality": "unknown", "integrity": "full", "availability": "unknown"},
+            "durability": "unknown", "cwe": "CWE-89",
+        },
+        "reviewer_added": True,
+    }
+    judged = area.read("judged.json")
+    assert code == 0
+    assert (judged if bare else judged["findings"]) == [*DOCUMENT["findings"], added]
+    assert result["added"] == [{"id": "a1", **added}]

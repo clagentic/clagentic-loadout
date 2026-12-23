@@ -31,6 +31,7 @@ from typing import Any
 from clagentic_loadout.merge.fence_state import (
     KEY_EVALUATOR_VERSION,
     KEY_POLICY_BASE_SHA,
+    KEY_REVIEWER_ADDED,
     KEY_VERDICT_OUTCOME,
     KEY_VERDICT_REASONS,
     PASSES_KEYS,
@@ -331,6 +332,9 @@ def evaluated_findings_for_fence(
         # How many independent passes raised it: evidence of a multi-pass review,
         # never read by the evaluator.
         item.update({key: finding[key] for key in PASSES_KEYS if finding.get(key) is not None})
+        # Likewise evidence only: who raised it never changes what it counts for.
+        if finding.get(KEY_REVIEWER_ADDED) is True:
+            item[KEY_REVIEWER_ADDED] = True
         carried.append(item)
     return carried
 

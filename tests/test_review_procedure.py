@@ -820,38 +820,33 @@ def test_a_companion_that_cannot_be_written_is_reported_and_the_post_stands(
     assert result["withheld"][0]["message"] == PRIVATE["message"]
 
 
-#: (id, the --settle-withheld arguments given the open id, what the refusal says)
+#: (id, the --settle-withheld arguments given the open id, what the refusal says,
+#: whether the id is settled by an earlier post first)
 SETTLE_REFUSALS = [
-    ("unknown-id", lambda opened: [("wh-000000000000", "r")], "is not a candidate"),
-    ("named-twice", lambda opened: [(opened, "r"), (opened, "s")], "named more than once"),
-    ("blank-reason", lambda opened: [(opened, "  ")], "needs a reason"),
+    ("unknown-id", lambda opened: [("wh-000000000000", "r")], "is not a candidate", False),
+    ("named-twice", lambda opened: [(opened, "r"), (opened, "s")], "named more than once", False),
+    ("blank-reason", lambda opened: [(opened, "  ")], "needs a reason", False),
+    ("already-settled", lambda opened: [(opened, "r")], "is not a candidate", True),
 ]
 
 
 @pytest.mark.parametrize(
-    "given,needle", [r[1:] for r in SETTLE_REFUSALS], ids=[r[0] for r in SETTLE_REFUSALS]
+    "given,needle,settled_first",
+    [r[1:] for r in SETTLE_REFUSALS], ids=[r[0] for r in SETTLE_REFUSALS],
 )
 def test_a_settlement_that_does_not_fit_is_refused_before_the_comment(
-    named_world, tmp_path, capsys, given, needle
+    named_world, tmp_path, capsys, given, needle, settled_first
 ):
     world = named_world
     payload, _, withheld_id = _open_one(world, tmp_path, capsys)
+    if settled_first:
+        assert _later_post(world, tmp_path, capsys, payload, "clean", (withheld_id, "r"))[0] == 0
 
     code, _, err = _later_post(world, tmp_path, capsys, payload, "clean", *given(withheld_id))
 
     assert code == review_cli.EXIT_FINDINGS_INVALID and needle in err
-    assert f"(open: {withheld_id})" in err and len(world.host.posted) == 1
-
-
-def test_an_id_already_settled_is_refused(named_world, tmp_path, capsys):
-    world = named_world
-    payload, _, withheld_id = _open_one(world, tmp_path, capsys)
-    assert _later_post(world, tmp_path, capsys, payload, "clean", (withheld_id, "r"))[0] == 0
-
-    code, _, err = _later_post(world, tmp_path, capsys, payload, "clean", (withheld_id, "r"))
-
-    assert code == review_cli.EXIT_FINDINGS_INVALID and "(open: none)" in err
-    assert len(world.host.posted) == 2
+    assert f"(open: {'none' if settled_first else withheld_id})" in err
+    assert len(world.host.posted) == 1 + settled_first
 
 
 def test_the_same_candidate_withheld_again_gets_another_id(named_world, tmp_path, capsys):
@@ -866,6 +861,283 @@ def test_the_same_candidate_withheld_again_gets_another_id(named_world, tmp_path
 
     assert len(set(ids)) == 2 and all(len(item) == len("wh-") + 12 for item in ids)
     assert [item["id"] for item in _open_listing(world, capsys)] == ids
+
+
+ADD = (
+    f"add {CHANGED}:1 RULE-1 category=correctness,reachable=yes,attacker_precondition=none,"
+    "confidentiality=full,integrity=full,availability=full,durability=durable "
+    "the total is lost"
+)
+#: A diff with unchanged lines around an added one.
+CONTEXT_DIFF = (
+    f"diff --git a/{CHANGED} b/{CHANGED}\nindex 1111111..2222222 100644\n"
+    f"--- a/{CHANGED}\n+++ b/{CHANGED}\n@@ -1,2 +1,3 @@\n line one\n+line two\n line three\n"
+)
+
+
+def _add_and_post(world, tmp_path, capsys, *records, form="inline", engine="empty", spec=False,
+                  edit=None):
+    """Run the printed lines up to the post with *records* on the apply line. The
+    run raises nothing unless *engine* says otherwise; *edit* changes the judged
+    findings before they are staged. Returns ``(payload, applied, post)``."""
+    world.env.configure(carrier_mode=engine)
+    payload, _ = _print(world, tmp_path, "spec" if spec else "plain", capsys)
+    lines = {item["step"]: item["line"] for item in payload["lines"]}
+    assert world.execute(lines["run"], capsys)[0] == 0
+    apply = lines["apply"]
+    if form == "file":
+        given = tmp_path / "given-records.txt"
+        given.write_text("\n".join(records) + "\n", encoding="utf-8")
+        apply += f" --records {shlex.quote(str(given))}"
+    else:
+        apply += "".join(f" --record {shlex.quote(record)}" for record in records)
+    code, applied, err = world.execute(apply, capsys)
+    assert code == 0, err
+    if edit is not None:
+        path = Path(payload["files"]["judged"])
+        document = json.loads(path.read_text(encoding="utf-8"))
+        edit(document["findings"])
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    def post(status: str, *extra: str):
+        assert world.execute(lines["stage_inputs"], capsys)[0] == 0
+        line = lines[f"post_{status}"] + "".join(f" {shlex.quote(word)}" for word in extra)
+        return world.execute(line, capsys)
+
+    return payload, applied, post
+
+
+def _fence(world) -> dict:
+    return merge_verdict.parse_verdict_block(world.host.last_body)
+
+
+@pytest.mark.parametrize("form", ["inline", "file"])
+def test_an_added_finding_that_blocks_is_posted_marked_and_refuses_the_merge(
+    world, tmp_path, capsys, monkeypatch, form
+):
+    _, applied, post = _add_and_post(world, tmp_path, capsys, ADD, form=form)
+    assert [(item["id"], item["message"]) for item in applied["added"]] == [("a1", "the total is lost")]
+
+    refused, _, err = post("clean")
+
+    assert refused == review_cli.EXIT_FINDINGS_INVALID and world.host.posted == [], err
+
+    code, result, err = post("blocking")
+
+    assert code == 0, err
+    assert (result["status"], result["verdict_outcome"]) == ("blocking", "BLOCKED")
+    body, fence = world.host.last_body, _fence(world)
+    assert "the total is lost" in body and "  added by the reviewer" in body
+    [evaluated], [opened] = fence["evaluated_findings"], fence["findings_open"]
+    assert evaluated["reviewer_added"] is True and fence["fence_schema_version"] == 12
+    assert evaluated["facts"]["category"] == "correctness"
+    assert opened["rule_id"] == "RULE-1" and opened["fingerprint"].startswith("fp2:")
+
+    merged, printed = _merge_at(world, tmp_path, capsys, world.host.head_sha)
+
+    assert merged == merge_verb.EXIT_GATE_RESULT_BLOCKED, printed
+
+    # A reader that knows the versions before this one refuses the fence.
+    schema = json.loads(merge_verdict.verdict_schema_path().read_text(encoding="utf-8"))
+    del schema["properties"]["evaluated_findings"]["items"]["properties"]["reviewer_added"]
+    schema["properties"]["fence_schema_version"]["enum"] = list(range(1, 12))
+    older = tmp_path / "older-schema.json"
+    older.write_text(json.dumps(schema), encoding="utf-8")
+    monkeypatch.setattr(merge_verdict, "_VERDICT_SCHEMA_PATH", older)
+    with pytest.raises(merge_verdict.VerdictMalformedError):
+        merge_verdict.parse_verdict_block(body)
+
+
+#: (id, the facts field, the outcome a requested status ends in)
+ADDED_FACTS = [
+    ("no-impact", "category=maintainability,confidentiality=none,integrity=none,availability=none",
+     "clean", "CLEAN"),
+    ("only-the-category", "category=correctness", "blocking", "BLOCKED"),
+]
+
+
+@pytest.mark.parametrize(
+    "stated,status,outcome", [r[1:] for r in ADDED_FACTS], ids=[r[0] for r in ADDED_FACTS]
+)
+def test_the_verdict_of_an_added_finding_comes_from_its_facts(
+    world, tmp_path, capsys, stated, status, outcome
+):
+    _, _, post = _add_and_post(world, tmp_path, capsys, f"add {CHANGED}:1 RULE-1 {stated} m")
+
+    code, result, err = post(status)
+
+    assert code == 0, err
+    assert result["verdict_outcome"] == outcome
+    merged, printed = _merge_at(world, tmp_path, capsys, world.host.head_sha)
+    assert (merged == merge_verb.EXIT_OK) is (outcome == "CLEAN"), printed
+
+
+#: (id, where the finding is added, what the refusal says, or None when it is posted)
+ADDED_PLACES = [
+    ("unchanged-line-in-a-hunk", f"{CHANGED}:1", None),
+    ("outside-every-hunk", f"{CHANGED}:9", "outside every hunk"),
+    ("file-not-in-the-diff", "src/other.py:1", "does not list the file"),
+]
+
+
+@pytest.mark.parametrize(
+    "place,needle", [r[1:] for r in ADDED_PLACES], ids=[r[0] for r in ADDED_PLACES]
+)
+def test_an_added_finding_is_posted_only_on_a_line_the_diff_shows(
+    world, tmp_path, capsys, place, needle
+):
+    world.host.diff = CONTEXT_DIFF
+    _, _, post = _add_and_post(world, tmp_path, capsys, f"add {place} RULE-1 category=other m")
+
+    code, _, err = post("blocking")
+
+    if needle is None:
+        assert code == 0, err
+        assert [f["line"] for f in _fence(world)["evaluated_findings"]] == [1]
+    else:
+        assert code == review_cli.EXIT_FINDINGS_INVALID and world.host.posted == []
+        assert place in err and needle in err
+
+
+def test_under_a_spec_an_added_finding_takes_its_tag(world, tmp_path, capsys):
+    covers = [f"cover {cid} met" for cid in CRITERIA]
+    payload, _, post = _add_and_post(
+        world, tmp_path, capsys, ADD, "tag a1 out-of-spec", *covers, spec=True
+    )
+    apply = next(item["line"] for item in payload["lines"] if item["step"] == "apply")
+    untagged = apply + "".join(f" --record {shlex.quote(r)}" for r in (ADD, *covers))
+    code, _, err = world.execute(untagged, capsys)
+    assert code == REFUSED and "added finding(s) a1" in err
+
+    code, _, err = post("blocking")
+
+    assert code == 0, err
+    assert "spec tag: out-of-spec" in world.host.last_body
+    assert [t["spec_tag"] for t in _fence(world)["spec_tags"]] == ["out-of-spec"]
+
+
+#: A private added finding: every field occurs nowhere else.
+PRIVATE_ADD = (
+    "add zz/quietpath.py:999983 ZQRULE category=secrets_exposure,cwe=CWE-99123 zqmessage",
+    "withhold a1 open zqreason",
+)
+
+
+@pytest.mark.parametrize("form", ["inline", "file"])
+def test_an_added_finding_withheld_as_open_is_only_a_number_until_it_is_settled(
+    named_world, tmp_path, capsys, form
+):
+    world = named_world
+    payload, _, post = _add_and_post(
+        world, tmp_path, capsys, "drop 0 not a defect", *PRIVATE_ADD, form=form,
+        engine="facts_harmless",
+    )
+    private = [*PRIVATE_TEXTS, "99123", "secrets_exposure"]
+
+    code, result, err = post("blocking")
+
+    assert code == 0, err
+    assert (result["status"], result["verdict_outcome"]) == ("blocking", "BLOCKED")
+    body, fence = world.host.last_body, _fence(world)
+    assert [text for text in private if text in body] == []
+    assert "Withheld candidates: 1 (0 dropped, 1 open)" in body
+    assert fence["evaluated_findings"] == [] and fence["fence_schema_version"] == 11
+    [full] = result["withheld"]
+    assert (full["message"], full["reason"], full["facts"]["cwe"]) == (
+        "zqmessage", "zqreason", "CWE-99123",
+    )
+    companion = review_records_root() / world.host.head_sha / f"{result['verified_id']}.private.json"
+    assert json.loads(companion.read_text(encoding="utf-8"))["withheld"] == [full]
+
+    merged, printed = _merge_at(world, tmp_path, capsys, world.host.head_sha)
+
+    assert merged == merge_verb.EXIT_GATE_RESULT_BLOCKED
+    assert f"comment #{result['verified_id']}" in printed and full["withheld_id"] in printed
+    assert [text for text in private if text in printed] == []
+
+    code, _, err = _later_post(
+        world, tmp_path, capsys, payload, "clean", (full["withheld_id"], SETTLE_REASON)
+    )
+
+    assert code == 0, err
+    merged, printed = _merge_at(world, tmp_path, capsys, world.host.head_sha)
+    assert merged == merge_verb.EXIT_OK, printed
+
+
+@pytest.mark.parametrize("category", ["correctness", "injection"])
+@pytest.mark.parametrize("raised_by", ["run", "reviewer"])
+def test_an_added_finding_is_cleared_as_one_of_the_run_is(
+    named_world, tmp_path, capsys, raised_by, category
+):
+    """A clearance by the same reviewer ends a finding outside the security
+    floor and not one inside it, whoever raised it."""
+    world = named_world
+    record = ADD.replace("category=correctness", f"category={category}")
+    if raised_by == "reviewer":
+        payload, _, post = _add_and_post(world, tmp_path, capsys, record)
+    else:
+        payload, _, post = _add_and_post(
+            world, tmp_path, capsys, record,
+            edit=lambda findings: findings[0].pop("reviewer_added"),
+        )
+    code, result, err = post("blocking")
+    assert code == 0, err
+    [finding_id] = result["open_finding_ids"]
+
+    lines = {item["step"]: item["line"] for item in payload["lines"]}
+    assert world.execute(lines["apply"], capsys)[0] == 0
+    code, cleared, err = post("clean", "--clear", finding_id, "guarded by the caller, read at head")
+    assert code == 0, err
+    merged, printed = _merge_at(world, tmp_path, capsys, world.host.head_sha)
+
+    assert cleared["status"] == "clean"
+    assert (merged == merge_verb.EXIT_OK) is (category == "correctness"), printed
+
+
+def test_the_same_defect_has_one_id_and_fingerprint_whoever_raised_it(world, tmp_path, capsys):
+    seen = []
+    for name, records, edit in (
+        ("run", (), None),
+        # A fingerprint written into the file is not the one posted.
+        ("added", ("drop 0 r", f"add {CHANGED}:1 R1 category=correctness other words"),
+         lambda findings: findings[0].update(fingerprint="fp2:0000000000000000")),
+    ):
+        (tmp_path / name).mkdir()
+        _, _, post = _add_and_post(
+            world, tmp_path / name, capsys, *records, engine="facts_serious", edit=edit
+        )
+        code, _, err = post("blocking")
+        assert code == 0, err
+        [opened] = _fence(world)["findings_open"]
+        seen.append((opened["id"], opened["fingerprint"]))
+
+    assert seen[0] == seen[1]
+
+
+def test_two_posts_that_share_a_comment_keep_the_entries_of_both(world, tmp_path, capsys):
+    results = []
+    for number, message in enumerate(("one reading", "another reading")):
+        out = tmp_path / str(number)
+        out.mkdir()
+        payload, _ = _print(world, out, "plain", capsys)
+        lines = {item["step"]: item["line"] for item in payload["lines"]}
+        assert world.execute(lines["run"], capsys)[0] == 0
+        path = Path(payload["files"]["findings"])
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["findings"][0]["message"] = message
+        path.write_text(json.dumps(document), encoding="utf-8")
+        apply = f"{lines['apply']} --record {shlex.quote('withhold 0 dropped r')}"
+        for line in (apply, lines["stage_inputs"], lines["post_clean"]):
+            code, result, err = world.execute(line, capsys)
+            assert code == 0, err
+        results.append(result)
+
+    first, second = results
+    assert first["verified_id"] == second["verified_id"] and len(world.host.posted) == 1
+    companion = review_records_root() / world.host.head_sha / f"{second['verified_id']}.private.json"
+    held = json.loads(companion.read_text(encoding="utf-8"))["withheld"]
+    assert [entry["message"] for entry in held] == ["one reading", "another reading"]
+    assert stat.S_IMODE(companion.stat().st_mode) == 0o600
 
 
 @pytest.mark.parametrize(

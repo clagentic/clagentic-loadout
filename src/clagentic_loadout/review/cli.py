@@ -82,6 +82,7 @@ from clagentic_loadout.merge.fence_state import (
     KEY_WITHHELD,
     KEY_ENGINES,
     KEY_EVALUATED_FINDINGS,
+    KEY_REVIEWER_ADDED,
     KEY_FAILURE_SEQUENCES,
     KEY_FINDINGS_OPEN,
     KEY_OUTSIDE_RANGE,
@@ -154,6 +155,7 @@ from clagentic_loadout.review.docs_only_review import (
 from clagentic_loadout.review.changed_lines import DiffUnreadableError
 from clagentic_loadout.review.drop_check import annotate_dropped
 from clagentic_loadout.review.atomic_io import create_private_dir
+from clagentic_loadout.review import reviewer_added
 from clagentic_loadout.review.dropped_overlap import drop_overlapping
 from clagentic_loadout.review.withheld import (
     WithheldError,
@@ -310,6 +312,8 @@ _RESOLVED_HELP = (
 _FINDING_KEYS = ("file", "line", "rule_id", "message")
 #: Carried to the posted body only when the finding has them.
 _OPTIONAL_FINDING_KEYS = (KEY_FAILURE_SEQUENCE,)
+#: Printed under a finding the reviewer added to what the run raised.
+ADDED_NOTE = "added by the reviewer"
 
 
 class ReviewCliError(Exception):
@@ -997,6 +1001,7 @@ def _parse_findings(
     meta: dict[str, Any] | None = None,
     carry_spec_tag: bool = False,
     carry_class: bool = True,
+    carry_added: bool = False,
 ) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
     """Parse a findings document (a `run` output or a bare array) for this PR and
     return its head SHA, its findings, and the run evidence (commit range and
@@ -1010,7 +1015,8 @@ def _parse_findings(
     With *carry_spec_tag* every finding must carry exactly one spec tag, which
     is kept. With *carry_class* a finding's defect_class and class_fix are kept;
     without it they are dropped, which is what a deployment that states no
-    classes gets even from a findings file that carries them."""
+    classes gets even from a findings file that carries them. With *carry_added*,
+    which only `post` sets, the mark of a reviewer-added finding is kept."""
     evidence: dict[str, Any] = {}
     try:
         data = json.loads(raw.decode("utf-8"))
@@ -1064,7 +1070,7 @@ def _parse_findings(
                 validate_finding(
                     item, position, lenient_severity=True, truncate_message=False,
                     carry_fingerprint=True, carry_facts=True, carry_spec_tag=carry_spec_tag,
-                    carry_class=carry_class, carry_passes=True,
+                    carry_class=carry_class, carry_passes=True, carry_added=carry_added,
                 )
             )
         except InvalidReplyError as exc:
@@ -1841,6 +1847,25 @@ def _ingest_scanner_hits(
         )
 
 
+def _pin_to_diff(added: list[dict[str, Any]], live_pr: AcquiredPr) -> None:
+    """Hold each reviewer-added finding to the diff the host serves for the head
+    just confirmed, and give it the fingerprint of the line it points at. One on a
+    line the diff does not show stops the post."""
+    try:
+        unshown = reviewer_added.pin_to_diff(added, live_pr.diff_text)
+    except DiffUnreadableError as exc:
+        _fail(
+            f"cannot check the added findings against the pull request's diff: {exc}",
+            EXIT_ACQUIRE_FAILED,
+        )
+    if unshown:
+        _fail(
+            "an added finding must be on a line the diff shows inside a hunk, added or "
+            f"unchanged: {'; '.join(unshown)}",
+            EXIT_FINDINGS_INVALID,
+        )
+
+
 def _post_command(
     args: argparse.Namespace,
     caller: str,
@@ -1904,6 +1929,7 @@ def _post_staged(
         owner=owner, repo=repo, pr_number=args.pr,
         head_sha_arg=args.head_sha, head_flag="--head-sha", meta=loaded_meta,
         carry_spec_tag=spec_fields is not None, carry_class=class_settings.defect_class,
+        carry_added=True,
     )
     _check_base_sha_flag(args)
     # Read before anything is posted, so a bad setting costs nothing.
@@ -1952,6 +1978,8 @@ def _post_staged(
         )
     withheld = withheld.identified()
     findings = withheld.without(findings)
+    # Taken before rulings and drops, so one a later step moves is checked too.
+    added = [item for item in findings if item.get(KEY_REVIEWER_ADDED)]
     resolutions = _parse_resolutions(
         inputs.get("resolved_findings"), label=staged_inputs.input_label("resolved_findings")
     )
@@ -2035,6 +2063,8 @@ def _post_staged(
         return live
 
     live_pr = assert_head_unmoved()
+    if added:
+        _pin_to_diff(added, live_pr)
     policy_base = _policy_base_for_post(
         args, loaded_meta.get("policy_base_sha"), live_pr.policy_base_sha
     )
@@ -2167,6 +2197,9 @@ def _post_staged(
             return []
         return [f"spec tag: {item[KEY_SPEC_TAG]}"]
 
+    def added_note(item: dict[str, Any]) -> list[str]:
+        return [ADDED_NOTE] if item.get(KEY_REVIEWER_ADDED) else []
+
     def pass_note(item: dict[str, Any]) -> list[str]:
         if KEY_PASSES_SEEN not in item:
             return []
@@ -2178,7 +2211,10 @@ def _post_staged(
             {
                 **{k: item[k] for k in (*_FINDING_KEYS, *_OPTIONAL_FINDING_KEYS) if k in item},
                 "blocking": evaluated.blocking,
-                "notes": [*finding_notes(evaluated), *spec_note(item), *pass_note(item)],
+                "notes": [
+                    *finding_notes(evaluated), *spec_note(item), *pass_note(item),
+                    *added_note(item),
+                ],
             }
             for item, evaluated in zip(annotated, verdict.findings)
         ]
@@ -2186,7 +2222,9 @@ def _post_staged(
             {
                 **{k: item[k] for k in (*_FINDING_KEYS, *_OPTIONAL_FINDING_KEYS) if k in item},
                 "blocking": False,
-                "notes": [ADVISORY_NOTE, *spec_note(item), *pass_note(item)],
+                "notes": [
+                    ADVISORY_NOTE, *spec_note(item), *pass_note(item), *added_note(item),
+                ],
             }
             for item in advisory
         ],

@@ -460,9 +460,18 @@ def test_post_without_a_staged_set_reports_none_staged_and_changes_nothing_else(
     assert payload["result"] == "posted" and not _evidence_root().exists()
 
 
-@pytest.mark.parametrize("withheld,mode", [(False, 0o644), (True, 0o600)],
-                         ids=["nothing-withheld", "a-candidate-withheld"])
-def test_the_kept_set_of_a_review_that_withheld_is_owner_only(env, tmp_path, capsys, withheld, mode):
+#: What an earlier, failed post that withheld a candidate leaves staged.
+LEFT_STAGED = {**STAGED, "findings.json": b'{"findings": [], "withheld_digest": "0"}'}
+
+
+@pytest.mark.parametrize(
+    "withheld,files,mode",
+    [(False, STAGED, 0o644), (True, STAGED, 0o600), (False, LEFT_STAGED, 0o600)],
+    ids=["nothing-withheld", "a-candidate-withheld", "left-staged-by-an-earlier-post"],
+)
+def test_the_kept_set_that_holds_withheld_text_is_owner_only(
+    env, tmp_path, capsys, withheld, files, mode
+):
     document = {
         "owner": "some-owner", "repo": "some-repo", "pr_number": int(PR), "head_sha": HEAD_SHA,
         "findings": [_blocking()],
@@ -478,7 +487,7 @@ def test_the_kept_set_of_a_review_that_withheld_is_owner_only(env, tmp_path, cap
     kept.mkdir(parents=True)
     (kept / "findings.json").write_text("earlier", encoding="utf-8")
     os.chmod(kept / "findings.json", 0o644)
-    _stage(tmp_path, capsys)
+    _stage(tmp_path, capsys, files)
     umask = os.umask(0)
 
     code, payload = env.post(
