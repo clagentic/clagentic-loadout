@@ -2693,10 +2693,11 @@ PR does not contain; in that case nothing runs, no `## Verification` section is 
 and one stderr line names both SHAs (checkout HEAD and PR head). If the PR head cannot be
 read, verification is skipped the same way (never run against an unconfirmed SHA). Commit
 SHAs may be 40-hex (SHA-1) or 64-hex (SHA-256 object format). On `--update-pr` a checkout
-with uncommitted changes (tracked, staged or unstaged, or untracked non-ignored files) is
+with uncommitted changes (tracked, staged or unstaged, untracked non-ignored files, or a
+changed submodule, whatever the repository's own submodule ignore settings say) is
 treated the same way: nothing runs, no section is appended, and one stderr line gives the
-number of dirty entries as `git status --short` shows them (an untracked directory is one
-entry), labels the tree `untracked-only` when every entry is untracked, and lists the first
+number of dirty entries as `git status --short --ignore-submodules=none` shows them (an
+untracked directory is one entry), labels the tree `untracked-only` when every entry is untracked, and lists the first
 five entries with an `and M more` tail. The create path is unchanged by this gate. With no
 body supplied, the `## Verification` section (or the skip notice) is still written: it is
 appended to the PR's existing body, never replacing it, whatever body-mode flag was given.

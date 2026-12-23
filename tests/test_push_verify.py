@@ -1315,6 +1315,12 @@ def _tracked_then_dirty(repo, remote) -> None:
     _dirty(repo, remote)
 
 
+def _tracked_then_hidden_submodule_change(repo, remote) -> None:
+    _add_submodule(repo, repo.parent / "inner")
+    _track_upstream_at_head(repo)
+    _edit_submodule("submodule.sub.ignore")(repo)
+
+
 def _tracked_then_committed(repo, remote) -> None:
     _commit_ahead(repo)
 
@@ -1447,13 +1453,14 @@ class TestReuseOfPassedRecords:
             ("wrong_tree", _tracked, (), 1, "ran"),
             ("missing_entry", _tracked, (), 1, "ran"),
             ("ok", _tracked_then_dirty, (), 0, "skipped_dirty_tree"),
+            ("ok", _tracked_then_hidden_submodule_change, (), 0, "skipped_dirty_tree"),
             ("ok", _tracked_then_committed, (), 1, "ran"),
             ("ok", _nothing, (), 1, "ran"),
             ("ok", _tracked, ("--skip-verify",), 0, "skipped_flag"),
         ],
         ids=[
             "reused", "failed-record", "other-repo", "other-head", "other-tree",
-            "missing-entry", "dirty-tree", "commits-ahead", "no-upstream", "skip-verify",
+            "missing-entry", "dirty-tree", "hidden-submodule-change", "commits-ahead", "no-upstream", "skip-verify",
         ],
     )
     def test_update_pr_path(
