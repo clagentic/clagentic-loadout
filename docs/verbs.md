@@ -2661,11 +2661,12 @@ exactly what is and is not redacted.
 
 **Hermeticity pre-flight — fails closed, exit `EXIT_HERMETICITY_FAILED` (32):** before any
 credentialed git subprocess runs, this verb (via `push.git_hermeticity`) verifies the
-resolved `git` version meets a minimum floor and inspects the target repository's
-**local** `.git/config` for a hermeticity hazard (a repo-local `credential.*` entry, an
-`http.*.extraheader` entry, an `includeIf.*` directive, or a `url.*.insteadOf`/
-`pushInsteadOf` redirect rule) that ambient-credential neutralization cannot suppress by
-environment isolation alone. Either condition refuses the push before any credential is
+resolved `git` version meets a minimum floor and inspects the config the checkout pulls in
+(`.git/config`, the files it includes and the worktree's own config) for a hermeticity hazard
+(a `credential.*` entry, an `http.*.extraheader` entry, an `includeIf.*` directive, or a
+`url.*.insteadOf`/`pushInsteadOf` redirect rule) that ambient-credential neutralization cannot
+suppress by environment isolation alone. A config git cannot read is refused too. Each of
+these refuses the push before any credential is
 resolved or network call attempted, with no override flag — see
 [push-hermeticity.md](push-hermeticity.md) for the full security contract: what ambient
 credential machinery is neutralized on every credentialed call (including the

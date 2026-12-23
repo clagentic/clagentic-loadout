@@ -270,6 +270,114 @@ class TestCheckRepoLocalConfigHazards:
         assert check_repo_local_config_hazards(bare) == ()
 
 
+def _write(path: Path, text: str) -> Path:
+    path.write_text(text)
+    return path
+
+
+def _include(repo: Path, path: Path) -> None:
+    _git(["config", "include.path", str(path)], repo)
+
+
+def _no_config_file(repo, tmp_path, monkeypatch):
+    (repo / ".git" / "config").unlink()
+
+
+def _dangling_link(repo, tmp_path, monkeypatch):
+    (repo / ".git" / "config").unlink()
+    (repo / ".git" / "config").symlink_to("absent")
+
+
+def _linked_worktree(repo, tmp_path, monkeypatch):
+    _git(["worktree", "add", "-q", "-b", "other", str(tmp_path / "linked")], repo)
+    return tmp_path / "linked"
+
+
+def _bare(repo, tmp_path, monkeypatch):
+    _git(["clone", "-q", "--bare", str(repo), str(tmp_path / "bare.git")], tmp_path)
+    return tmp_path / "bare.git"
+
+
+def _no_repository(repo, tmp_path, monkeypatch):
+    (tmp_path / "plain").mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    return tmp_path / "plain"
+
+
+def _harmless_included_file(repo, tmp_path, monkeypatch):
+    _include(repo, _write(tmp_path / "included", "[user]\n\tname = Included\n"))
+
+
+def _missing_included_file(repo, tmp_path, monkeypatch):
+    _include(repo, tmp_path / "absent")
+
+
+def _users_own_entry(repo, tmp_path, monkeypatch):
+    (tmp_path / "home").mkdir()
+    _write(tmp_path / "home" / ".gitconfig", "[credential]\n\thelper = !true\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
+def _included_entry(repo, tmp_path, monkeypatch):
+    _include(repo, _write(tmp_path / "included", "[credential]\n\thelper = !true\n"))
+
+
+def _worktree_entry(repo, tmp_path, monkeypatch):
+    _git(["config", "extensions.worktreeConfig", "true"], repo)
+    _git(["config", "--worktree", "credential.helper", "!true"], repo)
+
+
+def _syntax_error(repo, tmp_path, monkeypatch):
+    with (repo / ".git" / "config").open("a") as config:
+        config.write("[broken\n\tname = SENTINEL\n")
+
+
+def _syntax_error_in_an_included_file(repo, tmp_path, monkeypatch):
+    _include(repo, _write(tmp_path / "included", "[broken\n\tname = SENTINEL\n"))
+
+
+def _config_is_a_directory(repo, tmp_path, monkeypatch):
+    (repo / ".git" / "config").unlink()
+    (repo / ".git" / "config").mkdir()
+
+
+#: (arrangement, what is found and where, or None when git cannot read the config)
+_CHECKOUT_CONFIG_ROWS = {
+    "no-config-file": (_no_config_file, []),
+    "dangling-link": (_dangling_link, []),
+    "linked-worktree": (_linked_worktree, []),
+    "bare": (_bare, []),
+    "no-repository": (_no_repository, []),
+    "harmless-included-file": (_harmless_included_file, []),
+    "missing-included-file": (_missing_included_file, []),
+    "users-own-config": (_users_own_entry, []),
+    "included-file": (_included_entry, ["credential.* in '{tmp}/included'"]),
+    "worktree-config": (_worktree_entry, ["credential.* in '.git/config.worktree'"]),
+    "syntax-error": (_syntax_error, None),
+    "syntax-error-in-an-included-file": (_syntax_error_in_an_included_file, None),
+    "config-is-a-directory": (_config_is_a_directory, None),
+}
+
+
+@pytest.mark.parametrize(
+    ("arrange", "places"), _CHECKOUT_CONFIG_ROWS.values(), ids=_CHECKOUT_CONFIG_ROWS.keys()
+)
+def test_the_hazard_check_over_what_a_checkout_pulls_in(arrange, places, tmp_path, monkeypatch):
+    repo = _make_repo_only(tmp_path)
+    cwd = arrange(repo, tmp_path, monkeypatch) or repo
+    found: list[str] = []
+
+    if places is None:
+        with pytest.raises(RepoLocalConfigHazardError) as refused:
+            check_repo_local_config_hazards(cwd, places=found)
+        said = str(refused.value)
+        assert "git could not read the checkout's config" in said
+        assert str(tmp_path) not in said and "SENTINEL" not in said
+    else:
+        check_repo_local_config_hazards(cwd, places=found)
+        assert found == [place.format(tmp=tmp_path) for place in places]
+
+
 class TestSyntheticHostileEnvironment:
     """The core hermeticity guarantee: plant a genuinely hostile ambient
     mechanism BEFORE calling git_push_with_token, and prove it is never

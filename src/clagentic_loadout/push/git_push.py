@@ -166,7 +166,7 @@ GIT_ASKPASS is set, and any GIT_CONFIG_COUNT/KEY_<n>/VALUE_<n> injection
 channel removed) and adds `-c credential.helper=""` as a command-scope
 override on the subprocess argv itself (see push.git_hermeticity's own
 module docstring for why the env-level recipe is required and the `-c`
-override alone is not sufficient). Repo-local config cannot be suppressed by
+override alone is not sufficient). The checkout's config cannot be suppressed by
 any of the above — see `push.git_hermeticity.check_repo_local_config_hazards`
 and `git_push_with_token`/`git_fetch_with_token`'s own fail-closed
 validation of it before either ever spawns a subprocess. A minimum git
@@ -992,27 +992,25 @@ def _push_from_private_repo(
     )
 
 
-def _hermeticity_preflight(action: str, git_cwd: Path | None) -> None:
+def _hermeticity_preflight(action: str, git_cwd: Path | None, temp_parent: str | None) -> None:
     """Fail-closed pre-flight shared by push, fetch and ls-remote: the
-    resolved git version must meet the enforced minimum and the target
-    repo's LOCAL config must carry no unsuppressable hazard. *action* is the
-    verb phrase folded into the refusal message ("push 'b' to the tracking
-    remote"). It must never name the remote: that value can be a URL carrying
-    a credential, or a name written as `<secret>@host/path`.
+    resolved git version must meet the enforced minimum, and the config the
+    checkout pulls in must be readable and carry no unsuppressable hazard.
+    *action* is the verb phrase folded into the refusal message ("push 'b' to
+    the tracking remote"). It must never name the remote: that value can be a
+    URL carrying a credential, or a name written as `<secret>@host/path`.
     """
     check_git_version(git_cwd=git_cwd)
-    hazards = check_repo_local_config_hazards(git_cwd)
-    if hazards:
+    places: list[str] = []
+    if check_repo_local_config_hazards(git_cwd, temp_parent=temp_parent, places=places):
         raise RepoLocalConfigHazardError(
-            f"refusing to {action}: the target repo's "
-            f"LOCAL .git/config carries a hermeticity hazard this package "
-            f"cannot neutralize via environment isolation alone -- "
-            f"{sorted(set(hazards))!r}. Repo-local config is always read by "
-            f"git; there is no environment variable that suppresses it. "
-            f"Remove the offending repo-local config entry (credential.*, "
-            f"http.*.extraheader, includeIf.*, or url.*.insteadOf/"
-            f"pushInsteadOf) before retrying -- this check fails closed "
-            f"with no override."
+            f"refusing to {action}: the checkout's git config carries a hermeticity "
+            f"hazard this package cannot neutralize via environment isolation alone -- "
+            f"{', '.join(sorted(set(places)))}. The entry can stand in .git/config, in "
+            f"a file it includes or in the worktree's own config; git reads each of them and there is no "
+            f"environment variable that suppresses it. Remove the offending entry "
+            f"(credential.*, http.*.extraheader, includeIf.*, or url.*.insteadOf/"
+            f"pushInsteadOf) before retrying -- this check fails closed with no override."
         )
 
 
@@ -1052,15 +1050,15 @@ def git_fetch_with_token(
 
     HERMETICITY PRE-FLIGHT (lr-a868d2): before any subprocess spawns, this
     checks the resolved git version (GitVersionTooOldError if below
-    `push.git_hermeticity.MIN_GIT_VERSION`) and the target repo's LOCAL
-    config for the unsuppressable hazards (RepoLocalConfigHazardError
-    if any is found) — see `push.git_hermeticity`'s own module docstring for
-    why environment isolation alone cannot cover repo-local config. Both
+    `push.git_hermeticity.MIN_GIT_VERSION`) and the config the checkout
+    pulls in for the unsuppressable hazards (RepoLocalConfigHazardError
+    if any is found, or if it cannot be read) — see `push.git_hermeticity`'s
+    own module docstring for why environment isolation alone cannot cover it. Both
     checks fail closed; neither is optional or configurable, matching the
     operator constraint this fix is built against (ambient credentials may
     always exist and must never be allowed to silently win).
     """
-    _hermeticity_preflight(f"fetch {branch!r} from the tracking remote", git_cwd)
+    _hermeticity_preflight(f"fetch {branch!r} from the tracking remote", git_cwd, temp_parent)
     settings, urls = _private_route(
         remote, push=False, action="the fetch", git_cwd=git_cwd, temp_parent=temp_parent
     )
@@ -1128,7 +1126,7 @@ def git_ls_remote_with_token(
     read, which made a push that had landed look unconfirmed. Same
     hermeticity pre-flight as push and fetch, same fail-closed errors.
     """
-    _hermeticity_preflight(f"read back {ref!r} from the tracking remote", git_cwd)
+    _hermeticity_preflight(f"read back {ref!r} from the tracking remote", git_cwd, temp_parent)
     settings, urls = _private_route(
         remote, push=False, action="the remote read", git_cwd=git_cwd, temp_parent=temp_parent
     )
@@ -1282,10 +1280,10 @@ def git_push_with_token(
 
     HERMETICITY PRE-FLIGHT (lr-a868d2): before any subprocess spawns, this
     checks the resolved git version (GitVersionTooOldError if below
-    `push.git_hermeticity.MIN_GIT_VERSION`) and the target repo's LOCAL
-    config for the unsuppressable hazards (RepoLocalConfigHazardError
-    if any is found) — see `push.git_hermeticity`'s own module docstring for
-    why environment isolation alone cannot cover repo-local config. Both
+    `push.git_hermeticity.MIN_GIT_VERSION`) and the config the checkout
+    pulls in for the unsuppressable hazards (RepoLocalConfigHazardError
+    if any is found, or if it cannot be read) — see `push.git_hermeticity`'s
+    own module docstring for why environment isolation alone cannot cover it. Both
     checks fail closed; neither is optional or configurable, matching the
     operator constraint this fix is built against (ambient credentials may
     always exist and must never be allowed to silently win). *dry_run* runs
@@ -1293,7 +1291,7 @@ def git_push_with_token(
     success where a real push would refuse, a misleading affordance worse
     than none (module docstring).
     """
-    _hermeticity_preflight(f"push {branch!r} to the tracking remote", git_cwd)
+    _hermeticity_preflight(f"push {branch!r} to the tracking remote", git_cwd, temp_parent)
     settings, urls = _private_route(
         remote, push=True, action="the push", git_cwd=git_cwd, temp_parent=temp_parent
     )

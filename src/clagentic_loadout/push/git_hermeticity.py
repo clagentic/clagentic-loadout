@@ -105,20 +105,22 @@ hazards cannot be neutralized by environment isolation alone:
     (it rewrites only the push destination); `insteadOf` is matched too
     since it is a strict superset (rewrites push AND fetch) and therefore
     at least as broad a hazard.
-`check_repo_local_config_hazards` below inspects the target repo's
-resolved, effective config (`git config --local --list`, which is populated
-exclusively from `.git/config` — the "resolved value observed," not a
-guess, per CLAUDE.md hard rule 4) for these four hazard classes BEFORE any
-credentialed git subprocess runs, and this package's credentialed callers
+`check_repo_local_config_hazards` below lists the config of every scope a
+credentialed call reads from the checkout (`git config --list` in the
+neutralized environment: `.git/config`, the files it includes and the
+worktree's own config; the "resolved value observed," not a guess, per
+CLAUDE.md hard rule 4) for these four hazard classes BEFORE any credentialed
+git subprocess runs, and this package's credentialed callers
 (`push.git_push.git_push_with_token` / `git_fetch_with_token`) FAIL CLOSED
-when any hazard is found — see `RepoLocalConfigHazardError`. A caller that
-needs a legitimate repo-local `http.<url>.extraheader` (e.g. a CI runner's
-own token injection, wholly unrelated to this package's minted-token path)
-must not route that repo through this package's credentialed push at all;
-there is no bypass flag, because the operator constraint this module is
-built against — ambient credentials may always exist, and must never be
-allowed to silently win — applies exactly as much to a hazard a caller
-insists is benign as to one it does not recognize.
+when any hazard is found, or when the config cannot be read — see
+`RepoLocalConfigHazardError`. A caller that needs a legitimate
+`http.<url>.extraheader` in the checkout (e.g. a CI runner's own token
+injection, wholly unrelated to this package's minted-token path) must not
+route that repo through this package's credentialed push at all; there is no
+bypass flag, because the operator constraint this module is built against —
+ambient credentials may always exist, and must never be allowed to silently
+win — applies exactly as much to a hazard a caller insists is benign as to one
+it does not recognize.
 
 MINIMUM GIT VERSION: 2.20, required for git's own "protected configuration"
 guarantee — that a command-line `-c` override takes precedence over
@@ -169,6 +171,11 @@ _AMBIENT_ASKPASS_AND_SSH_ENV_VARS = (
 #: Variables that give `git config` another file or further entries to read.
 CONFIG_ENV_NAMES = ("GIT_CONFIG", "GIT_CONFIG_PARAMETERS")
 
+_UNREADABLE_CONFIG = (
+    "git could not read the checkout's config. Check .git/config, the files it includes "
+    "and the worktree's own config, and that each can be read. This step sent nothing."
+)
+
 #: git 2.30+ config-injection-via-environment channel (see module docstring)
 #: — GIT_CONFIG_COUNT plus every GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pair
 #: it declares. Stripped unconditionally: this package never uses this
@@ -212,8 +219,8 @@ class GitVersionTooOldError(Exception):
 
 
 class RepoLocalConfigHazardError(Exception):
-    """Raised when the target repo's LOCAL `.git/config` carries one of the
-    four unsuppressable hermeticity hazards (see module docstring):
+    """Raised when the config the checkout pulls in cannot be read, or carries
+    one of the four unsuppressable hermeticity hazards (see module docstring):
     a repo-local `credential.*` entry, an `http.<url>.extraheader` entry, an
     `includeIf.*` directive, or a `url.<base>.insteadOf`/
     `url.<base>.pushInsteadOf` redirect rule. Fail-closed by design -- see
@@ -320,56 +327,55 @@ def isolated_git_env(temp_parent: str | None = None) -> Iterator[dict[str, str]]
         yield env
 
 
-def check_repo_local_config_hazards(git_cwd: Path | None = None) -> tuple[str, ...]:
-    """Inspect the target repo's LOCAL config (`git config --local --list`,
-    populated exclusively from `.git/config` -- never global/system scope)
-    for the unsuppressable hermeticity hazards (module docstring):
-    a repo-local `credential.*` entry, an `http.<url>.extraheader` entry, an
-    `includeIf.*` directive, or a `url.<base>.insteadOf` /
-    `url.<base>.pushInsteadOf` redirect rule (pre-merge security review
-    finding, repo-local-hazard-coverage-gap -- a redirect rule is a
-    credential-EXPOSURE hazard even though it carries no secret itself: it
-    can silently retarget a push to an attacker-chosen host, which then
-    receives the minted token this package's GIT_ASKPASS presents to it).
-
-    (Listed with `-z` so a key containing `=` is read whole.)
+def check_repo_local_config_hazards(
+    git_cwd: Path | None = None,
+    *,
+    temp_parent: str | None = None,
+    places: list[str] | None = None,
+) -> tuple[str, ...]:
+    """Inspect the config the checkout pulls in -- `.git/config`, the files it
+    includes and the worktree's own config -- for the unsuppressable
+    hermeticity hazards (module docstring). The user's and the system's config
+    are not read, as a credentialed call does not read them
+    (`isolated_git_env`).
 
     Returns a tuple of hazard CATEGORY labels (`credential.*`,
     `http.*.extraheader`, `includeIf.*`, `url.*.insteadOf`,
-    `url.*.pushInsteadOf`) -- never the key and never the VALUE. A key embeds
-    a URL or condition segment that can carry a credential, and a value (a
-    credential.helper's command, an extraheader's token) is not this
-    function's to reproduce in a message any caller might print. Empty when
-    no hazard is found. `git config --local
-    --list` exiting non-zero (e.g. no `.git/config` at all, a bare
-    repository) is NOT a hazard -- it means there is nothing repo-local to
-    find, and this function returns an empty tuple rather than treating an
-    absent file as suspicious.
+    `url.*.pushInsteadOf`) -- never the key and never the VALUE: either can
+    carry a credential. *places*, when given, gets "<category> in <file>" for
+    each, the file as git names it.
 
-    This function INSPECTS ONLY -- it does not raise. Callers (see
-    push.git_push.git_push_with_token / git_fetch_with_token, which call
-    this BEFORE entering `_credentialed_git_env` at all) decide the
-    fail-closed policy and raise RepoLocalConfigHazardError with these
-    descriptions folded in.
+    Raises RepoLocalConfigHazardError when git cannot read the config. A
+    directory that is no repository, a missing config file and a missing
+    included file are not failures to git, and nothing is found there.
+
+    (Listed with `-z` so a key containing `=` is read whole.)
+
+    Callers (push.git_push's `_hermeticity_preflight`) decide the fail-closed
+    policy for what is found.
     """
-    with isolated_git_env() as env:
+    with isolated_git_env(temp_parent) as env:
         result = subprocess.run(
-            ["git", "config", "--local", "--list", "-z"],
+            ["git", "config", "--list", "-z", "--show-origin"],
             capture_output=True,
             text=True,
+            errors="replace",
             env=env,
             cwd=str(git_cwd) if git_cwd is not None else None,
         )
     if result.returncode != 0:
-        return ()
+        raise RepoLocalConfigHazardError(_UNREADABLE_CONFIG)
     hazards: list[str] = []
-    # -z: NUL-terminated `key\nvalue` entries. The plain listing joins key and
-    # value with `=`, which a key may itself contain (a URL query string), so
-    # splitting on it would cut such a key short and miss the hazard.
-    for entry in result.stdout.split("\0"):
+    # -z: NUL-terminated pairs of origin and `key\nvalue`. The plain listing joins
+    # key and value with `=`, which a key may itself contain (a URL query string),
+    # so splitting on it would cut such a key short and miss the hazard.
+    fields = result.stdout.split("\0")
+    for origin, entry in zip(fields[::2], fields[1::2]):
         category = _hazard_category(entry.split("\n", 1)[0].strip().lower())
         if category is not None:
             hazards.append(category)
+            if places is not None:
+                places.append(f"{category} in {origin.removeprefix('file:')!r}")
     return tuple(hazards)
 
 

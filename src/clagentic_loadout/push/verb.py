@@ -288,6 +288,7 @@ from clagentic_loadout.push.agent_identity import (
 from clagentic_loadout.push.git_hermeticity import (
     GitVersionTooOldError,
     RepoLocalConfigHazardError,
+    check_repo_local_config_hazards,
 )
 from clagentic_loadout.push.git_push import (
     GitFetchError,
@@ -456,9 +457,10 @@ EXIT_STRAY_MERGE_COMMIT = 29
 #: same push target).
 EXIT_HOST_DENIED = 31
 #: The resolved git version on this host is below push.git_hermeticity.
-#: MIN_GIT_VERSION, or the target repo's LOCAL .git/config carries a
-#: hermeticity hazard (a repo-local credential.* entry, an
-#: http.*.extraheader entry, or an includeIf.* directive) that environment
+#: MIN_GIT_VERSION, or the config the checkout pulls in cannot be read or carries a
+#: hermeticity hazard (a credential.* entry, an
+#: http.*.extraheader entry, an includeIf.* directive, or a url.*.insteadOf/
+#: pushInsteadOf rule) that environment
 #: isolation alone cannot neutralize (push.git_hermeticity.
 #: GitVersionTooOldError / RepoLocalConfigHazardError, lr-a868d2). Fires
 #: BEFORE any credentialed git subprocess spawns -- fail-closed, no
@@ -2440,6 +2442,12 @@ def _run(
     identity_fields = provider_fields(attested_identity)
 
     project_root = _resolve_repo_root(args.repo_path)
+
+    # git's own failure on a config it cannot read does not say what to check.
+    try:
+        check_repo_local_config_hazards(project_root, temp_parent=temp_parent)
+    except RepoLocalConfigHazardError as exc:
+        _fail(str(exc), code=EXIT_HERMETICITY_FAILED)
 
     # 3. Body resolution + issue-link enforcement (create path, and update
     # when --body-env or --body-stdin was passed). --body-env (lr-e1e2fb, the

@@ -48,10 +48,11 @@ guarantee by itself; the `-c` override is kept anyway as an additional, independ
 
 ## What cannot be suppressed, and what happens instead
 
-**Repo-local `.git/config` is always read.** Unlike global or system scope, there is no
-environment variable that disables reading a repository's own `.git/config` — command-line
-`-c` can override a single-valued key there, but the file itself cannot be switched off.
-Four specific repo-local hazards cannot be neutralized by environment isolation at all:
+**The checkout's config is always read.** Unlike global or system scope, there is no
+environment variable that disables reading a repository's own `.git/config`, the files it
+includes, or the worktree's own config -- command-line `-c` can override a single-valued key
+there, but the files themselves cannot be switched off. Four specific hazards in them cannot
+be neutralized by environment isolation at all:
 
 - A repo-local `credential.helper` entry (also multi-valued).
 - `http.<url>.extraheader` — exactly where a CI runner (GitHub Actions, GitLab, etc.)
@@ -71,20 +72,25 @@ Four specific repo-local hazards cannot be neutralized by environment isolation 
   push and fetch) and is therefore at least as broad a hazard.
 
 **Before either `git_push_with_token` or `git_fetch_with_token` spawns any subprocess**,
-`clagentic_loadout.push.git_hermeticity.check_repo_local_config_hazards` inspects the target
-repository's resolved local config (`git config --local --list`) for these four hazard
-classes. **This check fails closed, with no override flag**: if any hazard is found, the
-call raises `RepoLocalConfigHazardError` naming the offending config **key** (never the
-value — a credential.helper's configured command, or an extraheader's carried token, is
-never reproduced in a message; for `insteadOf`/`pushInsteadOf` specifically, the attacker
-host in the rule's *base URL* is part of the key and is therefore named — it is the rule's
-*rewrite target value* that is never reproduced) before any credential is resolved or any
-network call is attempted. A deployment that has a legitimate reason for repo-local
-`http.*.extraheader` or `url.*.insteadOf`/`pushInsteadOf` (e.g. a CI runner's own unrelated
-token injection or URL-rewrite convenience) must not route that repository through this
-package's credentialed push at all — there is deliberately no bypass, because the "ambient
-credentials may always exist and must never silently win" constraint applies exactly as much
-to a hazard a caller insists is benign as to one it does not recognize.
+`clagentic_loadout.push.git_hermeticity.check_repo_local_config_hazards` lists the config the
+checkout pulls in (`git config --list`, with the user's and the system's config switched off)
+for these four hazard classes. **This check fails closed, with no override flag**: if any
+hazard is found, the call raises `RepoLocalConfigHazardError` naming its class and the file it
+stands in (never the key or the value) before any credential is resolved or any network call
+is attempted. A config that git cannot read or parse is refused too. An entry of these classes
+in the user's own or the system's config is not refused: a credentialed call does not read
+them. A deployment that has a legitimate reason for `http.*.extraheader` or
+`url.*.insteadOf`/`pushInsteadOf` in the checkout (e.g. a CI runner's own unrelated token
+injection or URL-rewrite convenience) must not route that repository through this package's
+credentialed push at all -- there is deliberately no bypass, because the "ambient credentials
+may always exist and must never silently win" constraint applies exactly as much to a hazard a
+caller insists is benign as to one it does not recognize.
+
+A job whose checkout step writes its credential into the checkout's config has to tell that
+step not to keep it there (with `actions/checkout`: `persist-credentials: false`).
+
+**Upgrade note:** an entry of the refused kinds in an included file or in a worktree's config
+is refused like one in `.git/config`.
 
 ## Minimum git version
 
@@ -138,8 +144,8 @@ repo-local `credential.helper`/`http.*.extraheader` carrying a sentinel token, a
 `url.*.pushInsteadOf` redirect rule naming a sentinel attacker host, a `~/.netrc` with a
 sentinel login/password, and an ambient `GIT_SSH`/`GIT_SSH_COMMAND` naming a wrapper that
 writes a sentinel file if ever invoked — and asserts the sentinel is never consulted,
-never sent, and never appears in any raised message beyond the config *key* naming the
-hazard. Each assertion in that suite was verified, during this guarantee's own development,
+never sent, and never appears in any raised message, which names the hazard by the kind of
+entry and the file it stands in. Each assertion in that suite was verified, during this guarantee's own development,
 to actually **fail** when the corresponding neutralization or hazard-check code is disabled
 — proving the tests exercise the fix itself and are not vacuously true regardless of it (a
 hazard this suite's own module docstring calls out explicitly, since an assertion that would

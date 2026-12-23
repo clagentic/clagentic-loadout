@@ -1315,6 +1315,24 @@ def _harmless_config_variables(world: _World) -> None:
     _entry_of_a_parent_command("user.name=Someone")(world)
 
 
+def _entry_pulled_in(place: str, key: str, value: str):
+    """An entry in a file the checkout's config includes, or in the worktree's
+    own config."""
+
+    def arrange(world: _World) -> None:
+        places = _other_places(world)
+        entry = [key.format(**places), value.format(**places)]
+        if place == "included":
+            included = world.host.repo.parent / "included.config"
+            git(["config", "--file", str(included), *entry], world.host.repo)
+            world.config("include.path", str(included))
+        else:
+            world.config("extensions.worktreeConfig", "true")
+            git(["config", "--worktree", *entry], world.host.repo)
+
+    return arrange
+
+
 _HAZARD_SAID = "hermeticity hazard"
 _PROXY_SAID = "The proxy wants its password"
 _DECLINED_SAID = "A proxy or another host asked for a login and got none."
@@ -1391,6 +1409,29 @@ _LOGIN_ROWS = {
     "harmless-variables-push": ("push", "0", _harmless_config_variables, None),
     "harmless-variables-fetch": ("fetch", "0", _harmless_config_variables, None),
     "harmless-variables-read-back": ("read-back", "0", _harmless_config_variables, None),
+    "included-insteadof-push": (
+        "push", "0", _entry_pulled_in("included", "url.{other}.insteadOf", "{base}"), _HAZARD_SAID,
+    ),
+    "included-insteadof-push-setting-on": (
+        "push", "1", _entry_pulled_in("included", "url.{other}.insteadOf", "{base}"), _HAZARD_SAID,
+    ),
+    "included-helper-fetch-setting-on": (
+        "fetch", "1", _entry_pulled_in("included", "credential.helper", "!true"), _HAZARD_SAID,
+    ),
+    "included-extraheader-read-back": (
+        "read-back", "0", _entry_pulled_in("included", "http.{url}.extraheader", "X-Extra: yes"),
+        _HAZARD_SAID,
+    ),
+    "worktree-insteadof-fetch": (
+        "fetch", "0", _entry_pulled_in("worktree", "url.{other}.insteadOf", "{base}"), _HAZARD_SAID,
+    ),
+    "worktree-helper-read-back-setting-on": (
+        "read-back", "1", _entry_pulled_in("worktree", "credential.helper", "!true"), _HAZARD_SAID,
+    ),
+    "worktree-extraheader-push-setting-on": (
+        "push", "1", _entry_pulled_in("worktree", "http.{url}.extraheader", "X-Extra: yes"),
+        _HAZARD_SAID,
+    ),
 }
 
 
@@ -1594,3 +1635,28 @@ def test_a_pre_push_hook_that_asks_for_a_login(hook, expected, host, monkeypatch
     assert envelope["sub_cause"] == "local-hook-rejected"
     assert "the hook says no" in envelope["local_hook_lines"]
     assert _DECLINED_SAID in err
+
+
+def _broken_config(repo: Path, tmp_path: Path) -> None:
+    with (repo / ".git" / "config").open("a") as config:
+        config.write("[broken\n")
+
+
+def _broken_included_file(repo: Path, tmp_path: Path) -> None:
+    (tmp_path / "included.config").write_text("[broken\n")
+    git(["config", "include.path", str(tmp_path / "included.config")], repo)
+
+
+@pytest.mark.parametrize(
+    "arrange", [_broken_config, _broken_included_file], ids=["config", "included-file"]
+)
+def test_a_push_names_a_config_it_cannot_read(arrange, host, tmp_path, monkeypatch, capsys):
+    arrange(host.repo, tmp_path)
+
+    code = _push(host, monkeypatch)
+
+    out, err = capsys.readouterr()
+    assert code == verb.EXIT_HERMETICITY_FAILED, err
+    assert "git could not read the checkout's config" in err
+    assert str(tmp_path) not in out + err
+    assert host.server_ref("refs/heads/feature") is None
