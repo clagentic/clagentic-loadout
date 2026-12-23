@@ -552,7 +552,7 @@ class TestReviewRecords:
 
         assert written["written"] is False and "77" in written["reason"]
         # Nothing is written, and one that is there is not overwritten.
-        kept = [path.read_text(encoding="utf-8") for path in tmp_path.glob("**/77.private.json")]
+        kept = [path.read_text(encoding="utf-8") for path in root.glob("**/77.private.json")]
         assert kept == (["{cut short"] if case == "an-unreadable-one" else [])
 
     def test_a_comment_id_that_is_not_digits_never_reaches_a_path(self, tmp_path):
