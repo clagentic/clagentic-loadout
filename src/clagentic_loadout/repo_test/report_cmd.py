@@ -273,6 +273,18 @@ def select_run(
     return matching[-1]
 
 
+def _recorded_isolated_home(run: RunRecord) -> bool:
+    """Whether the run used --isolated-home; a record from before the option reads false."""
+    value = run.result.get("isolated_home", run.provenance.get("isolated_home"))
+    return value is True
+
+
+def _recorded_env_overrides(run: RunRecord) -> list[str]:
+    """The names of the run's --env overrides (never values); none for an older record."""
+    value = run.result.get("env_overrides", run.provenance.get("env_overrides"))
+    return [name for name in value if isinstance(name, str)] if isinstance(value, list) else []
+
+
 def summary_of(run: RunRecord) -> dict[str, Any]:
     result = run.result
     # bool is an int subclass; a hand-edited true must not read as scheme 1.
@@ -297,6 +309,8 @@ def summary_of(run: RunRecord) -> dict[str, Any]:
         "base_sha": run.provenance.get("base_sha"),
         "commit_known": run.head_sha is not None,
         "timeout": run.provenance.get("timeout"),
+        "isolated_home": _recorded_isolated_home(run),
+        "env_overrides": _recorded_env_overrides(run),
     }
     for key in ("stopped_by", "stopped_at"):
         # Optional: only a stopped run has them, so other records read as before.

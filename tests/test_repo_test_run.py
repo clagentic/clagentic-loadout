@@ -11,9 +11,9 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from _repo_test_support import FAKE_RUNNER, git, make_repo, profile_text, recorded_bases
+from _repo_test_support import FAKE_RUNNER, git, make_repo, profile_text, recorded_bases, write_run
 
-from clagentic_loadout.repo_test import exits, store
+from clagentic_loadout.repo_test import exits, report_cmd, run_cmd, store
 from clagentic_loadout.repo_test.verb import main
 
 
@@ -438,3 +438,77 @@ def test_an_unwritable_reports_root_is_a_clean_store_error(
 
     assert code == exits.EXIT_STORE_WRITE
     assert "cannot record run" in err
+
+
+@pytest.mark.parametrize(
+    ("options", "named"),
+    [
+        (["--env", "PATH=/elsewhere"], "'PATH'"),
+        (["--env", "TMPDIR=/elsewhere"], "'TMPDIR'"),
+        (["--env", "HOME=/elsewhere"], "--isolated-home"),
+        (["--env", "LD_PRELOAD=/elsewhere"], "'LD_PRELOAD'"),
+        (["--env", "lowercase=x"], "'lowercase'"),
+        (["--env", "NOT_A_PAIR"], "'NOT_A_PAIR'"),
+        (["--env", "=x"], "''"),
+        (["--env", "EXAMPLE_NAME=a", "--env", "EXAMPLE_NAME=b"], "EXAMPLE_NAME"),
+    ],
+)
+def test_a_reserved_or_malformed_env_override_is_refused_before_any_run_is_recorded(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], options: list[str], named: str
+) -> None:
+    repo = make_repo(tmp_path / "repo")
+
+    code, summary, err = _run(capsys, "full", "--repo-root", str(repo), *options)
+
+    assert code == exits.EXIT_USAGE and summary is None
+    assert named in err
+    assert not reports.exists()
+
+
+@pytest.mark.parametrize(
+    ("options", "isolated", "names"),
+    [
+        ([], False, []),
+        (["--isolated-home"], True, []),
+        (["--env", "EXAMPLE_SECRET=hunter2", "--env", "EXAMPLE_OTHER=x"], False, ["EXAMPLE_SECRET", "EXAMPLE_OTHER"]),
+    ],
+)
+@pytest.mark.parametrize("mode", ["full", "impacted", "files", "tier"])
+def test_the_options_reach_the_sandbox_in_every_mode_and_the_record_holds_names_only(
+    tmp_path: Path,
+    reports: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    options: list[str],
+    isolated: bool,
+    names: list[str],
+) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        run_cmd, "sandboxed_argv", lambda argv, **kwargs: seen.append(kwargs) or list(argv)
+    )
+    runner = [sys.executable, "runner.py", "{junit}"]
+    repo = make_repo(tmp_path / "repo", profile=profile_text(tiers={"slow": runner}))
+    target = {"files": ["test_good.py"], "tier": ["slow"]}.get(mode, [])
+    base = ["--base", "HEAD"] if mode == "impacted" else []
+
+    code, summary, _ = _run(capsys, mode, *target, "--repo-root", str(repo), *base, *options)
+
+    assert code == exits.EXIT_OK
+    assert summary["isolated_home"] is isolated and summary["env_overrides"] == names
+    assert seen[0]["isolated_home"] is isolated
+    assert list(seen[0]["env_overrides"]) == names
+    run = store.load_run(reports, summary["run_id"])
+    assert run.provenance["isolated_home"] is isolated and run.provenance["env_overrides"] == names
+    stored = "".join(path.read_text(errors="replace") for path in reports.rglob("*") if path.is_file())
+    assert "hunter2" not in stored and "hunter2" not in json.dumps(summary)
+
+
+def test_a_record_from_before_the_options_reads_as_neither_used(reports: Path) -> None:
+
+    reports.mkdir()
+    write_run(reports, "20260101T000000Z-10")
+    summary = report_cmd.summary_of(store.load_run(reports, "20260101T000000Z-10"))
+
+    assert summary["isolated_home"] is False and summary["env_overrides"] == []

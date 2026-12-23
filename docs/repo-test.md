@@ -12,8 +12,11 @@ exit codes below are the contract; a change to any of them is a breaking change.
 
 ```
 clagentic-loadout test run full|impacted [--repo-root DIR] [--base REV] [--timeout SECONDS] [--detach]
+                                         [--isolated-home] [--env NAME=VALUE]...
 clagentic-loadout test run files PATH... [--repo-root DIR] [--timeout SECONDS] [--detach]
+                                         [--isolated-home] [--env NAME=VALUE]...
 clagentic-loadout test run tier NAME [--repo-root DIR] [--timeout SECONDS] [--detach]
+                                     [--isolated-home] [--env NAME=VALUE]...
 clagentic-loadout test report [RUN_ID|latest] [--repo R] [--sha S] [--wait SECONDS]
                               [--summary | --failing-ids | --failures | --collected-ids
                                | --diff BASE_RUN_ID [--collected]]
@@ -352,9 +355,49 @@ it refuses a report that is not a regular file with one link, is writable by any
 by a user the command was not seen running as, parses it itself and writes the record; the
 directory is removed afterwards. The child's environment is handed to the sandbox executable through
 an unlinked file (its `--args FD` option), not on its command line, so no environment value appears in
-any process's arguments (`/proc/<pid>/cmdline`), which other local users can read. A sandbox executable
+the arguments (`/proc/<pid>/cmdline`, which other local users can read) of the sandbox or of anything it
+is started with. A sandbox executable
 without `--args` is refused as unavailable; there is no command-line fallback. Requirements, the failure reasons and what the sandbox does not bound:
 [session-profile.md](session-profile.md#gate-store-verbs-and-the-child-sandbox).
+
+### Per-run HOME and environment
+
+Both options are off by default; without them a run is exactly what it was, and its summary
+reads `isolated_home: false` and `env_overrides: []`. They apply to every mode (`full`,
+`impacted`, `files`, `tier`) and with `--detach`, and to the test command only, not the prepare
+step.
+
+- `--isolated-home` sets the command's `HOME` to a fresh, empty directory inside the run's own
+  writable directory (it goes with the run). A test that reads state under the real `HOME`
+  (`~/.config`, `~/.cache` and the like) and passes on a host that has it then fails here, as it
+  would on a clean runner. Only the user who started the run can write to that `HOME`, so a command
+  that switches to another user cannot. `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and
+  `XDG_STATE_HOME` are not inherited, so tools fall back to their defaults under the empty `HOME`; an
+  `--env` override of one of them still applies. Other variables that point into the real home are
+  passed on as before.
+- `--env NAME=VALUE`, repeatable, sets `NAME` to `VALUE` in the command's environment, on top of
+  the environment it would otherwise get (with `test.network` that is the allow list plus
+  `env_passthrough`). `NAME` is upper-case letters, digits and `_`. `PATH`, `TMPDIR`, `HOME`
+  (use `--isolated-home`) and any `LD_*` name are refused, as are a lowercase or malformed name,
+  a value with a NUL character and a name given twice: exit `1`, before the command runs and
+  before any run is recorded. A declared `test.cache_env` variable keeps its per-run directory
+  over an override of the same name.
+
+The summary and the stored result record `isolated_home` (true or false) and `env_overrides`
+(the names, in the order given). Loadout never writes the values to a report or to the provenance
+record (what the command itself prints goes to the run's log), and a refusal of a name never
+shows its value.
+
+An override value reaches the command through the sandbox's unlinked argument file, like the rest
+of its environment, so it is not in the arguments of the sandbox launcher. A detached run hands the
+values to its supervisor in that process's environment, not in its arguments or in those of the
+command that starts it in a transient scope; the supervisor takes the variable out of its
+environment before it starts anything, so nothing it starts inherits it.
+
+The `test run` command you type is different: `--env NAME=VALUE` is one of its own arguments, so
+other local users can read the value there for as long as that command runs (the whole run in the
+foreground, until it returns with `--detach`), and a shell may keep it in its history. Do not use
+`--env` for secrets.
 
 ### Run timeout
 
