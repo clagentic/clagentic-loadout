@@ -332,7 +332,7 @@ class Checkout:
         config += ["-c", f"remote.{alias}.url={private}"]
         for spec in self._fetch_refspecs(remote):
             config += ["-c", f"remote.{alias}.fetch={spec}"]
-        return self._run([*config, "fetch", "--no-recurse-submodules", alias, source])
+        return self._run([*config, "fetch", "--no-recurse-submodules", "--", alias, source])
 
     def _fetch_refspecs(self, remote: str) -> list[str]:
         # A git config key, passed as one argument.
@@ -347,7 +347,9 @@ class Checkout:
             tracking = _tracking_ref(self._fetch_refspecs(remote), f"refs/heads/{branch}")
             results = []
             if tracking is not None:
-                results.append(self._run(["update-ref", "-m", "update by push", tracking, oid]))
+                results.append(
+                    self._run(["update-ref", "-m", "update by push", "--end-of-options", tracking, oid])
+                )
             results.append(self._run(["config", f"branch.{branch}.remote", remote]))
             results.append(self._run(["config", f"branch.{branch}.merge", f"refs/heads/{branch}"]))
             recorded = all(r.returncode == 0 for r in results)

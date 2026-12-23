@@ -199,7 +199,7 @@ def read_remote_head(
             ) from exc
     else:
         result = _run_git(
-            ["ls-remote", "--exit-code", remote, f"refs/heads/{ref}"], cwd=project_root
+            ["ls-remote", "--exit-code", "--", remote, f"refs/heads/{ref}"], cwd=project_root
         )
     if result.returncode != 0:
         # git's ls-remote diagnostics quote the remote URL, and *remote* is

@@ -1038,7 +1038,7 @@ def git_fetch_with_token(
             remote, None if urls else token, push=False, git_cwd=git_cwd, temp_parent=temp_parent
         ) as env:
             result = subprocess.run(
-                ["git", *_HERMETIC_ARGV_PREFIX, "fetch", remote, branch],
+                ["git", *_HERMETIC_ARGV_PREFIX, "fetch", "--", remote, branch],
                 capture_output=True,
                 text=True,
                 env=env,
@@ -1091,7 +1091,7 @@ def git_ls_remote_with_token(
             remote, None if urls else token, push=False, git_cwd=git_cwd, temp_parent=temp_parent
         ) as env:
             result = subprocess.run(
-                ["git", *_HERMETIC_ARGV_PREFIX, "ls-remote", "--exit-code", remote, f"refs/heads/{ref}"],
+                ["git", *_HERMETIC_ARGV_PREFIX, "ls-remote", "--exit-code", "--", remote, f"refs/heads/{ref}"],
                 capture_output=True,
                 text=True,
                 env=env,
@@ -1275,11 +1275,12 @@ def git_push_with_token(
                 temp_parent=temp_parent,
             )
         else:
-            push_cmd = ["git", *_HERMETIC_ARGV_PREFIX, "push", remote, refspec, "--set-upstream"]
+            push_cmd = ["git", *_HERMETIC_ARGV_PREFIX, "push", "--set-upstream"]
             if dry_run:
                 push_cmd.append("--dry-run")
             if verbose:
                 push_cmd.append("-v")
+            push_cmd += ["--", remote, refspec]
 
             result = subprocess.run(
                 push_cmd,

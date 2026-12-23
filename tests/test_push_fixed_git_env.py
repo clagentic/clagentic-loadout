@@ -18,6 +18,7 @@ import pytest
 import yaml
 
 from clagentic_loadout.push import git_push, private_repo, verb
+from clagentic_loadout.push.remote_readback import RemoteReadbackError, read_remote_head
 from clagentic_loadout.transport import provider_config
 from tests._support.push_verb import (  # noqa: F401  (isolate_user_config_root is an autouse fixture)
     RecordingTokenProvider,
@@ -760,6 +761,87 @@ def test_a_later_address_that_cannot_be_prepared_is_a_failed_push(
     assert envelope["reached_transport"] is True
     assert "an earlier push address" in err and "This step sent nothing" not in err
     assert host.server_ref("refs/heads/feature")
+
+
+# -- refs are passed as arguments, never as options -----------------------------
+
+_DASHED = "--upload-pack=mark-it"
+
+
+def _marking_program(tmp_path: Path, monkeypatch) -> Path:
+    """Put a `mark-it` program on PATH; returns the file it leaves when run."""
+    marker = tmp_path / "ran"
+    _script(tmp_path / "bin" / "mark-it", f'touch "{marker}"\nexit 1')
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    return marker
+
+
+@pytest.mark.parametrize(
+    ("source", "setting", "branch"),
+    [
+        ("http", "0", _DASHED),
+        ("http", "1", _DASHED),
+        ("local-path", "0", _DASHED),
+        ("local-path", "1", _DASHED),
+        ("http", "0", "--recurse-submodules=yes"),
+    ],
+    ids=["http-setting-off", "http-setting-on", "local-path-setting-off",
+         "local-path-setting-on", "http-setting-off-second-name"],
+)
+def test_a_fetch_passes_the_branch_as_a_ref(
+    source, setting, branch, host, tmp_path, monkeypatch
+):
+    monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+    marker = _marking_program(tmp_path, monkeypatch)
+    tip = git([*_AUTHOR, "commit-tree", "-m", "feat: elsewhere", "main^{tree}"], host.bare).stdout.strip()
+    git(["update-ref", f"refs/heads/{branch}", tip], host.bare)
+    if source == "local-path":
+        git(["remote", "set-url", "origin", str(host.bare)], host.repo)
+
+    git_push.git_fetch_with_token("origin", branch, TOKEN, host.repo)
+
+    assert not marker.exists()
+    # The one branch that was asked for, and no other.
+    fetched = (host.repo / ".git" / "FETCH_HEAD").read_text().splitlines()
+    assert [line.split("\t")[0] for line in fetched] == [tip]
+
+
+def _listed(remote, repo):
+    git_push.git_ls_remote_with_token(remote, "feature", TOKEN, repo)
+
+
+def _read_back_without_a_token(remote, repo):
+    with pytest.raises(RemoteReadbackError):
+        read_remote_head(remote, "feature", repo)
+
+
+@pytest.mark.parametrize("call", [_listed, _read_back_without_a_token], ids=["ls-remote", "read-back"])
+def test_a_read_passes_the_remote_as_an_argument(call, host, tmp_path, monkeypatch):
+    marker = _marking_program(tmp_path, monkeypatch)
+
+    call(_DASHED, host.repo)
+
+    assert not marker.exists()
+
+
+def test_a_push_passes_the_current_branch_as_a_ref(
+    host, tmp_path, monkeypatch
+):
+    marker = _marking_program(tmp_path, monkeypatch)
+    git(["update-ref", f"refs/heads/{_DASHED}", "HEAD"], host.repo)
+    git(["symbolic-ref", "HEAD", f"refs/heads/{_DASHED}"], host.repo)
+    restore = _snapshot([host.repo, host.bare], tmp_path / "saved")
+    results = []
+    for setting in ("0", "1"):
+        restore()
+        monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+        git_push.git_push_with_token("origin", _DASHED, TOKEN, host.repo)
+        upstream = git(["config", f"branch.{_DASHED}.merge"], host.repo).stdout.strip()
+        results.append((host.server_ref(f"refs/heads/{_DASHED}"), upstream))
+
+    assert not marker.exists()
+    assert results[0] == results[1]
+    assert results[0][0] is not None
 
 
 # -- the address, the setting, and the user-level proxy and CA file -----------
