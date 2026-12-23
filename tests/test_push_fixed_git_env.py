@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import yaml
 
 from clagentic_loadout.push import git_push, private_repo, verb
 from clagentic_loadout.transport import provider_config
@@ -404,7 +405,7 @@ def _diverge(host: Host, tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "case",
     ["new-branch", "update", "linked-worktree", "hookspath", "up-to-date",
-     "not-fast-forward", "not-fast-forward-commit-present"],
+     "not-fast-forward", "not-fast-forward-commit-present", "subdirectory"],
 )
 def test_the_hook_gets_what_git_itself_would_give_it(
     case, host, setting_on, tmp_path, monkeypatch, capsys
@@ -423,6 +424,9 @@ def test_the_hook_gets_what_git_itself_would_give_it(
         git(["checkout", "-q", "main"], repo)
         repo = tmp_path / "linked"
         git(["worktree", "add", "-q", str(repo), "feature"], host.repo)
+    elif case == "subdirectory":
+        repo = host.repo / "sub"
+        repo.mkdir()
     record = tmp_path / "record"
     if case == "hookspath":
         _recording_hook(repo / ".githooks" / "pre-push", record)
@@ -468,6 +472,19 @@ def _outcome(host: Host, repo: Path, code: int, stdout: str) -> dict:
     }
 
 
+def _snapshot(directories: list[Path], saved: Path):
+    """A function that puts *directories* back as they are now."""
+    for index, directory in enumerate(directories):
+        shutil.copytree(directory, saved / str(index), symlinks=True)
+
+    def restore() -> None:
+        for index, directory in enumerate(directories):
+            shutil.rmtree(directory)
+            shutil.copytree(saved / str(index), directory, symlinks=True)
+
+    return restore
+
+
 def _shape_full(host, tmp_path):
     return host.repo
 
@@ -504,15 +521,11 @@ def _shape_shallow(host, tmp_path):
 )
 def test_the_result_equals_the_one_without_the_setting(shape, host, tmp_path, monkeypatch, capsys):
     repo = shape(host, tmp_path)
-    saved = tmp_path / "saved"
     changed = [host.repo, host.bare] + ([repo] if repo != host.repo else [])
-    for index, directory in enumerate(changed):
-        shutil.copytree(directory, saved / str(index), symlinks=True)
+    restore = _snapshot(changed, tmp_path / "saved")
     outcomes = []
     for setting in ("0", "1"):
-        for index, directory in enumerate(changed):
-            shutil.rmtree(directory)
-            shutil.copytree(saved / str(index), directory, symlinks=True)
+        restore()
         monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
         code = _push(host, monkeypatch, repo=repo)
         out, err = capsys.readouterr()
@@ -580,6 +593,111 @@ def test_a_failed_push_is_reported_the_same_way(arrange, host, tmp_path, monkeyp
         )
 
     assert reported[0] == reported[1]
+
+
+def _second_hook_refuses(host, second, tmp_path):
+    _script(
+        host.repo / ".git/hooks/pre-push",
+        'case "$2" in *second.git) echo "refused for the second"; exit 1;; esac',
+    )
+
+
+def _second_server_hook_refuses(host, second, tmp_path):
+    _script(second / "hooks" / "pre-receive", "echo refused by policy\nexit 1")
+
+
+def _second_is_not_fast_forward(host, second, tmp_path):
+    other = tmp_path / "divergent-second"
+    git(["clone", "-q", str(second), str(other)], tmp_path)
+    git(["checkout", "-q", "-b", "feature"], other)
+    git([*_AUTHOR, "commit", "-q", "--allow-empty", "-m", "feat: elsewhere"], other)
+    git(["push", "-q", "origin", "feature"], other)
+
+
+def _talking_hook_then_not_fast_forward(host, second, tmp_path):
+    _script(host.repo / ".git/hooks/pre-push", 'echo "checked $2"')
+    _second_is_not_fast_forward(host, second, tmp_path)
+
+
+def _second_is_missing(host, second, tmp_path):
+    shutil.rmtree(second)
+
+
+#: Each row arranges for one of two push addresses to fail; *order* names the
+#: repositories behind the addresses.
+_TWO_ADDRESS_ROWS = [
+    ("pre-push-hook", _second_hook_refuses, ("some-repo", "second")),
+    ("server-hook", _second_server_hook_refuses, ("some-repo", "second")),
+    ("non-fast-forward", _second_is_not_fast_forward, ("some-repo", "second")),
+    ("talking-hook", _talking_hook_then_not_fast_forward, ("some-repo", "second")),
+    ("no-such-repository", _second_is_missing, ("some-repo", "second")),
+    ("first-address-fails", _second_is_missing, ("second", "some-repo")),
+    ("first-hook-refuses", _second_hook_refuses, ("second", "some-repo")),
+    ("first-not-fast-forward", _second_is_not_fast_forward, ("second", "some-repo")),
+]
+
+
+@pytest.mark.parametrize(
+    ("arrange", "order"), [row[1:] for row in _TWO_ADDRESS_ROWS],
+    ids=[row[0] for row in _TWO_ADDRESS_ROWS],
+)
+def test_a_failure_among_push_addresses_is_reported_the_same_way(
+    arrange, order, host, tmp_path, monkeypatch, capsys
+):
+    second = host.bare.parent / "second.git"
+    shutil.copytree(host.bare, second)
+    for name in order:
+        git(["config", "--add", "remote.origin.pushurl",
+             f"http://{host.server.authority}/some-owner/{name}.git"], host.repo)
+    arrange(host, second, tmp_path)
+    directories = [d for d in (host.repo, host.bare, second) if d.is_dir()]
+    restore = _snapshot(directories, tmp_path / "saved")
+
+    def ref(directory: Path, name: str) -> str:
+        found = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", name],
+            cwd=directory, capture_output=True, text=True,
+        )
+        return found.stdout.strip() if directory.is_dir() else ""
+
+    reported = []
+    for setting in ("0", "1"):
+        restore()
+        monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+        with pytest.raises(git_push.GitPushError) as excinfo:
+            git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
+        error = excinfo.value
+        reported.append(
+            {
+                "sub_cause": error.sub_cause,
+                "exit_code": error.exit_code,
+                "reached_transport": error.reached_transport,
+                "reject_reason": error.reject_reason,
+                "first": ref(host.bare, "refs/heads/feature"),
+                "second": ref(second, "refs/heads/feature") if second.is_dir() else "",
+                "tracking": ref(host.repo, "refs/remotes/origin/feature"),
+            }
+        )
+
+    assert reported[0] == reported[1]
+
+
+@pytest.mark.parametrize(
+    "negative",
+    ["^refs/heads/feature", "^refs/heads/feat*", "^refs/heads/other/*"],
+    ids=["excluded-by-name", "excluded-by-pattern", "not-excluded"],
+)
+def test_the_tracking_ref_is_the_one_git_records(negative, host, tmp_path, monkeypatch, capsys):
+    git(["config", "--add", "remote.origin.fetch", negative], host.repo)
+    restore = _snapshot([host.repo, host.bare], tmp_path / "saved")
+    recorded = []
+    for setting in ("0", "1"):
+        restore()
+        monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+        git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
+        recorded.append(_outcome(host, host.repo, 0, ""))
+
+    assert recorded[0] == recorded[1]
 
 
 def test_every_push_address_is_pushed_to(host, setting_on, tmp_path, monkeypatch, capsys):
@@ -710,36 +828,51 @@ def test_an_unreadable_setting_value_is_refused(env, user, host, monkeypatch, ca
     assert host.server.requests == []
 
 
+@pytest.mark.parametrize(
+    "ca_name", ["user-ca.pem", 'user "ca" #1; \\x\t.pem '], ids=["plain-value", "value-to-quote"]
+)
 def test_the_user_level_proxy_and_ca_file_are_used_and_the_checkouts_are_not(
-    host, setting_on, other_server, tmp_path, monkeypatch, capsys
+    ca_name, host, setting_on, other_server, tmp_path, monkeypatch, capsys
 ):
+    secret = "PROXY-PASSWORD-fixed-env"
+    proxy = other_server.base.replace("http://", f"http://user:{secret}@")
     checkout_proxy = "http://127.0.0.1:1"
     git(["config", "http.proxy", checkout_proxy], host.repo)
     git(["config", "http.sslCAInfo", str(tmp_path / "checkout-ca.pem")], host.repo)
-    ca_file = tmp_path / "user-ca.pem"
+    ca_file = tmp_path / ca_name
     ca_file.write_text("")
     seen: list[str] = []
+    started: list[str] = []
     real_run = subprocess.run
+
+    class Recorded(subprocess.Popen):
+        def __init__(self, args, *rest, **kwargs):
+            started.append(repr(args))
+            super().__init__(args, *rest, **kwargs)
 
     def spy(cmd, **kwargs):
         if cmd[0] == "git" and "ls-remote" in cmd:
             private = cmd[1].partition("=")[2]
-            seen.append(
-                real_run(["git", "config", "--file", f"{private}/config", "--get", "http.sslCAInfo"],
-                         capture_output=True, text=True).stdout.strip()
+            listed = real_run(
+                ["git", "config", "--file", f"{private}/config", "--get", "http.sslCAInfo"],
+                capture_output=True, text=True,
             )
+            seen.append(listed.stdout.removesuffix("\n"))
         return real_run(cmd, **kwargs)
 
+    monkeypatch.setattr(subprocess, "Popen", Recorded)
     monkeypatch.setattr("clagentic_loadout.push.private_repo.subprocess.run", spy)
 
     _push(
         host, monkeypatch,
-        config=f"fixed_git_env:\n  proxy: {other_server.base}\n  ca_file: {ca_file}\n",
+        config=yaml.safe_dump({"fixed_git_env": {"proxy": proxy, "ca_file": str(ca_file)}}),
     )
 
-    _out, err = capsys.readouterr()
+    out, err = capsys.readouterr()
     assert other_server.requests, err
     assert host.server.requests == []
     assert seen and set(seen) == {str(ca_file)}
+    assert started and not [line for line in started if secret in line]
+    assert secret not in out + err
     assert "proxy or certificate settings; they are not used on this path" in err
     assert os.environ.get("http_proxy") is None
