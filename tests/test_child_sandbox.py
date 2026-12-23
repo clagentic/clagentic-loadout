@@ -212,9 +212,11 @@ for part in mode.split(","):
              and sum(e.startswith(b"EXAMPLE_EMPTY=") for e in raw) == 1)
         case("path_and_tmpdir_untouched", os.environ["TMPDIR"] != "value-one" and "PATH" in os.environ)
     elif part in ("xdg", "xdgov"):
-        names = ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+        names = ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+                 "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
         seen = {name: os.environ[name] for name in names if name in os.environ}
-        case("only_an_override_is_seen", seen == ({"XDG_DATA_HOME": "value-one"} if part == "xdgov" else {}))
+        overridden = ("XDG_DATA_HOME", "XDG_RUNTIME_DIR") if part == "xdgov" else ()
+        case("only_an_override_is_seen", seen == dict.fromkeys(overridden, "value-one"))
 write_report()
 '''
 
@@ -230,7 +232,10 @@ WRITE_REFUSED = (
 
 _CALLER_XDG = {
     name: "/example/host/" + name.lower()
-    for name in ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+    for name in (
+        "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+    )
 }
 
 _ONE_CASE_JUNIT ='<testsuites><testsuite><testcase classname="c" name="t"/></testsuite></testsuites>'
@@ -553,9 +558,10 @@ def test_a_declared_cache_variable_is_a_cold_per_run_directory_and_an_undeclared
          ["EXAMPLE_ONE", "EXAMPLE_EMPTY"], {}),
         # The supervisor's handoff variable, set by the caller and with no --env, applies nothing.
         ([], "host", False, [], {"CLAGENTIC_LOADOUT_TEST_ENV_OVERRIDES": '{"EXAMPLE_ONE": "value-one"}'}),
-        # XDG directories inherited from the caller would lead back into the host's home; an override still applies.
+        # XDG and session variables of the caller would lead back into the host's state; an override still applies.
         (["--isolated-home"], "isolated", True, [], _CALLER_XDG),
-        (["--isolated-home", "--env", "XDG_DATA_HOME=value-one"], "isolated", True, ["XDG_DATA_HOME"], _CALLER_XDG),
+        (["--isolated-home", "--env", "XDG_DATA_HOME=value-one", "--env", "XDG_RUNTIME_DIR=value-one"],
+         "isolated", True, ["XDG_DATA_HOME", "XDG_RUNTIME_DIR"], _CALLER_XDG),
     ],
 )
 def test_isolated_home_and_env_overrides_reach_the_child_and_the_record_holds_names_only(

@@ -2787,7 +2787,8 @@ The run is started, and its store read, with the entry's child environment (`env
 applies), so name `CLAGENTIC_LOADOUT_TEST_REPORTS_DIR` there when it is overridden. The start also
 gets `CLAGENTIC_LOADOUT_TEST_DETACH_SCOPE`, `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`, each
 only when set, so that the run is [placed](repo-test.md#starting-a-detached-supervisor-in-its-own-scope)
-as for any other `--detach`.
+as for any other `--detach`. An entry with `--isolated-home` keeps the last two from the
+[test command](repo-test.md#per-run-home-and-environment); the start still gets them.
 
 The next call reads the run through the test store:
 

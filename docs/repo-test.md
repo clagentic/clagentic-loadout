@@ -372,9 +372,12 @@ step.
   (`~/.config`, `~/.cache` and the like) and passes on a host that has it then fails here, as it
   would on a clean runner. Only the user who started the run can write to that `HOME`, so a command
   that switches to another user cannot. `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME` and
-  `XDG_STATE_HOME` are not inherited, so tools fall back to their defaults under the empty `HOME`; an
-  `--env` override of one of them still applies. Other variables that point into the real home are
-  passed on as before.
+  `XDG_STATE_HOME` are not inherited, so tools fall back to their defaults under the empty `HOME`.
+  `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` are not inherited either: they lead to the
+  caller's running user session. Only the test command loses these two; a detached run still starts
+  its supervisor with them, because they decide where it is
+  [placed](#starting-a-detached-supervisor-in-its-own-scope). An `--env` override of any of the six
+  still applies. Other variables that point into the real home are passed on as before.
 - `--env NAME=VALUE`, repeatable, sets `NAME` to `VALUE` in the command's environment, on top of
   the environment it would otherwise get (with `test.network` that is the allow list plus
   `env_passthrough`). `NAME` is upper-case letters, digits and `_`. `PATH`, `TMPDIR`, `HOME`

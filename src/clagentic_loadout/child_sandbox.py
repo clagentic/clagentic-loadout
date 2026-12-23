@@ -375,8 +375,12 @@ def parse_cache_env(value: object, where: str) -> tuple[str, ...]:
 ISOLATED_HOME_SUBDIR = "home"
 #: Commands load configuration and code from HOME, so only its owner may create entries; others may still enter.
 ISOLATED_HOME_MODE = 0o711
-#: Not inherited under an isolated HOME: each would lead a command back into the caller's real home.
-ISOLATED_HOME_DROPPED_ENV = ("XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+#: Not inherited under an isolated HOME: each would lead a command back into the caller's real
+#: home, or (the last two) into the caller's running user session, which a clean runner lacks.
+ISOLATED_HOME_DROPPED_ENV = (
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+    "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+)
 
 
 def parse_env_override(text: str) -> tuple[str, str]:

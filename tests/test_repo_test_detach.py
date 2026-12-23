@@ -578,6 +578,13 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
         pytest.skip("this host cannot start a transient scope with systemd-run")
     # Unique to this test run, so a hit in the process table can only be this run's.
     value = f"override-value-{tmp_path.parent.name}-{tmp_path.name}-{os.getpid()}"
+    # The variables that place a supervisor. A real scope start needs the host's own, where set.
+    session = {
+        name: os.environ.get(name) or f"/example/host/{name.lower()}"
+        for name in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
+    }
+    for name, setting_value in session.items():
+        monkeypatch.setenv(name, setting_value)
     spawns: list[list[str]] = []
     real_spawn = detach._spawn
 
@@ -589,7 +596,8 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
     own_cgroup, _ = liveness.cgroup_of(os.getpid())
     repo, go = _gated_repo(tmp_path)
     code, started, err = _call(
-        capsys, "run", "full", "--detach", "--repo-root", str(repo), "--env", f"EXAMPLE_ONE={value}"
+        capsys, "run", "full", "--detach", "--repo-root", str(repo), "--isolated-home",
+        "--env", f"EXAMPLE_ONE={value}",
     )
     assert len(spawns) == 1
     assert not any(value in part for part in spawns[0]), "the override value is in the spawned command line"
@@ -608,6 +616,9 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
         # Supervisor, sandbox launcher and command are all alive while the command is gated.
         command_lines = _command_lines()
         assert started["pid"] in command_lines
+        # --isolated-home takes the session variables from the test command, not from the supervisor.
+        supervisor_env = Path(f"/proc/{started['pid']}/environ").read_bytes().split(b"\0")
+        assert all(f"{name}={held}".encode() in supervisor_env for name, held in session.items())
         assert json.loads((run_dir / store.COMMAND_FILE).read_text())["pid"] in command_lines
         assert not [pid for pid, line in command_lines.items() if value.encode() in line]
         _, running, _ = _call(capsys, "report", run_id, "--summary")
