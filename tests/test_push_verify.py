@@ -2044,6 +2044,34 @@ def _remove_hidden_untracked(repo) -> None:
     _git_out(repo, "config", "--unset", "status.showUntrackedFiles")
 
 
+def _add_submodule(repo, origin) -> None:
+    """Commit a submodule `sub` of a new repository at *origin* into *repo*."""
+    origin.mkdir()
+    _git_out(origin, "init", "-q")
+    (origin / "inner.txt").write_text("inner\n")
+    _git_out(origin, "add", "inner.txt")
+    _git_out(origin, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "chore: inner")
+    # Git refuses a local clone for a submodule unless asked, here for this one call.
+    _git_out(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(origin), "sub")
+    _git_out(repo, "commit", "-q", "-m", "chore: add a submodule")
+
+
+def _edit_submodule(setting):
+    def change(repo) -> None:
+        _git_out(repo, "config", setting, "all")
+        (repo / "sub" / "inner.txt").write_text("edited\n")
+
+    return change
+
+
+def _restore_submodule(setting):
+    def undo(repo) -> None:
+        (repo / "sub" / "inner.txt").write_text("inner\n")
+        _git_out(repo, "config", "--unset", setting)
+
+    return undo
+
+
 #: What changes in the checkout under a real recorded run, and is put back before the
 #: second call: (when, the change, the undo, what the run's problem says or None for a
 #: run that stays clean).
@@ -2065,6 +2093,14 @@ _CHANGED_UNDER_RUN = {
     ),
     "untracked-file-hidden-by-the-repo-config": (
         "running", _add_hidden_untracked, _remove_hidden_untracked,
+        "uncommitted changes, seen after the command ended",
+    ),
+    "submodule-edit-while-queued-ignored-by-the-submodule-setting": (
+        "queued", _edit_submodule("submodule.sub.ignore"), _restore_submodule("submodule.sub.ignore"),
+        "uncommitted changes, seen after the locks were taken",
+    ),
+    "submodule-edit-while-running-ignored-by-the-diff-setting": (
+        "running", _edit_submodule("diff.ignoreSubmodules"), _restore_submodule("diff.ignoreSubmodules"),
         "uncommitted changes, seen after the command ended",
     ),
     "head-moved-by-a-commit": (
@@ -2108,6 +2144,8 @@ class TestDetachedRunOfAChangedCheckout(TestDetachedRecorded):
         self, monkeypatch, capsys, tmp_path, name
     ):
         when, change, undo, problem = _CHANGED_UNDER_RUN[name]
+        if name.startswith("submodule-"):
+            _add_submodule(self.repo, tmp_path / "inner")
         (tmp_path / "bin" / "clagentic-loadout").write_text(
             _REAL_TEST_VERB.replace("{python}", sys.executable)
         )
