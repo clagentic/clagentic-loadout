@@ -411,6 +411,10 @@ class FindingsState:
     #: The sealed spec the review ran against, when the fence says so. Read only
     #: to find the spec for a notice; the gate never reads it.
     spec_hash: str | None = None
+    #: The commit range the review says it covered, as its findings file stated
+    #: it; None when the fence states none. Not measured. The gate reads it only
+    #: to match two verdicts for a scanner result (merge.scanner_supply).
+    commit_range: dict[str, str] | None = None
     #: How many candidates the reviewer withheld as open: counted against the
     #: verdict and not shown. The merge gate refuses on any. The gate's settling
     #: step (merge.fence_clearance) takes off those a later fence settles.
@@ -1231,6 +1235,7 @@ def state_from_fence(data: Mapping[str, Any]) -> FindingsState:
             if isinstance(data.get(KEY_SPEC_HASH), str) and _SPEC_HASH_RE.match(data[KEY_SPEC_HASH])
             else None
         ),
+        commit_range=data[KEY_RANGE] if isinstance(data.get(KEY_RANGE), dict) else None,
         **_withheld_fields(data.get(KEY_WITHHELD)),
     )
 

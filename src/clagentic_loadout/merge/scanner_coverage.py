@@ -3,7 +3,7 @@ whether a scanner's report satisfies that requirement, and what did not run.
 
 The evaluator (review.evaluate, through review.evaluation) and the merge gate
 (merge.verdict.check_required_scanners) both judge a verdict's ``scanners_run``
-against a required set. They go through this module for all three questions, so
+against a required set. They go through this module for these questions, so
 they cannot disagree:
 
   required set   ``required_scanners_for``: the union of the repo gate's
@@ -16,6 +16,8 @@ they cannot disagree:
                  NOT_RUN_FAILING and is the only outcome that feeds a refusal.
   coverage       ``scanner_coverage``: what a reader of the posted result needs
                  to tell a complete scan from a partial one.
+  problems       ``scanner_problems``: the evaluator's reason line for each
+                 required scanner that is NOT_RUN_FAILING.
 
 The scanner status literals are fence_state's (SCANNER_STATUSES); nothing here
 restates them.
@@ -84,6 +86,31 @@ def classify_scanner(entry: Mapping[str, Any] | None) -> str:
     return NOT_RUN_FAILING
 
 
+def scanner_problems(
+    scanners_run: Sequence[Mapping[str, Any]] | None, required: Sequence[str]
+) -> list[str]:
+    """Why each required scanner is not satisfied, in the words the evaluator
+    records as a reason for DEGRADED."""
+    reported: dict[str, list[Mapping[str, Any]]] = {}
+    for entry in scanners_run or []:
+        if isinstance(entry, Mapping):
+            reported.setdefault(str(entry.get("scanner")), []).append(entry)
+    problems = []
+    for name in required:
+        entries = reported.get(name)
+        if not entries:
+            problems.append(f"required scanner {name!r} did not report a result")
+            continue
+        # A scanner that reported twice is satisfied only if every report is.
+        # not_invoked is reported by the coverage record, not a problem here.
+        for entry in entries:
+            if classify_scanner(entry) == NOT_RUN_FAILING:
+                reason = entry.get("reason")
+                detail = f": {reason}" if isinstance(reason, str) and reason.strip() else ""
+                problems.append(f"required scanner {name!r} status {entry.get('status')!r}{detail}")
+    return problems
+
+
 def scanner_coverage(
     scanners_run: Sequence[Mapping[str, Any]] | None, required: Sequence[str] = ()
 ) -> dict[str, Any]:
@@ -142,4 +169,5 @@ __all__ = [
     "coverage_header_line",
     "required_scanners_for",
     "scanner_coverage",
+    "scanner_problems",
 ]

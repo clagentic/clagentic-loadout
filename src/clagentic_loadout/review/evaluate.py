@@ -29,7 +29,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from clagentic_loadout.merge.scanner_coverage import NOT_RUN_FAILING, classify_scanner
+from clagentic_loadout.merge.scanner_coverage import scanner_problems
 from clagentic_loadout.review import dispositions as disp
 from clagentic_loadout.review.facts import (
     FLOOR_CATEGORIES,
@@ -352,29 +352,6 @@ def _unapplied_rulings(
     return tuple(out)
 
 
-def _scanner_problems(
-    scanners_run: Sequence[Mapping[str, Any]] | None, required: Sequence[str]
-) -> list[str]:
-    reported: dict[str, list[Mapping[str, Any]]] = {}
-    for entry in scanners_run or []:
-        if isinstance(entry, Mapping):
-            reported.setdefault(str(entry.get("scanner")), []).append(entry)
-    problems = []
-    for name in required:
-        entries = reported.get(name)
-        if not entries:
-            problems.append(f"required scanner {name!r} did not report a result")
-            continue
-        # A scanner that reported twice is satisfied only if every report is.
-        # not_invoked is reported by the coverage record, not a problem here.
-        for entry in entries:
-            if classify_scanner(entry) == NOT_RUN_FAILING:
-                reason = entry.get("reason")
-                detail = f": {reason}" if isinstance(reason, str) and reason.strip() else ""
-                problems.append(f"required scanner {name!r} status {entry.get('status')!r}{detail}")
-    return problems
-
-
 def evaluate(
     findings: Sequence[Mapping[str, Any]],
     stakes: Stakes,
@@ -461,7 +438,7 @@ def evaluate(
             )
         )
 
-    degraded.extend(_scanner_problems(scanners_run, required_scanners))
+    degraded.extend(scanner_problems(scanners_run, required_scanners))
     if expected_head is not None and head_sha != expected_head:
         outcome = OUTCOME_STALE
     elif degraded:

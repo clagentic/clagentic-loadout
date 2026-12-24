@@ -19,6 +19,10 @@ The rule, in the merge gate's terms:
     by the SAME role clearing it with evidence at the same head
     (merge.fence_clearance, applied by the merge verb to the fences collected
     here).
+  - A required scanner's result that one fence lacks may be taken from another
+    fence of the same role that is complete by itself and states the same full
+    range (merge.scanner_supply, applied by the merge verb to the fences
+    collected here). It answers the missing result and nothing else.
   - With exactly one fence at the head the result is the single-fence result:
     this module reads the newest fence first, exactly as the reader always did.
 
