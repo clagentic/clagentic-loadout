@@ -130,9 +130,9 @@ guarantee — that a command-line `-c` override takes precedence over
 repo-local config for security-sensitive keys including `credential.helper`.
 `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` exist from git 2.32 on;
 `GIT_TERMINAL_PROMPT` in 2.3+; `includeIf` (the hazard this module scans
-for) in 2.13+ — 2.20 is the enforced floor. `check_git_version` reports the RESOLVED version
-string this host's `git` actually returned (CLAUDE.md hard rule 4) — never a
-stale assumption about what version might be installed.
+for) in 2.13+ — 2.20 is the enforced floor. `check_git_version` reports the
+RESOLVED version string this host's `git` actually returned (CLAUDE.md hard
+rule 4) — never a stale assumption about what version might be installed.
 """
 
 from __future__ import annotations
@@ -307,11 +307,11 @@ def neutralize_ambient_git_env(env: dict[str, str]) -> dict[str, str]:
     disabled, any ambient askpass/SSH-wrapper env vars removed, and any
     git-config-injection-via-environment channel stripped.
 
-    Does NOT touch HOME (`isolated_git_env` sets it) and does NOT set GIT_ASKPASS to anything -- the
-    caller sets its OWN GIT_ASKPASS (pointing at loadout's generated
-    token-reading script) immediately after calling this function; this
-    function's job is only to strip whatever ambient value was present
-    first, so loadout's own subsequent assignment is never shadowed or
+    Does NOT touch HOME (`isolated_git_env` sets it) and does NOT set
+    GIT_ASKPASS to anything -- the caller sets its OWN GIT_ASKPASS (pointing at
+    loadout's generated token-reading script) immediately after calling this
+    function; this function's job is only to strip whatever ambient value was
+    present first, so loadout's own subsequent assignment is never shadowed or
     raced by an environment key this function left behind.
     """
     neutralized = without_config_env(env)

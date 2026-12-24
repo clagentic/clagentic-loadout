@@ -714,8 +714,8 @@ def _credentialed_git_env(
 
     The environment is `push.git_hermeticity.isolated_git_env`'s, the one the
     config check and the destination guard run in, except that XDG_CONFIG_HOME
-    stays the caller's; this adds only what belongs to the call. The token file, the script and its note lie in a directory of
-    their own, not beside HOME.
+    stays the caller's; this adds only what belongs to the call. The token file,
+    the script and its note lie in a directory of their own, not beside HOME.
 
     With a token, only logins for *addresses* are answered, a proxy variable
     that has a user name and no password gets an empty one, and *login* (when
