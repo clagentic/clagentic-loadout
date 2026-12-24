@@ -35,6 +35,31 @@ def test_without_proc_the_group_kill_result_is_the_answer(
     assert process_tree.end_process_tree(2**22 + 5) is expected
 
 
+def test_a_process_whose_name_is_not_utf8_does_not_stop_the_tree_being_ended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The folder stands for /proc: the odd process is only a written file there, so no
+    # real process on the host carries such a name.
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+    try:
+        other = 2**22 + 7
+        (tmp_path / str(proc.pid)).symlink_to(f"/proc/{proc.pid}")
+        (tmp_path / str(other)).mkdir()
+        (tmp_path / str(other) / "stat").write_bytes(
+            b"%d (\xff) S 9 9 9\x0c) S 1 %d %d %s 5" % (other, other, other, b"0 " * 15)
+        )
+        monkeypatch.setattr(process_tree, "_PROC", tmp_path)
+
+        assert process_tree.end_process_tree(proc.pid) is True
+        assert proc.wait(timeout=10) == -signal.SIGKILL
+        # The odd process is read with the kernel's fields, not those in its name.
+        assert process_tree._read(other) == process_tree._Proc(other, 1, other, other, 5, "S")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
 def test_a_handler_not_installed_from_python_is_restored_as_the_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
