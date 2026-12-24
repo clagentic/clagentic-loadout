@@ -17,7 +17,7 @@ import urllib.parse
 from pathlib import Path
 
 from clagentic_loadout.push.errors import RemoteResolutionError
-from clagentic_loadout.push.git_hermeticity import CONFIG_ENV_NAMES
+from clagentic_loadout.push.git_hermeticity import without_config_env
 
 #: Branches a push must never target directly.
 PROTECTED_BRANCHES = frozenset({"HEAD", "main", "master"})
@@ -44,9 +44,8 @@ def current_branch(git_cwd: Path | None = None) -> str:
 def tracking_remote(branch: str, git_cwd: Path | None = None) -> str:
     """Return the remote name for *branch*'s tracking ref, defaulting to
     'origin' when no tracking remote is configured."""
-    # The user's own config counts here, as it does for push and fetch.
-    env = {name: value for name, value in os.environ.items() if name not in CONFIG_ENV_NAMES}
-    r = _run(["git", "config", f"branch.{branch}.remote"], cwd=git_cwd, env=env)
+    # The user's own config counts here, so a remote named only there is used.
+    r = _run(["git", "config", f"branch.{branch}.remote"], cwd=git_cwd, env=without_config_env(os.environ))
     name = r.stdout.strip()
     return name if name else "origin"
 

@@ -12,6 +12,7 @@ password, so that git does not ask for one.
 from __future__ import annotations
 
 import itertools
+import os
 import re
 import shlex
 import subprocess
@@ -153,11 +154,11 @@ def checkout_proxy_arguments(
         found = subprocess.run(
             ["git", "config", "-z", *args],
             capture_output=True,
-            text=True,
             env=env,
             cwd=str(git_cwd) if git_cwd is not None else None,
         )
-        return found.stdout.removesuffix("\0") if found.returncode == 0 else None
+        # Not text mode: a carriage return in a key or value stays one.
+        return os.fsdecode(found.stdout).removesuffix("\0") if found.returncode == 0 else None
 
     every = configured("--get-regexp", r"^(http|remote)\.(.*\.)?proxy$") or ""
     for found, _, proxy in (entry.partition("\n") for entry in every.split("\0")):

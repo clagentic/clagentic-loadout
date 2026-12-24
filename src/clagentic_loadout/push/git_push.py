@@ -158,8 +158,8 @@ at REPO-LOCAL scope (the target repo's own `.git/config`, which git reads
 unconditionally — no environment variable disables it). The operator
 constraint driving this fix: workspace credentials may ALWAYS exist and
 differ across environments, so the guarantee cannot depend on the host
-having been cleaned. `_credentialed_git_env` now additionally calls
-`push.git_hermeticity.neutralize_ambient_git_env` (GIT_CONFIG_GLOBAL/SYSTEM
+having been cleaned. `_credentialed_git_env` takes its environment from
+`push.git_hermeticity.isolated_git_env` (GIT_CONFIG_GLOBAL/SYSTEM
 redirected to /dev/null, GIT_CONFIG_NOSYSTEM=1, any ambient GIT_ASKPASS/
 SSH_ASKPASS/GIT_SSH/GIT_SSH_COMMAND stripped before this module's own
 GIT_ASKPASS is set, and any GIT_CONFIG_COUNT/KEY_<n>/VALUE_<n> injection
@@ -204,7 +204,7 @@ from clagentic_loadout.push.git_hermeticity import (
     RepoLocalConfigHazardError,
     check_git_version,
     check_repo_local_config_hazards,
-    neutralize_ambient_git_env,
+    isolated_git_env,
 )
 from clagentic_loadout.push.git_login import (
     Login,
@@ -712,6 +712,11 @@ def _credentialed_git_env(
     *token* None builds the same hermetic environment with NO credential: no
     token file, no GIT_ASKPASS (see `_destination_git_env`).
 
+    The environment is `push.git_hermeticity.isolated_git_env`'s, the one the
+    config check and the destination guard run in, except that XDG_CONFIG_HOME
+    stays the caller's; this adds only what belongs to the call. The token file, the script and its note lie in a directory of
+    their own, not beside HOME.
+
     With a token, only logins for *addresses* are answered, a proxy variable
     that has a user name and no password gets an empty one, and *login* (when
     given) records both.
@@ -723,96 +728,56 @@ def _credentialed_git_env(
     Not a second trace mechanism: both this parameter and the env var set
     the identical `env["GIT_TRACE"] = "1"` this function already applies.
 
-    SHARED PRIMITIVE (lr-f57f13, pre-merge security review finding): both
-    `git_push_with_token` and `git_fetch_with_token` build their subprocess
-    call on top of this SAME construction — a token written to a mode-0600
-    temp file, GIT_ASKPASS pointed at a generated script that reads it,
-    HOME isolated to an empty temp dir (removing ~/.netrc/~/.git-credentials/
-    ~/.gitconfig as ambient credential sources), the opt-in GIT_TRACE
-    passthrough, and (lr-a868d2) full neutralization of the ambient
-    credential-machinery surface beyond HOME -- so a caller adding a THIRD
-    credentialed git call to this module in the future reuses this envelope
-    rather than reinventing it (and potentially getting the isolation wrong,
-    exactly the defect class the ORIGINAL pre-lease fetch fix introduced: it
-    ran a bare ambient `git fetch` with no credential envelope at all,
-    authenticating via whatever ambient credential helper happened to be
-    configured for the remote rather than the minted token this call
-    actually resolved).
+    SHARED PRIMITIVE: `git_push_with_token`, `git_fetch_with_token` and
+    `git_ls_remote_with_token` build their subprocess call on this one
+    construction, so a further credentialed git call reuses it. The checkout's
+    own config is read by git whatever the environment says; the hazard check
+    that runs before this context is entered covers it.
 
-    HERMETICITY BEYOND HOME (lr-a868d2, see push.git_hermeticity's own module
-    docstring for the full rationale): HOME isolation alone does not reach a
-    `credential.helper` configured at system scope (/etc/gitconfig) or
-    repo-local scope (the target repo's own `.git/config`, always read,
-    never suppressible by environment alone). This function additionally
-    calls `push.git_hermeticity.neutralize_ambient_git_env`, which redirects
-    global/system config scope to /dev/null, independently disables system
-    config reading, strips any ambient GIT_ASKPASS/SSH_ASKPASS/GIT_SSH/
-    GIT_SSH_COMMAND the real environment happens to export (BEFORE this
-    function lays its own deliberate GIT_ASKPASS on top, immediately below),
-    and removes any GIT_CONFIG_COUNT/KEY_<n>/VALUE_<n> config-injection
-    channel. Repo-local config itself cannot be suppressed this way -- this
-    function does not attempt to; see `git_push_with_token`/
-    `git_fetch_with_token`'s own fail-closed repo-local hazard check, which
-    runs BEFORE this context manager is ever entered.
-
-    The whole token-carrying temp dir is removed when the context exits,
-    regardless of what the caller did inside it. It is created under
-    *temp_parent* (None: the temporary directory).
+    Both directories are removed when the context exits, regardless of what the
+    caller did inside it. They are created under *temp_parent* (None: the
+    temporary directory).
     """
     login = login or Login()
-    tmp_dir = tempfile.mkdtemp(prefix="loadout_push_", dir=temp_parent)
-    try:
-        isolated_home = os.path.join(tmp_dir, "home")
-        os.makedirs(isolated_home, exist_ok=True)
+    with isolated_git_env(temp_parent, keep_xdg_config_home=True) as env:
+        tmp_dir = tempfile.mkdtemp(prefix="loadout_push_", dir=temp_parent)
+        try:
+            if token is not None:
+                token_file = os.path.join(tmp_dir, "tok")
+                askpass_file = os.path.join(tmp_dir, "askpass.sh")
 
-        askpass_file = None
-        if token is not None:
-            token_file = os.path.join(tmp_dir, "tok")
-            askpass_file = os.path.join(tmp_dir, "askpass.sh")
+                with open(token_file, "w") as f:
+                    f.write(token)
+                os.chmod(token_file, 0o600)
 
-            with open(token_file, "w") as f:
-                f.write(token)
-            os.chmod(token_file, 0o600)
+                note_file = os.path.join(tmp_dir, "declined")
+                with open(askpass_file, "w") as f:
+                    f.write(make_askpass_script(token_file, addresses, note_file))
+                os.chmod(askpass_file, 0o700)
+                login.watch(Path(note_file))
 
-            note_file = os.path.join(tmp_dir, "declined")
-            with open(askpass_file, "w") as f:
-                f.write(make_askpass_script(token_file, addresses, note_file))
-            os.chmod(askpass_file, 0o700)
-            login.watch(Path(note_file))
+                env["GIT_ASKPASS"] = askpass_file
+                if empty_proxy_passwords(env):
+                    login.emptied_proxy_password = True
 
-        # Neutralize the ambient surface FIRST (global/system config scope,
-        # ambient askpass/SSH env vars, config-injection channel) -- this
-        # function's own deliberate GIT_ASKPASS/HOME assignments below are
-        # applied AFTER, so neither is shadowed or raced by anything the
-        # neutralization pass would otherwise have left behind.
-        env = neutralize_ambient_git_env(os.environ.copy())
-        if askpass_file is not None:
-            env["GIT_ASKPASS"] = askpass_file
-        env["GIT_TERMINAL_PROMPT"] = "0"
-        if token is not None and empty_proxy_passwords(env):
-            login.emptied_proxy_password = True
-        # Empty HOME: removes ~/.netrc / ~/.git-credentials / ~/.gitconfig
-        # as discoverable credential sources, making GIT_ASKPASS the sole
-        # source libcurl can find for this subprocess.
-        env["HOME"] = isolated_home
-        # Opt-in diagnostic verbosity passthrough: when the caller sets
-        # CLAGENTIC_LOADOUT_PUSH_GIT_TRACE, git's own packet/hook/transport
-        # trace is folded into this subprocess's stderr, making the
-        # local-hook-vs-transport-vs-remote phase distinguishable at the
-        # source. GIT_TRACE writes to stderr by default (no value needed);
-        # setting it to "1" is git's own documented on-switch.
-        if force_trace or os.environ.get(_GIT_TRACE_ENV_VAR, "").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-        ):
-            env["GIT_TRACE"] = "1"
+            # Opt-in diagnostic verbosity passthrough: when the caller sets
+            # CLAGENTIC_LOADOUT_PUSH_GIT_TRACE, git's own packet/hook/transport
+            # trace is folded into this subprocess's stderr, making the
+            # local-hook-vs-transport-vs-remote phase distinguishable at the
+            # source. GIT_TRACE writes to stderr by default (no value needed);
+            # setting it to "1" is git's own documented on-switch.
+            if force_trace or os.environ.get(_GIT_TRACE_ENV_VAR, "").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            ):
+                env["GIT_TRACE"] = "1"
 
-        yield env
-    finally:
-        if token is not None:
-            login.keep()
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+            yield env
+        finally:
+            if token is not None:
+                login.keep()
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _private_route(

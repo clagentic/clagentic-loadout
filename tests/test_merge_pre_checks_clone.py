@@ -229,7 +229,7 @@ class TestAGitSelectorInTheParentEnvironmentIsIgnored:
         "select", [_repository_selected, _config_file_selected], ids=["repository", "config-file"]
     )
     @pytest.mark.parametrize("diverged", [False, True], ids=["fast-forward", "merge"])
-    def test_git_dir_and_work_tree_do_not_redirect_the_check_or_the_clone(
+    def test_no_selector_redirects_the_check_or_the_clone(
         self, tmp_path, scratch_tmp, monkeypatch, diverged, select
     ):
         marker = tmp_path / "seen.json"

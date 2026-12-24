@@ -341,6 +341,10 @@ def _config_is_a_directory(repo, tmp_path, monkeypatch):
     (repo / ".git" / "config").mkdir()
 
 
+def _key_with_a_carriage_return(repo, tmp_path, monkeypatch):
+    _git(["config", "url.elsewhere\rmore.insteadOf", "https://git-host.example.com/"], repo)
+
+
 #: (arrangement, what is found and where, or None when git cannot read the config)
 _CHECKOUT_CONFIG_ROWS = {
     "no-config-file": (_no_config_file, []),
@@ -353,6 +357,9 @@ _CHECKOUT_CONFIG_ROWS = {
     "users-own-config": (_users_own_entry, []),
     "included-file": (_included_entry, ["credential.* in '{tmp}/included'"]),
     "worktree-config": (_worktree_entry, ["credential.* in '.git/config.worktree'"]),
+    "key-with-a-carriage-return": (
+        _key_with_a_carriage_return, ["url.*.insteadOf in '.git/config'"],
+    ),
     "syntax-error": (_syntax_error, None),
     "syntax-error-in-an-included-file": (_syntax_error_in_an_included_file, None),
     "config-is-a-directory": (_config_is_a_directory, None),

@@ -65,8 +65,11 @@ THE RECIPE (all parts required, none sufficient alone):
   - GIT_CONFIG and GIT_CONFIG_PARAMETERS removed: the first names the file
     `git config` reads instead of the usual ones, the second carries the
     `-c` entries of a parent git command.
-  - HOME isolation to an empty per-call temp dir — UNCHANGED, still
-    performed by `_credentialed_git_env` itself, not duplicated here.
+  - HOME at an empty per-call directory, `<temp>/home` — set by
+    `isolated_git_env`, which the config check, the destination guard and the
+    credentialed call all take their environment from, so a `~/` path means
+    the same place in each. XDG_CONFIG_HOME is at that empty HOME for the
+    check and the guard; the credentialed call keeps the caller's.
 
 NOT IN THIS RECIPE, AND WHY: `-c credential.helper=""` is layered on TOP of
 this env-level neutralization by `_credentialed_git_env` itself (as a
@@ -125,10 +128,9 @@ it does not recognize.
 MINIMUM GIT VERSION: 2.20, required for git's own "protected configuration"
 guarantee — that a command-line `-c` override takes precedence over
 repo-local config for security-sensitive keys including `credential.helper`.
-`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` stabilized in git 1.7.12+;
+`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` exist from git 2.32 on;
 `GIT_TERMINAL_PROMPT` in 2.3+; `includeIf` (the hazard this module scans
-for) in 2.13+ — 2.20 is the binding floor because it is the newest
-prerequisite among these. `check_git_version` reports the RESOLVED version
+for) in 2.13+ — 2.20 is the enforced floor. `check_git_version` reports the RESOLVED version
 string this host's `git` actually returned (CLAUDE.md hard rule 4) — never a
 stale assumption about what version might be installed.
 """
@@ -138,9 +140,10 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 #: Per-command configuration under which a git command runs no hook and no
@@ -287,6 +290,16 @@ def check_git_version(*, git_cwd: Path | None = None) -> tuple[int, int, int]:
     return resolved
 
 
+def without_config_env(env: Mapping[str, str]) -> dict[str, str]:
+    """A copy of *env* without the variables that give git another config file
+    or further entries: CONFIG_ENV_NAMES and the GIT_CONFIG_COUNT family."""
+    return {
+        name: value
+        for name, value in env.items()
+        if name not in CONFIG_ENV_NAMES and not _GIT_CONFIG_INJECTION_RE.match(name)
+    }
+
+
 def neutralize_ambient_git_env(env: dict[str, str]) -> dict[str, str]:
     """Return a COPY of *env* with the ambient credential-machinery surface
     neutralized (module docstring, THE RECIPE) -- global/system config
@@ -294,37 +307,45 @@ def neutralize_ambient_git_env(env: dict[str, str]) -> dict[str, str]:
     disabled, any ambient askpass/SSH-wrapper env vars removed, and any
     git-config-injection-via-environment channel stripped.
 
-    Does NOT touch HOME (the caller, `push.git_push._credentialed_git_env`,
-    isolates HOME itself and calls this function alongside that, not as a
-    replacement for it) and does NOT set GIT_ASKPASS to anything -- the
+    Does NOT touch HOME (`isolated_git_env` sets it) and does NOT set GIT_ASKPASS to anything -- the
     caller sets its OWN GIT_ASKPASS (pointing at loadout's generated
     token-reading script) immediately after calling this function; this
     function's job is only to strip whatever ambient value was present
     first, so loadout's own subsequent assignment is never shadowed or
     raced by an environment key this function left behind.
     """
-    neutralized = dict(env)
+    neutralized = without_config_env(env)
     neutralized["GIT_CONFIG_GLOBAL"] = "/dev/null"
     neutralized["GIT_CONFIG_SYSTEM"] = "/dev/null"
     neutralized["GIT_CONFIG_NOSYSTEM"] = "1"
     neutralized["GIT_TERMINAL_PROMPT"] = "0"
-    for key in (*_AMBIENT_ASKPASS_AND_SSH_ENV_VARS, *CONFIG_ENV_NAMES):
+    for key in _AMBIENT_ASKPASS_AND_SSH_ENV_VARS:
         neutralized.pop(key, None)
-    for key in list(neutralized):
-        if _GIT_CONFIG_INJECTION_RE.match(key):
-            del neutralized[key]
     return neutralized
 
 
 @contextlib.contextmanager
-def isolated_git_env(temp_parent: str | None = None) -> Iterator[dict[str, str]]:
-    """The neutralized environment with HOME and XDG_CONFIG_HOME at an empty
-    directory (made under *temp_parent*, None: the temporary directory), so a git
-    older than the GIT_CONFIG_GLOBAL redirect still reads no user config."""
-    with tempfile.TemporaryDirectory(prefix="loadout_env_", dir=temp_parent) as empty_home:
+def isolated_git_env(
+    temp_parent: str | None = None, *, keep_xdg_config_home: bool = False
+) -> Iterator[dict[str, str]]:
+    """The neutralized environment with HOME at an empty directory, `home` in a
+    new directory under *temp_parent* (None: the temporary directory), removed
+    on exit. A caller that passes the same *temp_parent* gets a HOME at the same
+    depth, so a path relative to `~` leads to the same file. XDG_CONFIG_HOME is
+    at that HOME too, unless *keep_xdg_config_home* leaves the caller's."""
+    directory = tempfile.mkdtemp(prefix="loadout_env_", dir=temp_parent)
+    try:
         env = neutralize_ambient_git_env(os.environ.copy())
-        env["HOME"] = env["XDG_CONFIG_HOME"] = empty_home
+        env["HOME"] = os.path.join(directory, "home")
+        os.mkdir(env["HOME"])
+        # The one difference between callers: XDG_CONFIG_HOME leads only to the
+        # user's own config, never to something the checkout brings.
+        if not keep_xdg_config_home:
+            env["XDG_CONFIG_HOME"] = env["HOME"]
         yield env
+    finally:
+        # A pre-push hook can leave files in HOME that do not all come away.
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def check_repo_local_config_hazards(
@@ -358,8 +379,6 @@ def check_repo_local_config_hazards(
         result = subprocess.run(
             ["git", "config", "--list", "-z", "--show-origin"],
             capture_output=True,
-            text=True,
-            errors="replace",
             env=env,
             cwd=str(git_cwd) if git_cwd is not None else None,
         )
@@ -369,7 +388,9 @@ def check_repo_local_config_hazards(
     # -z: NUL-terminated pairs of origin and `key\nvalue`. The plain listing joins
     # key and value with `=`, which a key may itself contain (a URL query string),
     # so splitting on it would cut such a key short and miss the hazard.
-    fields = result.stdout.split("\0")
+    # Bytes, not text mode, which would turn a carriage return in a key into a
+    # line end.
+    fields = os.fsdecode(result.stdout).split("\0")
     for origin, entry in zip(fields[::2], fields[1::2]):
         category = _hazard_category(entry.split("\n", 1)[0].strip().lower())
         if category is not None:
@@ -404,4 +425,5 @@ __all__ = [
     "check_repo_local_config_hazards",
     "isolated_git_env",
     "neutralize_ambient_git_env",
+    "without_config_env",
 ]

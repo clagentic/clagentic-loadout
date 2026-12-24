@@ -27,6 +27,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from clagentic_loadout.merge.fetch_transport import (
+    MergeFetchAuth,
+    MergeFetchDeniedError,
+    fetch_from_tracking_remote,
+)
 from clagentic_loadout.push import git_push, verb
 from clagentic_loadout.push.git_push import GitFetchError, git_fetch_with_token
 from clagentic_loadout.push.remote_readback import RemoteReadbackError
@@ -425,6 +430,59 @@ def test_transports_that_reach_a_peer_are_refused_before_the_mint(
 
 
 # -- which prompts the askpass script answers ----------------------------------
+
+def _set_tracking_remote(repo, tmp_path, monkeypatch, place: str, value: str) -> None:
+    """`branch.<name>.remote` for both branches, in the checkout's config or
+    only in the user's own."""
+    text = "".join(f'[branch "{name}"]\n\tremote = "{value}"\n' for name in ("main", "feature"))
+    git(["config", "--unset", "branch.main.remote"], repo)
+    if place == "checkout":
+        with (repo / ".git" / "config").open("a") as config:
+            config.write(text)
+    else:
+        (tmp_path / "users-home").mkdir()
+        (tmp_path / "users-home" / ".gitconfig").write_text(text)
+        monkeypatch.setenv("HOME", str(tmp_path / "users-home"))
+
+
+#: A tracking remote that is no name of a configured remote.
+_NO_REMOTE_NAMES = {
+    "address": lambda listener, remote: listener.url,
+    "path": lambda listener, remote: str(remote),
+    "dash": lambda listener, remote: "--upload-pack=mark",
+}
+
+
+@pytest.mark.parametrize("place", ["checkout", "users-own"])
+@pytest.mark.parametrize("value", _NO_REMOTE_NAMES.values(), ids=_NO_REMOTE_NAMES.keys())
+def test_a_tracking_remote_that_is_no_remote_name_is_refused(
+    value, place, repo_with_remote, listener, tmp_path, monkeypatch, capsys
+):
+    repo, remote = repo_with_remote
+    _set_tracking_remote(repo, tmp_path, monkeypatch, place, value(listener, remote))
+    provider = RecordingTokenProvider(token=TOKEN)
+
+    code = _run(_forgejo_args(repo), monkeypatch, provider=provider)
+
+    _assert_refused_before_mint(code, provider, listener, capsys)
+    assert code == verb.EXIT_REMOTE_ERROR
+    auth = MergeFetchAuth(anchor_url=f"https://{ANCHORED_HOST}", token=TOKEN)
+    with pytest.raises(MergeFetchDeniedError, match="not a configured remote"):
+        fetch_from_tracking_remote(repo, "main", "main", auth)
+    assert listener.requests == []
+
+
+def test_a_remote_named_only_in_the_users_own_config_is_pushed_to(
+    repo_with_remote, tmp_path, monkeypatch, capsys
+):
+    repo, _remote = repo_with_remote
+    git(["remote", "rename", "origin", "upstream"], repo)
+    _set_tracking_remote(repo, tmp_path, monkeypatch, "users-own", "upstream")
+
+    code = _run(_forgejo_args(repo), monkeypatch, provider=RecordingTokenProvider(token=TOKEN))
+
+    assert code == verb.EXIT_OK, capsys.readouterr().err
+
 
 _HELD = "held-value"
 _HTTPS = "https://git-host.example.com/o/r.git"

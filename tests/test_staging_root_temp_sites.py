@@ -226,5 +226,8 @@ def test_the_credentialed_git_environment_is_made_under_the_given_parent(tmp_pat
     parent.mkdir()
     with _credentialed_git_env("token", temp_parent=str(parent)) as env:
         home = Path(env["HOME"])
-        assert home.parent.parent == parent and home.parent.name.startswith("loadout_push_")
+        login = Path(env["GIT_ASKPASS"]).parent
+        assert home.name == "home" and home.parent.parent == parent
+        assert os.listdir(home.parent) == ["home"] and os.listdir(home) == []
+        assert login.parent == parent and login != home.parent
     assert list(parent.iterdir()) == []

@@ -328,15 +328,16 @@ def test_the_hook_step_finds_only_its_own_temporary_files(
     _out, err = capsys.readouterr()
     assert code == verb.EXIT_OK, err
     listing = sorted(
-        re.sub(r"(loadout_(?:hook|push)_)[a-z0-9_]{8}", r"\1*", line)
+        re.sub(r"(loadout_(?:env|hook|push)_)[a-z0-9_]{8}", r"\1*", line)
         for line in record.read_text().splitlines()
     )
     # The hook's own environment and the file its runner reads.
     assert listing == [
+        "./loadout_env_*",
+        "./loadout_env_*/home",
         "./loadout_hook_*",
         "./loadout_hook_*/config",
         "./loadout_push_*",
-        "./loadout_push_*/home",
     ]
     assert host.server_ref("refs/heads/feature")
 
@@ -1333,6 +1334,27 @@ def _entry_pulled_in(place: str, key: str, value: str):
     return arrange
 
 
+def _include_from_home(include: str, key: str = "", value: str = ""):
+    """An include that starts at the home directory. With *key*, the entry is
+    written to a file in the directory that holds the temporary directories."""
+
+    def arrange(world: _World) -> None:
+        holder = world.host.repo.parent / "temporary"
+        holder.mkdir()
+        world.monkeypatch.setattr(tempfile, "tempdir", str(holder))
+        if key:
+            places = _other_places(world)
+            entry = [key.format(**places), value.format(**places)]
+            git(["config", "--file", str(holder / Path(include).name), *entry], world.host.repo)
+        world.config("include.path", include)
+
+    return arrange
+
+
+def _proxy_in_a_key_with_a_carriage_return(world: _World) -> None:
+    world.config("remote.a\rb.proxy", _like_the_git_host(world))
+
+
 _HAZARD_SAID = "hermeticity hazard"
 _PROXY_SAID = "The proxy wants its password"
 _DECLINED_SAID = "A proxy or another host asked for a login and got none."
@@ -1431,6 +1453,40 @@ _LOGIN_ROWS = {
     "worktree-extraheader-push-setting-on": (
         "push", "1", _entry_pulled_in("worktree", "http.{url}.extraheader", "X-Extra: yes"),
         _HAZARD_SAID,
+    ),
+    "home-include-extraheader-push": (
+        "push", "0",
+        _include_from_home("~/../../pulled", "http.{url}.extraheader", "X-Extra: yes"),
+        _HAZARD_SAID,
+    ),
+    "home-include-extraheader-fetch-setting-on": (
+        "fetch", "1",
+        _include_from_home("~/../../pulled", "http.{url}.extraheader", "X-Extra: yes"),
+        _HAZARD_SAID,
+    ),
+    "home-include-insteadof-read-back": (
+        "read-back", "0",
+        _include_from_home("~/../../pulled", "url.{other}.insteadOf", "{base}"), _HAZARD_SAID,
+    ),
+    "home-include-insteadof-push-setting-on": (
+        "push", "1",
+        _include_from_home("~/../../pulled", "url.{other}.insteadOf", "{base}"), _HAZARD_SAID,
+    ),
+    "home-include-helper-fetch": (
+        "fetch", "0",
+        _include_from_home("~/../../pulled", "credential.helper", "!true"), _HAZARD_SAID,
+    ),
+    "home-include-helper-read-back-setting-on": (
+        "read-back", "1",
+        _include_from_home("~/../../pulled", "credential.helper", "!true"), _HAZARD_SAID,
+    ),
+    "home-include-one-level-up-push": ("push", "0", _include_from_home("~/../absent"), None),
+    "home-include-absent-fetch-setting-on": ("fetch", "1", _include_from_home("~/absent"), None),
+    "key-with-a-carriage-return-push-setting-on": (
+        "push", "1", _checkout_proxy("url.{url}a\rb.insteadOf"), _HAZARD_SAID,
+    ),
+    "proxy-like-the-git-host-in-a-key-with-a-carriage-return": (
+        "fetch", "0", _proxy_in_a_key_with_a_carriage_return, "has a user name but no password",
     ),
 }
 
@@ -1601,6 +1657,10 @@ def _hook_asks(word: str, address: str) -> str:
 
 #: (hook, given the git host and port; the exit code of the push)
 _HOOK_LOGINS = {
+    "empty-writable-home": (
+        lambda at: '[ -d "$HOME" ] && [ -z "$(ls -A "$HOME")" ] && : > "$HOME/written"',
+        verb.EXIT_OK,
+    ),
     "approved-address": (
         lambda at: (
             f'[ "{_hook_asks("Username", f"http://{at}")}" = x-access-token ] && '
@@ -1635,6 +1695,41 @@ def test_a_pre_push_hook_that_asks_for_a_login(hook, expected, host, monkeypatch
     assert envelope["sub_cause"] == "local-hook-rejected"
     assert "the hook says no" in envelope["local_hook_lines"]
     assert _DECLINED_SAID in err
+
+
+@pytest.mark.parametrize("callers", [True, False], ids=["xdg-set", "xdg-unset"])
+def test_the_checks_and_the_call_share_home_and_differ_in_xdg_config_home(
+    callers, host, temporary_directory, tmp_path, monkeypatch, capsys
+):
+    if callers:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    else:
+        monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    expected = str(tmp_path / "xdg") if callers else None
+    seen: dict[str, list[dict]] = {"check": [], "guard": [], "call": []}
+    real_run = subprocess.run
+
+    def spy(cmd, **kwargs):
+        env = kwargs.get("env") or {}
+        if "--show-origin" in cmd:
+            seen["check"].append(env)
+        elif "get-url" in cmd and "HOME" in env and env["HOME"].startswith(str(temporary_directory)):
+            seen["guard"].append(env)
+        elif "push" in cmd and "GIT_ASKPASS" in env:
+            seen["call"].append(env)
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+
+    code = _push(host, monkeypatch)
+
+    assert code == verb.EXIT_OK, capsys.readouterr().err
+    assert all(seen.values())
+    homes = [Path(env["HOME"]) for envs in seen.values() for env in envs]
+    assert {(home.name, home.parent.parent) for home in homes} == {("home", temporary_directory)}
+    for env in seen["check"] + seen["guard"]:
+        assert env["XDG_CONFIG_HOME"] == env["HOME"]
+    assert [env.get("XDG_CONFIG_HOME") for env in seen["call"]] == [expected]
 
 
 def _broken_config(repo: Path, tmp_path: Path) -> None:
