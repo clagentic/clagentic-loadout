@@ -24,16 +24,18 @@ depend on the absence of an ambient credential.
 
 Every credentialed git subprocess this package spawns (`git_push_with_token` and
 `git_fetch_with_token`, both built on the shared `_credentialed_git_env` envelope) runs
-under:
+under the following. One function makes that environment, for these calls and for the checks
+that run before them (the checkout config check and the destination guard):
 
 | Mechanism | Neutralized by |
 |---|---|
-| `~/.netrc`, `~/.git-credentials`, `~/.gitconfig` (global scope) | `HOME` isolated to an empty, per-call temp directory |
-| `$XDG_CONFIG_HOME/git/config` — git's documented fallback global-config location, consulted when `~/.gitconfig` does not exist (which is exactly this package's own isolated-HOME posture) | `GIT_CONFIG_GLOBAL=/dev/null` — verified empirically to suppress this path too, not merely the `~/.gitconfig` one; see "Testing this guarantee" below |
+| `~/.netrc`, `~/.git-credentials`, `~/.gitconfig` (global scope) | `HOME` isolated to an empty, per-call directory, at the same depth for the call and for the checks before it, so a `~/` path in a config leads to the same place in each |
+| `$XDG_CONFIG_HOME/git/config` — git's documented fallback global-config location, consulted when `~/.gitconfig` does not exist (which is exactly this package's own isolated-HOME posture) | `GIT_CONFIG_GLOBAL=/dev/null` — verified empirically to suppress this path too, not merely the `~/.gitconfig` one; see "Testing this guarantee" below. Git has this variable from 2.32 on: see "Minimum git version". The checks before the call have `XDG_CONFIG_HOME` at an empty directory; the call keeps the caller's value |
 | System-scope `credential.helper` (`/etc/gitconfig`, or wherever `git config --system` resolves to) | `GIT_CONFIG_SYSTEM=/dev/null` **and** `GIT_CONFIG_NOSYSTEM=1` (belt-and-braces: either alone should suffice on a conforming git; both are set) |
 | Global-scope config as an environment override | `GIT_CONFIG_GLOBAL=/dev/null` |
 | An ambient `GIT_ASKPASS` / `SSH_ASKPASS` / `GIT_SSH` / `GIT_SSH_COMMAND` the real environment happens to export | Removed from the subprocess environment entirely, **before** this package sets its own `GIT_ASKPASS` (pointing at its generated token-reading script) |
 | `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` (git 2.30+ config-injection-via-environment) | Stripped unconditionally — this package never uses this mechanism itself |
+| `GIT_CONFIG` (the file `git config` reads instead of the usual ones) and `GIT_CONFIG_PARAMETERS` (the `-c` entries of a parent git command) | Removed from the subprocess environment and from that of the checks before the call. The tracking-remote lookup drops them too, and the `GIT_CONFIG_COUNT` family above; it reads the user's own config as before |
 | Interactive credential prompting | `GIT_TERMINAL_PROMPT=0` |
 | A command-scope `credential.helper` override, as defense-in-depth on top of the above | `-c credential.helper=""` prepended to the subprocess argv |
 
@@ -47,10 +49,11 @@ guarantee by itself; the `-c` override is kept anyway as an additional, independ
 
 ## What cannot be suppressed, and what happens instead
 
-**Repo-local `.git/config` is always read.** Unlike global or system scope, there is no
-environment variable that disables reading a repository's own `.git/config` — command-line
-`-c` can override a single-valued key there, but the file itself cannot be switched off.
-Four specific repo-local hazards cannot be neutralized by environment isolation at all:
+**The checkout's config is always read.** Unlike global or system scope, there is no
+environment variable that disables reading a repository's own `.git/config`, the files it
+includes, or the worktree's own config -- command-line `-c` can override a single-valued key
+there, but the files themselves cannot be switched off. Four specific hazards in them cannot
+be neutralized by environment isolation at all:
 
 - A repo-local `credential.helper` entry (also multi-valued).
 - `http.<url>.extraheader` — exactly where a CI runner (GitHub Actions, GitLab, etc.)
@@ -70,20 +73,25 @@ Four specific repo-local hazards cannot be neutralized by environment isolation 
   push and fetch) and is therefore at least as broad a hazard.
 
 **Before either `git_push_with_token` or `git_fetch_with_token` spawns any subprocess**,
-`clagentic_loadout.push.git_hermeticity.check_repo_local_config_hazards` inspects the target
-repository's resolved local config (`git config --local --list`) for these four hazard
-classes. **This check fails closed, with no override flag**: if any hazard is found, the
-call raises `RepoLocalConfigHazardError` naming the offending config **key** (never the
-value — a credential.helper's configured command, or an extraheader's carried token, is
-never reproduced in a message; for `insteadOf`/`pushInsteadOf` specifically, the attacker
-host in the rule's *base URL* is part of the key and is therefore named — it is the rule's
-*rewrite target value* that is never reproduced) before any credential is resolved or any
-network call is attempted. A deployment that has a legitimate reason for repo-local
-`http.*.extraheader` or `url.*.insteadOf`/`pushInsteadOf` (e.g. a CI runner's own unrelated
-token injection or URL-rewrite convenience) must not route that repository through this
-package's credentialed push at all — there is deliberately no bypass, because the "ambient
-credentials may always exist and must never silently win" constraint applies exactly as much
-to a hazard a caller insists is benign as to one it does not recognize.
+`clagentic_loadout.push.git_hermeticity.check_repo_local_config_hazards` lists the config the
+checkout pulls in (`git config --list`, with the user's and the system's config switched off)
+for these four hazard classes. **This check fails closed, with no override flag**: if any
+hazard is found, the call raises `RepoLocalConfigHazardError` naming its class and the file it
+stands in (never the key or the value) before any credential is resolved or any network call
+is attempted. A config that git cannot read or parse is refused too. An entry of these classes
+in the user's own or the system's config is not refused: a credentialed call does not read
+them (with a git older than 2.32, see "Minimum git version"). A deployment that has a legitimate reason for `http.*.extraheader` or
+`url.*.insteadOf`/`pushInsteadOf` in the checkout (e.g. a CI runner's own unrelated token
+injection or URL-rewrite convenience) must not route that repository through this package's
+credentialed push at all -- there is deliberately no bypass, because the "ambient credentials
+may always exist and must never silently win" constraint applies exactly as much to a hazard a
+caller insists is benign as to one it does not recognize.
+
+A job whose checkout step writes its credential into the checkout's config has to tell that
+step not to keep it there (with `actions/checkout`: `persist-credentials: false`).
+
+**Upgrade note:** an entry of the refused kinds in an included file or in a worktree's config
+is refused like one in `.git/config`.
 
 ## Minimum git version
 
@@ -91,12 +99,16 @@ to a hazard a caller insists is benign as to one it does not recognize.
 floor, run before any credentialed call. 2.20 is git's own introduction of protected
 configuration scopes — the guarantee that a command-line `-c` override takes precedence over
 repo-local config for security-sensitive keys, including `credential.helper`. (For reference:
-`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` stabilized in 1.7.12+, `GIT_TERMINAL_PROMPT` in 2.3+,
-`includeIf` — the hazard this package scans for — in 2.13+; 2.20 is the newest prerequisite
-among these and is therefore the binding floor.) A version below this, or a `git --version`
+`GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM` exist from 2.32 on, `GIT_TERMINAL_PROMPT` from 2.3,
+`includeIf` — the hazard this package scans for — from 2.13.) A version below this, or a `git --version`
 output this check cannot parse at all, raises `GitVersionTooOldError` **naming the resolved
 version this host's git actually reported** — never a stale assumption about what might be
 installed (this repo's own CLAUDE.md hard rule 4: report resolved facts, not guesses).
+
+The user's own config is switched off by `GIT_CONFIG_GLOBAL`, which git has from 2.32 on. With
+an older git the empty `HOME` still hides `~/.gitconfig`, `~/.netrc` and `~/.git-credentials`,
+but git reads a config at `$XDG_CONFIG_HOME/git/config` when that variable is set, and the
+checks before the call do not look at that file.
 
 ## Token delivery is unchanged, and deliberately so
 
@@ -137,8 +149,8 @@ repo-local `credential.helper`/`http.*.extraheader` carrying a sentinel token, a
 `url.*.pushInsteadOf` redirect rule naming a sentinel attacker host, a `~/.netrc` with a
 sentinel login/password, and an ambient `GIT_SSH`/`GIT_SSH_COMMAND` naming a wrapper that
 writes a sentinel file if ever invoked — and asserts the sentinel is never consulted,
-never sent, and never appears in any raised message beyond the config *key* naming the
-hazard. Each assertion in that suite was verified, during this guarantee's own development,
+never sent, and never appears in any raised message, which names the hazard by the kind of
+entry and the file it stands in. Each assertion in that suite was verified, during this guarantee's own development,
 to actually **fail** when the corresponding neutralization or hazard-check code is disabled
 — proving the tests exercise the fix itself and are not vacuously true regardless of it (a
 hazard this suite's own module docstring calls out explicitly, since an assertion that would

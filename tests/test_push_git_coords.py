@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -142,6 +143,46 @@ class TestGitHelpersAgainstRealRepo:
         assert current_branch(repo) == "feature"
         assert tracking_remote("feature", repo) == "origin"
         assert remote_url("origin", repo) == "https://git-host.example.com/some-owner/some-repo.git"
+
+    @pytest.mark.parametrize(
+        ("in_the_checkout", "variables"),
+        [
+            (True, {}),
+            (True, {"GIT_CONFIG": os.devnull}),
+            (True, {"GIT_CONFIG_PARAMETERS": "'branch.feature.remote=elsewhere'"}),
+            (
+                True,
+                {
+                    "GIT_CONFIG_COUNT": "1",
+                    "GIT_CONFIG_KEY_0": "branch.feature.remote",
+                    "GIT_CONFIG_VALUE_0": "elsewhere",
+                },
+            ),
+            (False, {}),
+        ],
+        ids=[
+            "none",
+            "config-file-named",
+            "entry-of-a-parent-command",
+            "counted-entry",
+            "users-own-config",
+        ],
+    )
+    def test_the_configured_tracking_remote_is_read(
+        self, tmp_path, monkeypatch, in_the_checkout, variables
+    ):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        _git(["init", "-b", "feature"], repo)
+        if in_the_checkout:
+            _git(["config", "branch.feature.remote", "upstream"], repo)
+        else:
+            (tmp_path / ".gitconfig").write_text('[branch "feature"]\n\tremote = upstream\n')
+            monkeypatch.setenv("HOME", str(tmp_path))
+        for name, value in variables.items():
+            monkeypatch.setenv(name, value)
+
+        assert tracking_remote("feature", repo) == "upstream"
 
     def test_remote_url_raises_on_missing_remote(self, tmp_path):
         repo = tmp_path / "repo"

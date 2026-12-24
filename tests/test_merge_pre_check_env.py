@@ -282,6 +282,8 @@ class TestGitSelectorsAreAlwaysScrubbed:
             "GIT_CEILING_DIRECTORIES",
             "GIT_DISCOVERY_ACROSS_FILESYSTEM",
             "GIT_PREFIX",
+            "GIT_CONFIG",
+            "GIT_CONFIG_PARAMETERS",
         }
 
 

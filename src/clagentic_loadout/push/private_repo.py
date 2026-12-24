@@ -227,9 +227,7 @@ def _require(result: subprocess.CompletedProcess, what: str) -> str:
 
 def _own_env(env: dict) -> dict:
     """*env* without anything that would point git elsewhere or add config."""
-    clean = without_git_location(env)
-    clean.pop("GIT_CONFIG_PARAMETERS", None)
-    return clean
+    return without_git_location(env)
 
 
 def _tracking_ref(refspecs: list[str], ref: str) -> str | None:

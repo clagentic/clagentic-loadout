@@ -211,19 +211,35 @@ class TestHeadIsTheMergeResultAndTheTreeIsClean:
         assert Path(seen["cwd"]) != repo.path
 
 
+def _repository_selected(repo: GateRepo, tmp_path: Path, monkeypatch) -> dict[Path, str]:
+    monkeypatch.setenv("GIT_DIR", str(repo.path / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(repo.path))
+    return {}
+
+
+def _config_file_selected(repo: GateRepo, tmp_path: Path, monkeypatch) -> dict[Path, str]:
+    other = tmp_path / "other.config"
+    other.write_text('[remote "origin"]\n\turl = elsewhere\n', encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG", str(other))
+    return {other: other.read_text(encoding="utf-8")}
+
+
 class TestAGitSelectorInTheParentEnvironmentIsIgnored:
+    @pytest.mark.parametrize(
+        "select", [_repository_selected, _config_file_selected], ids=["repository", "config-file"]
+    )
     @pytest.mark.parametrize("diverged", [False, True], ids=["fast-forward", "merge"])
-    def test_git_dir_and_work_tree_do_not_redirect_the_check_or_the_clone(
-        self, tmp_path, scratch_tmp, monkeypatch, diverged
+    def test_no_selector_redirects_the_check_or_the_clone(
+        self, tmp_path, scratch_tmp, monkeypatch, diverged, select
     ):
         marker = tmp_path / "seen.json"
         repo = _repo(tmp_path, [_report(marker)])
         if diverged:
             _advance_base(repo, {"base-only.txt": "b\n"})
-        monkeypatch.setenv("GIT_DIR", str(repo.path / ".git"))
-        monkeypatch.setenv("GIT_WORK_TREE", str(repo.path))
         shared_head = git(repo.path, "rev-parse", "HEAD")
+        kept = select(repo, tmp_path, monkeypatch)
         assert _merge(repo) == verb.EXIT_OK
+        assert {path: path.read_text(encoding="utf-8") for path in kept} == kept
         seen = json.loads(marker.read_text(encoding="utf-8"))
         assert seen["head"] != shared_head
         if diverged:

@@ -58,6 +58,7 @@ import os
 from pathlib import Path
 from typing import Iterable, Mapping
 
+from clagentic_loadout.push.git_hermeticity import CONFIG_ENV_NAMES
 from clagentic_loadout.transport.attestation import attestation_env_var_names
 
 #: Prefix of every environment variable loadout's own code reads.
@@ -98,8 +99,8 @@ CREDENTIAL_NAME_PATTERNS = (
 )
 
 
-#: Variables that select which git repository, work tree, index or object store
-#: a git command operates on. Never passed to a check and never overridable.
+#: Variables that select which git repository, work tree, index, object store or
+#: config a git command operates on. Never passed to a check and never overridable.
 GIT_LOCATION_ENV_NAMES = frozenset(
     {
         "GIT_DIR",
@@ -112,6 +113,7 @@ GIT_LOCATION_ENV_NAMES = frozenset(
         "GIT_CEILING_DIRECTORIES",
         "GIT_DISCOVERY_ACROSS_FILESYSTEM",
         "GIT_PREFIX",
+        *CONFIG_ENV_NAMES,
     }
 )
 
