@@ -239,7 +239,7 @@ def evaluate_findings(
     )
 
 
-def _one_line(text: str) -> str:
+def one_line_reason(text: str) -> str:
     """*text* as a single bounded line without a backtick run, so a reason can
     sit in a verdict fence and a comment whatever the finding text held."""
     flat = " ".join(text.replace("`", "'").split())
@@ -263,7 +263,7 @@ def verdict_reasons(verdict: Verdict) -> list[str]:
     reasons.extend(
         f"{finding.id} blocks (computed severity {finding.severity})" for finding in verdict.blocking
     )
-    return [_one_line(reason) for reason in reasons]
+    return [one_line_reason(reason) for reason in reasons]
 
 
 def annotate_findings(
@@ -412,6 +412,7 @@ __all__ = [
     "is_unsafe_status",
     "read_context_policy",
     "verdict_document_fields",
+    "one_line_reason",
     "verdict_reasons",
     "with_repo_gate_scanners",
 ]
