@@ -115,6 +115,8 @@ ROWS = [
         "degraded-for-more", [_lacking(reasons=(WHY_A, "the policy was not read")), _complete()],
         REFUSED, NOT_TAKEN + "it records DEGRADED for another reason: the policy was not read",
     ),
+    _row("degraded-without-a-reason", [_lacking(reasons=()), _complete()], REFUSED,
+         NOT_TAKEN + "it records DEGRADED and no reason"),
     _row(
         "blocks-at-the-live-base",
         [_lacking(reasons=(), outcome="CLEAN", findings=[FINDING]), _complete()], REFUSED,

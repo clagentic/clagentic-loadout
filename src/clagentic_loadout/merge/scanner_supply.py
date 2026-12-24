@@ -24,6 +24,9 @@ open finding, withholds no candidate, records CLEAN (with status clean) or
 DEGRADED for those scanners alone, and the gate's own computation of it with the
 supplied entries is CLEAN. It answers the missing result and nothing else: the
 caller runs the rest of the chain on it. Anything doubtful leaves it in force.
+A DEGRADED verdict is always posted as blocking, so it does not show a block its
+poster asked for without stating a finding: such a verdict can be answered. A
+block has to be stated as a finding to stand.
 Nothing is written into a fence or a store.
 """
 
@@ -144,7 +147,7 @@ def _answer(
     lines = []
     for name in lacking:
         status = held[name]["status"] if name in held else STATUS_MISSING
-        reason = supplied[name].get("reason")
+        reason = " ".join(str(supplied[name].get("reason") or "").split())
         said = f"reason given: {reason}" if reason else "no reason given"
         lines.append(
             f"comment #{fence.comment_id}: scanner {name!r} ({status}) supplied by comment "
@@ -223,6 +226,7 @@ def supply_at_gate(
                 continue
             evaluation = evaluate(judged)
         except VerdictNotEvaluatedError:
+            declined.append(f"{stays}the gate could not compute it again: see the refusal")
             continue
         evaluation = dataclasses.replace(
             evaluation, fence_outcome=fence.state.verdict_outcome, supplied_scanners=lines
