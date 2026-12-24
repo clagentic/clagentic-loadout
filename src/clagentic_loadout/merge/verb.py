@@ -87,7 +87,10 @@ documented step ordering):
      posted at that head (merge.fence_union): each runs the full chain and each
      must pass, in whatever order they were posted. A fence for another head
      is never one of them. With one fence at the head the result is the
-     single-fence result.
+     single-fence result. A fence that lacks a required scanner's result,
+     lists nothing open and is DEGRADED for no other reason is judged with
+     that result taken from one other complete fence of the role over the
+     same full range (merge.scanner_supply); both comments are named.
   5b. Model attestation (merge.model_attestation, lr-95543d) — OPT-IN
      (`merge: require_model_attestation: true`, default off): when enabled,
      a required reviewer's `clean` verdict must ALSO carry a genuine
@@ -567,7 +570,11 @@ from clagentic_loadout.merge.fence_clearance import (
     supersede_at_gate,
 )
 from clagentic_loadout.merge.fence_union import collect_head_fences
-from clagentic_loadout.merge.gate_evaluation import GateEvaluation, evaluate_at_gate
+from clagentic_loadout.merge.gate_evaluation import (
+    GateEvaluation,
+    evaluate_at_gate,
+    recompute_at_gate,
+)
 from clagentic_loadout.merge.merge_readback import verify_merge_landed
 from clagentic_loadout.merge.model_attestation import (
     ModelAttestationInvalidError,
@@ -668,6 +675,8 @@ from clagentic_loadout.merge.record_gate import (
 )
 from clagentic_loadout.merge.live_base import resolve_live_base_tip
 from clagentic_loadout.merge.reviewer_login import resolve_reviewer_login
+from clagentic_loadout.merge.scanner_coverage import required_scanners_for
+from clagentic_loadout.merge.scanner_supply import supply_at_gate
 from clagentic_loadout.merge.stale_sha import check_stale_head_sha
 from clagentic_loadout.merge.tree_sync import (
     StepsTarget,
@@ -1979,14 +1988,31 @@ def _run(
             # reads the same history does not repeat the warning.
             warned_ignored: set = set()
 
+            def evaluate_fence(candidate, reviewer_name=reviewer_name):
+                return evaluate_at_gate(
+                    candidate,
+                    reviewer_name,
+                    current_head_sha=current_head_sha,
+                    live_base_sha=live_base_sha,
+                    policy_reader=policy_reader,
+                    visibility=host_visibility,
+                    evaluator=repo_gate.evaluator,
+                    ruling_scope=ruling_scope,
+                    repo_gate=scanner_gate,
+                )
+
             def check_fence(
                 candidate,
                 label,
+                answer=None,
                 reviewer_name=reviewer_name,
                 warned_ignored=warned_ignored,
+                evaluate_fence=evaluate_fence,
             ):
                 """Run the full chain on one fence; *label* names its comment
-                when the role has several fences at the head, else is empty."""
+                when the role has several fences at the head, else is empty.
+                *answer* is set for a fence judged with a supplied scanner
+                result: its computation is already made."""
                 for ignored_id, ignored_reason in candidate.ignored_earlier_fences:
                     if ignored_id in warned_ignored:
                         continue
@@ -2003,17 +2029,7 @@ def _run(
                 # The gate's own computation comes before the recorded status is
                 # read: an evaluated fence that says BLOCKED is refused here by
                 # name, and one a standing disposition now clears is passed.
-                evaluation = evaluate_at_gate(
-                    candidate,
-                    reviewer_name,
-                    current_head_sha=current_head_sha,
-                    live_base_sha=live_base_sha,
-                    policy_reader=policy_reader,
-                    visibility=host_visibility,
-                    evaluator=repo_gate.evaluator,
-                    ruling_scope=ruling_scope,
-                    repo_gate=scanner_gate,
-                )
+                evaluation = answer.evaluation if answer else evaluate_fence(candidate)
                 for evaluation_notice in evaluation.notices:
                     print(f"merge: NOTICE -- {label}{evaluation_notice}", file=sys.stderr)
                 # Recorded as soon as it is computed, so a fence refused by a
@@ -2044,7 +2060,10 @@ def _run(
                         file=sys.stderr,
                     )
                 for scanner_warning in verdict.check_required_scanners(
-                    candidate, reviewer_name, scanner_gate, user_scanners
+                    answer.judged if answer else candidate,
+                    reviewer_name,
+                    scanner_gate,
+                    user_scanners,
                 ):
                     print(f"merge: WARNING -- {label}{scanner_warning}", file=sys.stderr)
                 # lr-95543d: mirrors assert_clean_verdict's disposition --
@@ -2100,6 +2119,26 @@ def _run(
                         f"merge: NOTICE -- {reviewer_name.upper()} {cleared.attestation_line()}",
                         file=sys.stderr,
                     )
+                # A fence that lacks a required scanner's result may take it
+                # from one other complete verdict of the same role. Everything
+                # else about it is checked below as for any fence.
+                head_fences, answered_fences, unanswered = supply_at_gate(
+                    head_fences,
+                    required=required_scanners_for(reviewer_name, scanner_gate, user_scanners),
+                    current_head_sha=current_head_sha,
+                    recompute=lambda fence: recompute_at_gate(
+                        fence,
+                        current_head_sha=current_head_sha,
+                        live_base_sha=live_base_sha,
+                        policy_reader=policy_reader,
+                        visibility=host_visibility,
+                        ruling_scope=ruling_scope,
+                        repo_gate=scanner_gate,
+                    ),
+                    evaluate=evaluate_fence,
+                )
+                for line in unanswered:
+                    print(f"merge: NOTICE -- {reviewer_name.upper()} {line}", file=sys.stderr)
                 several = len(head_fences) > 1
                 if several:
                     print(
@@ -2113,6 +2152,15 @@ def _run(
                 for verdict_obj in head_fences:
                     check_fence(
                         verdict_obj, f"comment #{verdict_obj.comment_id}: " if several else ""
+                    )
+                # After the fences above: nothing is said to be supplied by a
+                # verdict that did not itself pass.
+                for answer in answered_fences:
+                    check_fence(answer.verdict, f"comment #{answer.verdict.comment_id}: ", answer)
+                    print(
+                        f"merge: NOTICE -- {reviewer_name.upper()} "
+                        f"{'; '.join(answer.evaluation.supplied_scanners)}",
+                        file=sys.stderr,
                     )
             except (
                 VerdictMissingError,
@@ -2152,8 +2200,9 @@ def _run(
                 )
                 lead = f"{unmeasured}\n" if unmeasured else ""
                 _fail(f"{lead}{exc}{hint}", code=EXIT_GATE_RESULT_BLOCKED)
+            answered = tuple(answer.verdict for answer in answered_fences)
             comment_times ={c.get("id"): c.get("created_at") for c in comments}
-            for verdict_obj in head_fences:
+            for verdict_obj in (*head_fences, *answered):
                 fence_spec = verdict_obj.state.spec_hash
                 if fence_spec and fence_spec not in fence_spec_hashes:
                     fence_spec_hashes.append(fence_spec)
@@ -2167,12 +2216,13 @@ def _run(
             # A fence that passed every check above at the PR head is that head's
             # passing measurement for this role (exit 0 even when the fence
             # itself records a blocking status that a standing ruling or
-            # disposition cleared). So is a fence a later clearance superseded:
-            # its post stored a failing record, and only a record for the same
-            # comment replaces that one. The record carries the full head the
+            # disposition cleared). So is a fence a later clearance superseded,
+            # and one judged with a supplied scanner result: its post stored a
+            # failing record, and only a record for the same comment replaces
+            # that one. The record carries the full head the
             # gate compared against, never the fence's own possibly abbreviated
             # spelling.
-            for verdict_obj in (*head_fences, *superseded_fences):
+            for verdict_obj in (*head_fences, *superseded_fences, *answered):
                 if compare_sha_values(verdict_obj.head_sha, current_head_sha):
                     fence_records.setdefault(gate_name(KIND_REVIEWER, reviewer_name), []).append(
                         record_from_fence(

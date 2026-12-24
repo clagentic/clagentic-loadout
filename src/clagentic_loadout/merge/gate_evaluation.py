@@ -17,7 +17,7 @@ The governing rule: anything that can lower a verdict must be positively
 established from trusted input, and an absent, unknown, unrecognised or
 unverifiable value resolves to the worst case. The gate is a one-way barrier:
 it adds refusals and never clears a block on its own authority. The single way
-a recorded BLOCKED becomes a pass is a standing disposition that is now on the
+a recorded BLOCKED in this table becomes a pass is a standing disposition that is now on the
 trusted base and matches the blocking finding (the policy is read from the base
 revision, so the PR under review cannot have written it); the gate names the
 disposition it applied.
@@ -42,6 +42,11 @@ Decision table, for the fence outcome F and the gate's own outcome G:
   DEGRADED in F or G (no BLOCKED)      refuse unless merge.evaluator.allow_degraded
                                        is true for the role; then pass and record
   both CLEAN                           pass
+
+One step comes before this table (merge.scanner_supply): a fence that lacks a
+required scanner's result, and holds nothing else against the change, is judged
+here with that result taken from another complete verdict of the same reviewer
+at the same head and over the same full range.
 
 A fence below fence_schema_version 3 has no computed verdict: with
 merge.evaluator.require_evaluated false (the migration default) the status its
@@ -125,6 +130,10 @@ class GateEvaluation:
     #: clearing comment and the evidence. Empty, and absent from the serialised
     #: form, for every other evaluation.
     applied_clearances: tuple[str, ...] = ()
+    #: Set on a fence judged with a scanner result taken from another verdict of
+    #: the same reviewer (merge.scanner_supply): one line per scanner, naming
+    #: both comments. Empty, and absent from the serialised form, otherwise.
+    supplied_scanners: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -144,6 +153,8 @@ class GateEvaluation:
             out["docs_only_waiver"] = self.docs_only_waiver
         if self.applied_clearances:
             out["applied_clearances"] = list(self.applied_clearances)
+        if self.supplied_scanners:
+            out["supplied_scanners"] = list(self.supplied_scanners)
         return out
 
     def attestation_line(self) -> str:
@@ -156,6 +167,8 @@ class GateEvaluation:
                 f"clearance at the same head: {'; '.join(self.applied_clearances)}"
             )
         text = f"{self.reviewer}: fence {self.fence_outcome}, gate {self.gate_outcome}"
+        if self.supplied_scanners:
+            text += f"; scanner result supplied: {'; '.join(self.supplied_scanners)}"
         if self.applied_dispositions:
             text += f"; disposition applied: {'; '.join(self.applied_dispositions)}"
         if self.applied_rulings:

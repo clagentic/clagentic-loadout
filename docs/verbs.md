@@ -3536,7 +3536,14 @@ order they were posted in, so a CLEAN fence never overrides a BLOCKED one at
 the same head and a later BLOCKED one is never ignored. Another fence dropping
 a finding never covers one a fence kept; only a disposition on the base branch
 does, or the same reviewer's clearance under the base branch's policy
-([Reviewer clearance](merge-authority.md#reviewer-clearance)). A fence for
+([Reviewer clearance](merge-authority.md#reviewer-clearance)). A required
+scanner that failed or was not recorded in one fence may be supplied by another
+fence of the role that is complete by itself, ran that scanner and states the
+same full range, when nothing else stands against the first
+([Supplied scanner results](merge-authority.md#supplied-scanner-results)). The
+range is the one of the review, stated in the findings file and not measured;
+what a scan itself left out stays unproven, as with a single complete verdict.
+A fence for
 another head is skipped and does not end the evaluation; a role whose newest
 fence is for another head is still refused as stale. With one
 fence at the head the result and output are the single-fence ones; with

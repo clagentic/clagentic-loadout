@@ -731,7 +731,8 @@ the role allowed), in which case it is refused on what it records.
 A role's verdict at a head is every fence the role posted at that head, and each must pass. An
 earlier BLOCKED fence is **superseded**, and no longer has to pass on its own, when the same
 role clears what it held open at the same head, in a later fence, with evidence, and the
-finding is process record by the base branch's policy. The clearance is one of:
+finding is process record by the base branch's policy. A clearance answers the whole verdict,
+so also a reason for blocking that its poster stated in no finding. The clearance is one of:
 
 - a `cleared_claims` entry `{id, head, evidence, fingerprint?}` (what `loadout-review post
   --clear` writes), or
@@ -785,6 +786,38 @@ clean fence that dropped the re-raised candidate at the same location and rule i
 the policy classifies the rule as process record. A blocking fence followed only by clean fences
 that raised no candidate (nothing was dropped and nothing was claimed) is not: it needs a
 fresh review from the role, which clears the finding with `loadout-review post --clear`.
+
+### Supplied scanner results
+
+A required scanner that failed, or that a verdict records nothing for, means evidence is
+missing, not that something was found. When another verdict of the same role at the same head
+has that evidence, the gate uses it for the first one and judges everything else about the first
+one as before. The order of the two comments does not matter. It is done only when all of these
+hold:
+
+| Condition | Why |
+|---|---|
+| ONE supplying verdict is evaluated, is one of the verdicts that must still pass, and is complete by itself: every required scanner in it ran, or is `not_applicable` with a reason. | Results are never put together from several incomplete verdicts. |
+| It records every scanner it supplies as `ran`. | `not_applicable` is a statement of the reviewer and `not_invoked` is no result. |
+| Both verdicts state a full range (`base..head`) with the same base and the merge head. A range since an earlier head, no range, or another base supplies nothing. | Both reviews have to cover the same change. |
+| The first verdict is evaluated, lists no open finding, withholds no candidate, and records CLEAN (with status `clean`) or DEGRADED with no reason other than those scanners. | A finding, a block or another degraded input is not answered. |
+| The gate's own computation of the first verdict at the live base, with the supplied entries, is CLEAN. | It answers the missing result and nothing else. |
+
+The range is the one of the review, as stated in the findings file; it is not measured. What a
+scan itself left out (a file it did not read, a rule it did not finish) stays unproven, as with a
+single complete verdict. For that reason the merge prints the supplying scan's reason text as it
+stands.
+
+The supplying verdict still runs the full chain, so a finding it reports blocks as always. The
+merge prints one `NOTICE` for each answered verdict naming its comment, each scanner with the
+status it had, the comment that supplied the result and that scan's reason; the merge result and
+the attestation carry the same lines as `supplied_scanners` on the verdict evaluation. A verdict
+that some other verdict ran a scanner for, but which stays in force, gets one `NOTICE` saying
+why. `--report-only` gives the same decision. As for a superseded verdict, the failing record
+the post stored for the answered comment is answered by a passing one for this merge check only.
+
+Nothing here clears, drops or weighs a finding. A verdict with a failed scanner and a finding
+needs a new head.
 
 ### `merge.evaluator`
 
