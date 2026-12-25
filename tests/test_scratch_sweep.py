@@ -1,0 +1,355 @@
+"""The sweep of old writable run directories, over a temp location of the test's own."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from clagentic_loadout import child_sandbox, scratch_sweep
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+PREFIX = child_sandbox.WORK_DIR_PREFIX
+_LATER = 25 * 60 * 60
+
+_HOLD = """
+import os, sys, time
+if len(sys.argv) > 1:
+    fd = os.open(sys.argv[1], os.O_RDONLY)
+print("ready", flush=True)
+time.sleep(120)
+"""
+
+# Put before the deleting child's source: it stops after its first deletion.
+_SLOW = """
+import os, shutil, time
+_unlink = os.unlink
+def _slow(*args, **kwargs):
+    _unlink(*args, **kwargs)
+    time.sleep(60)
+os.unlink = _slow
+"""
+
+
+@pytest.fixture
+def base() -> Path:
+    return Path(os.environ["TMPDIR"])
+
+
+def _age(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every directory made so far is now more than 24 hours old; a ctime cannot be
+    set back, so the sweep's clock is put forward."""
+    clock = SimpleNamespace(time=lambda: time.time() + _LATER, monotonic=time.monotonic)
+    monkeypatch.setattr(scratch_sweep, "time", clock)
+
+
+def _dir(base: Path, name: str, *files: str) -> Path:
+    directory = base / f"{PREFIX}{name}"
+    directory.mkdir()
+    for relative in files:
+        target = directory / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x")
+    return directory
+
+
+def _using(path: Path) -> list[int]:
+    """The processes whose command line names *path*."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        with contextlib.suppress(OSError):
+            if os.fsencode(path) in Path(f"/proc/{pid}/cmdline").read_bytes():
+                found.append(int(pid))
+    return found
+
+
+def _wait(condition: Callable[[], object], seconds: float = 20.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, "the condition never held"
+        time.sleep(0.02)
+
+
+@contextlib.contextmanager
+def _started(argv: list[str], **kwargs: object) -> Iterator[subprocess.Popen]:
+    """A process that has printed ``ready``, ended with its group on the way out."""
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, start_new_session=True, **kwargs)
+    try:
+        assert proc.stdout.readline().strip() == b"ready"
+        yield proc
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+
+
+@contextlib.contextmanager
+def _holder(tie: str, directory: Path, elsewhere: Path) -> Iterator[subprocess.Popen]:
+    """A live process that uses *directory* through *tie* alone."""
+    argv, kwargs = [sys.executable, "-c", _HOLD], {"cwd": elsewhere}
+    if tie == "working directory":
+        kwargs["cwd"] = directory
+    elif tie == "open descriptor":
+        argv.append(str(directory))
+    elif tie == "environment":
+        kwargs["env"] = {**os.environ, "EXAMPLE_DIR": str(directory)}
+    else:
+        bwrap = child_sandbox.resolve_primitive()
+        bind = ["--bind", str(directory), str(directory)]
+        argv = [bwrap, "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", *bind, "--", *argv]
+    with _started(argv, **kwargs) as proc:
+        yield proc
+
+
+def test_old_unused_directories_of_every_shape_are_removed(monkeypatch: pytest.MonkeyPatch, base: Path) -> None:
+    left = [
+        _dir(base, "empty"),
+        _dir(base, "report", "junit.xml"),
+        _dir(base, "nested", "cache/GOCACHE/a/b", "home/.config/c"),
+        _dir(base, "shared", "junit.xml"),
+        _dir(base, f"begun{scratch_sweep.MARK}", "junit.xml"),
+    ]
+    left[3].chmod(child_sandbox.WORK_DIR_MODE)
+    _age(monkeypatch)
+
+    assert scratch_sweep.sweep() == "scratch sweep: removed 5, kept 0"
+    assert list(base.iterdir()) == []
+
+
+@pytest.mark.parametrize("tie", ["working directory", "open descriptor", "environment", "mount table"])
+def test_a_directory_a_live_process_uses_stays(
+    monkeypatch: pytest.MonkeyPatch, base: Path, tmp_path: Path, tie: str
+) -> None:
+    used = _dir(base, "used", "junit.xml")
+    _dir(base, "unused")
+    with _holder(tie, used, tmp_path):
+        # Changed lately inside, which is not a change of the directory itself.
+        (used / "junit.xml").write_text("later")
+        _age(monkeypatch)
+
+        assert scratch_sweep.sweep() == "scratch sweep: removed 1, kept 1 (in use 1)"
+    assert list(base.iterdir()) == [used]
+
+
+@pytest.mark.real_child_sandbox
+def test_the_directory_of_a_command_whose_supervisor_is_gone_stays(
+    monkeypatch: pytest.MonkeyPatch, base: Path, tmp_path: Path
+) -> None:
+    out = child_sandbox.OutputDir.create()
+    argv = child_sandbox.sandboxed_argv(
+        [sys.executable, "-c", _HOLD], cwd=tmp_path, out=out, network=False
+    )
+    env, fds = child_sandbox.launcher_env(argv), child_sandbox.spawn_fds(argv)
+    with _started(argv, env=env, pass_fds=fds):
+        child_sandbox.close_args(argv)
+        # What a dead supervisor no longer holds.
+        os.close(out.handle)
+        os.close(out.work_handle)
+        _age(monkeypatch)
+
+        assert scratch_sweep.sweep() == "scratch sweep: removed 0, kept 1 (in use 1)"
+        assert out.work.is_dir()
+
+
+@pytest.mark.parametrize("entry", ["link", "file", "another user"])
+def test_an_entry_that_is_not_a_directory_of_the_callers_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch, base: Path, tmp_path: Path, entry: str
+) -> None:
+    target = _dir(tmp_path, "target", "kept")
+    path = base / f"{PREFIX}entry"
+    if entry == "link":
+        path.symlink_to(target)
+    elif entry == "file":
+        path.write_text("x")
+    else:
+        if os.geteuid() != 0:
+            pytest.skip("giving a directory to another user needs a root caller")
+        path.mkdir()
+        os.chown(path, 65534, 65534)
+    _age(monkeypatch)
+
+    assert scratch_sweep.sweep() is None
+    assert os.path.lexists(path) and (target / "kept").exists()
+
+
+def test_a_process_that_cannot_be_read_keeps_nothing_by_itself(
+    monkeypatch: pytest.MonkeyPatch, base: Path, tmp_path: Path
+) -> None:
+    used, unused = _dir(base, "used"), _dir(base, "unused")
+    with _holder("working directory", used, tmp_path), _holder("working directory", used, tmp_path) as hidden:
+        refused = f"/proc/{hidden.pid}/"
+        readlink, read_bytes = os.readlink, Path.read_bytes
+
+        def refuse(read: Callable[..., object]) -> Callable[..., object]:
+            def checked(path: object, *args: object, **kwargs: object) -> object:
+                if str(path).startswith(refused) and not str(path).endswith("/stat"):
+                    raise PermissionError("refused")
+                return read(path, *args, **kwargs)
+
+            return checked
+
+        monkeypatch.setattr(os, "readlink", refuse(readlink))
+        monkeypatch.setattr(Path, "read_bytes", refuse(read_bytes))
+        _age(monkeypatch)
+
+        assert scratch_sweep.sweep() == "scratch sweep: removed 1, kept 1 (in use 1)"
+    assert used.is_dir() and not unused.exists()
+
+
+@pytest.mark.parametrize("proc", ["absent", "empty"])
+def test_without_a_process_table_nothing_is_removed(
+    monkeypatch: pytest.MonkeyPatch, base: Path, tmp_path: Path, proc: str
+) -> None:
+    old = _dir(base, "old")
+    table = tmp_path / "proc"
+    if proc == "empty":
+        table.mkdir()
+    monkeypatch.setattr(scratch_sweep, "_PROC", table)
+    _age(monkeypatch)
+
+    assert scratch_sweep.sweep() == "scratch sweep: removed 0, kept 1 (processes cannot be listed 1)"
+    assert old.is_dir()
+
+
+@pytest.mark.parametrize("names", [[], ["young"]], ids=["nothing there", "a young directory"])
+def test_nothing_old_or_marked_writes_no_line(base: Path, names: list[str]) -> None:
+    made = [_dir(base, name) for name in names]
+
+    assert scratch_sweep.sweep() is None
+    assert all(path.is_dir() for path in made)
+
+
+def test_a_marked_directory_and_its_plain_name_are_both_gone_within_two_sweeps(
+    monkeypatch: pytest.MonkeyPatch, base: Path
+) -> None:
+    _dir(base, "twin", "a")
+    _dir(base, f"twin{scratch_sweep.MARK}", "b")
+    _age(monkeypatch)
+
+    scratch_sweep.sweep()
+    scratch_sweep.sweep()
+
+    assert list(base.iterdir()) == []
+
+
+@pytest.mark.parametrize("meanwhile", ["another sweep", "a directory vanishes"])
+def test_what_happens_beside_a_sweep_is_no_error(
+    monkeypatch: pytest.MonkeyPatch, base: Path, meanwhile: str
+) -> None:
+    for name in ("one", "two", "three"):
+        _dir(base, name, *(f"f{index}" for index in range(200)))
+    _age(monkeypatch)
+    failures: list[BaseException] = []
+
+    def sweep() -> None:
+        try:
+            scratch_sweep.sweep()
+        except BaseException as exc:  # collected: a thread's exception would be lost
+            failures.append(exc)
+
+    if meanwhile == "another sweep":
+        threads = [threading.Thread(target=sweep) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    else:
+        in_use = scratch_sweep._in_use
+
+        def vanish(*args: object) -> set[str]:
+            subprocess.run(["rm", "-r", "--", str(base / f"{PREFIX}two")], check=True)
+            return in_use(*args)
+
+        monkeypatch.setattr(scratch_sweep, "_in_use", vanish)
+        sweep()
+
+    assert failures == []
+    assert list(base.iterdir()) == []
+
+
+def test_the_bound_ends_the_child_inside_a_directory_and_the_next_sweep_takes_the_rest(
+    monkeypatch: pytest.MonkeyPatch, base: Path
+) -> None:
+    large = _dir(base, "large", "a", "b", "c")
+    marked = Path(f"{large}{scratch_sweep.MARK}")
+    with monkeypatch.context() as slow:
+        _age(slow)
+        slow.setattr(scratch_sweep, "SWEEP_SECONDS", 3.0)
+        slow.setattr(scratch_sweep, "_DELETE", _SLOW + scratch_sweep._DELETE)
+
+        assert scratch_sweep.sweep() == "scratch sweep: removed 0, kept 1 (time bound 1)"
+
+    assert _using(base) == [], "the deleting child outlived the sweep"
+    assert len(list(marked.iterdir())) == 2
+    # With the real clock: the marked directory was changed just now and is still taken.
+    assert scratch_sweep.sweep() == "scratch sweep: removed 1, kept 0"
+    assert list(base.iterdir()) == []
+
+
+def test_a_look_that_passes_the_bound_removes_nothing(monkeypatch: pytest.MonkeyPatch, base: Path) -> None:
+    old = _dir(base, "old")
+    _age(monkeypatch)
+    monkeypatch.setattr(scratch_sweep, "SWEEP_SECONDS", 0.0)
+
+    assert scratch_sweep.sweep() == "scratch sweep: removed 0, kept 1 (time bound 1)"
+    assert old.is_dir()
+
+
+@pytest.mark.parametrize("fault", ["replaced by a link", "no child can be started", "the child fails"])
+def test_a_deletion_that_cannot_happen_touches_nothing_and_raises_nothing(
+    monkeypatch: pytest.MonkeyPatch, base: Path, tmp_path: Path, fault: str
+) -> None:
+    chosen = _dir(base, "chosen", "a")
+    target = _dir(tmp_path, "target", "kept")
+    _age(monkeypatch)
+    if fault == "replaced by a link":
+        in_use = scratch_sweep._in_use
+
+        def replace(*args: object) -> set[str]:
+            chosen.rename(tmp_path / "moved")
+            chosen.symlink_to(target)
+            return in_use(*args)
+
+        monkeypatch.setattr(scratch_sweep, "_in_use", replace)
+    elif fault == "no child can be started":
+        monkeypatch.setattr(scratch_sweep, "sys", SimpleNamespace(executable=str(tmp_path / "absent")))
+    else:
+        monkeypatch.setattr(scratch_sweep, "_DELETE", "raise SystemExit(3)")
+
+    assert scratch_sweep.sweep() == "scratch sweep: removed 0, kept 1 (could not be removed 1)"
+    assert os.path.lexists(chosen) and (target / "kept").exists()
+
+
+def test_the_child_of_a_sweep_that_is_killed_outright_ends_at_the_bound(base: Path) -> None:
+    large = _dir(base, "large", "a", "b", "c")
+    marked = Path(f"{large}{scratch_sweep.MARK}")
+    source = f"""
+import time, types
+from clagentic_loadout import scratch_sweep
+scratch_sweep.time = types.SimpleNamespace(time=lambda: time.time() + {_LATER}, monotonic=time.monotonic)
+scratch_sweep.SWEEP_SECONDS = 5.0
+scratch_sweep._DELETE = {_SLOW!r} + scratch_sweep._DELETE
+scratch_sweep.sweep()
+"""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(SRC), os.environ["PYTHONPATH"]])}
+    sweeping = subprocess.Popen([sys.executable, "-c", source], env=env)
+    try:
+        _wait(lambda: marked.is_dir() and len(list(marked.iterdir())) == 2)
+    finally:
+        sweeping.kill()
+        sweeping.wait()
+    assert _using(base), "the child was already gone, so its own limit was not what ended it"
+
+    _wait(lambda: not _using(base), seconds=10.0)
+
+    assert scratch_sweep.sweep() == "scratch sweep: removed 1, kept 0"
+    assert list(base.iterdir()) == []

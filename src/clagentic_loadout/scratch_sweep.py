@@ -21,8 +21,10 @@ _PROC = Path("/proc")
 
 #: Run in a child process, which can be ended at the bound inside a directory too.
 _DELETE = """
-import os, shutil, stat, sys
-prefix, mark, *paths = sys.argv[1:]
+import os, shutil, signal, stat, sys
+prefix, mark, seconds, *paths = sys.argv[1:]
+signal.signal(signal.SIGALRM, signal.SIG_DFL)  # ends this process if its parent is killed outright
+signal.setitimer(signal.ITIMER_REAL, float(seconds))
 for path in paths:
     try:
         info = os.lstat(path)
@@ -83,7 +85,7 @@ def _delete(chosen: list[Path], deadline: float) -> bool:
     remaining = deadline - time.monotonic()
     if not chosen or remaining <= 0:
         return bool(chosen)
-    argv = [sys.executable, "-I", "-S", "-c", _DELETE, child_sandbox.WORK_DIR_PREFIX, MARK, *map(str, chosen)]
+    argv = [sys.executable, "-I", "-S", "-c", _DELETE, child_sandbox.WORK_DIR_PREFIX, MARK, str(remaining), *map(str, chosen)]
     quiet = subprocess.DEVNULL
     # run() kills the child and waits for it when the time is up.
     try:
