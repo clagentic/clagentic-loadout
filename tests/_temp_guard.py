@@ -1,7 +1,7 @@
 """The temp location of a test, and of every process it starts, is its own.
 
-A run and a push verification make their writable directory in the temp location
-and may work on what else lies there, so a test must never reach the host's. The
+A run and a push verification make their writable directory in the temp location,
+and the sweep deletes there, so a test must never reach the host's. The
 autouse fixture in conftest installs this in the test process; the interpreter
 shim installs it in the loadout processes a test starts."""
 
@@ -11,7 +11,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from clagentic_loadout import child_sandbox
+from clagentic_loadout import child_sandbox, scratch_sweep
 
 #: The test's private temp directory, which is also the only fallback.
 PRIVATE_ENV = "LOADOUT_TEST_TEMP_PRIVATE"
@@ -43,3 +43,4 @@ def install(patch: Callable[[Any, str, Any], None]) -> None:
     """Apply the guard with *patch* (``setattr`` or ``monkeypatch.setattr``)."""
     patch(child_sandbox, "_FALLBACK_BASES", (os.environ[PRIVATE_ENV],))
     patch(child_sandbox.OutputDir, "create", guarded(child_sandbox.OutputDir.create))
+    patch(scratch_sweep, "sweep", guarded(scratch_sweep.sweep))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import operator
 import os
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 from _repo_test_support import make_repo
 
-from clagentic_loadout import child_sandbox
+from clagentic_loadout import child_sandbox, scratch_sweep
 from clagentic_loadout.push import verify_run
 from clagentic_loadout.push.verify_config import VerifyEntry
 from clagentic_loadout.repo_test import exits, store
@@ -56,25 +57,26 @@ def test_a_sandboxed_push_verification_gets_a_directory_in_the_private_location(
     assert Path(result.stdout_tail.strip()).parent == private
 
 
+@pytest.mark.parametrize("call", ["child_sandbox.OutputDir.create", "scratch_sweep.sweep"])
 @pytest.mark.parametrize("where", ["test process", "started process"])
-def test_a_run_that_would_reach_the_hosts_temp_location_fails(
-    monkeypatch: pytest.MonkeyPatch, private: Path, _private_temp_root: Path, where: str
+def test_reaching_a_temp_location_outside_the_tests_own_fails(
+    monkeypatch: pytest.MonkeyPatch, private: Path, _private_temp_root: Path, where: str, call: str
 ) -> None:
-    host = _private_temp_root.parent
-    before = sorted(host.glob(f"{child_sandbox.WORK_DIR_PREFIX}*"))
-    monkeypatch.setenv("TMPDIR", str(host))
+    # The directory that holds every test's own: outside this test's, and it holds
+    # nothing of the host, so a guard that failed to stop the call would harm nothing.
+    monkeypatch.setenv("TMPDIR", str(_private_temp_root))
     monkeypatch.setattr("tempfile.tempdir", None)
+    before = sorted(_private_temp_root.iterdir())
+    module = call.split(".")[0]
 
     if where == "test process":
+        target = {"child_sandbox": child_sandbox, "scratch_sweep": scratch_sweep}[module]
         with pytest.raises(AssertionError, match="would reach the temp location"):
-            child_sandbox.OutputDir.create()
+            operator.attrgetter(call.split(".", 1)[1])(target)()
     else:
         # The source names the package, which is what makes the shim guard it.
-        done = subprocess.run(
-            [sys.executable, "-c", "from clagentic_loadout import child_sandbox; child_sandbox.OutputDir.create()"],
-            capture_output=True,
-            text=True,
-        )
+        source = f"from clagentic_loadout import {module}; {call}()"
+        done = subprocess.run([sys.executable, "-c", source], capture_output=True, text=True)
         assert done.returncode != 0 and "would reach the temp location" in done.stderr
 
-    assert sorted(host.glob(f"{child_sandbox.WORK_DIR_PREFIX}*")) == before
+    assert sorted(_private_temp_root.iterdir()) == before
