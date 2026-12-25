@@ -137,6 +137,7 @@ import subprocess
 import tempfile
 import time
 import urllib.parse
+from pathlib import Path
 
 import pytest
 
@@ -590,7 +591,51 @@ if os.environ.get("LOADOUT_TEST_SANDBOX_CONFIG_ROOT") and any(
     child_sandbox.DEFAULT_USER_CONFIG_ROOT = config_root
     run_cmd.require_available = lambda *args, **kwargs: None
     run_cmd.sandboxed_argv = lambda argv, **kwargs: list(argv)
+
+# Every loadout process a test starts keeps to the test's temp location.
+if os.environ.get("LOADOUT_TEST_TEMP_PRIVATE") and any(
+    "clagentic_loadout" in arg or os.path.basename(arg).startswith(("clagentic-loadout", "loadout-"))
+    for arg in sys.orig_argv
+):
+    sys.path.append(os.environ["LOADOUT_TEST_TESTS_DIR"])
+    import _temp_guard
+
+    _temp_guard.install(setattr)
 """
+
+
+@pytest.fixture(scope="session")
+def _private_temp_root():
+    """The directory that holds every test's temp location. Made in the temp
+    location as it is before any test changes it, and reachable by another user,
+    which pytest's own base directory is not."""
+    from clagentic_loadout import child_sandbox
+
+    root = tempfile.mkdtemp(prefix="loadout-test-tmp-", dir=child_sandbox.scratch_base())
+    os.chmod(root, 0o711)
+    yield Path(root)
+    shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _private_temp_location(monkeypatch, tmp_path, _private_temp_root):
+    """Autouse repo-wide: TMPDIR is a directory of the test's own, here and in
+    what it starts, and a run that would reach any other temp location fails
+    (tests/_temp_guard.py). ``tmp_path`` is requested first so that pytest's own
+    base directory is not made inside it."""
+    import _temp_guard
+
+    private = tempfile.mkdtemp(dir=_private_temp_root)
+    os.chmod(private, 0o711)
+    monkeypatch.setenv("TMPDIR", private)
+    # Set, not reset: a test that only moves TMPDIR keeps this one in process.
+    monkeypatch.setattr(tempfile, "tempdir", private)
+    monkeypatch.setenv(_temp_guard.PRIVATE_ENV, private)
+    monkeypatch.setenv(
+        _temp_guard.ROOTS_ENV, os.pathsep.join(os.path.realpath(root) for root in (private, tmp_path.parent))
+    )
+    monkeypatch.setenv(_temp_guard.TESTS_DIR_ENV, str(Path(__file__).parent))
+    _temp_guard.install(monkeypatch.setattr)
 
 
 @pytest.fixture(autouse=True)
@@ -615,23 +660,24 @@ def _children_run_unsandboxed_unless_asked(request, monkeypatch, tmp_path):
 
     config_root = tmp_path.parent / f"{tmp_path.name}-sandbox-config"
     monkeypatch.setattr(child_sandbox, "DEFAULT_USER_CONFIG_ROOT", config_root)
+    # A detached run's supervisor, or a verb a test starts with -m, is a separate
+    # process the patches here cannot reach; the shim is on every test's path for
+    # the temp location.
+    shim_dir = tmp_path.parent / f"{tmp_path.name}-sandbox-shim"
+    # A detached child of an earlier test can recreate this sibling after its
+    # cleanup, and pytest reuses the freed tmp_path number, so it may exist.
+    shim_dir.mkdir(exist_ok=True)
+    (shim_dir / "sitecustomize.py").write_text(_UNSANDBOXED_VERB_SITECUSTOMIZE)
+    monkeypatch.setenv(
+        "PYTHONPATH", os.pathsep.join(filter(None, [str(shim_dir), os.environ.get("PYTHONPATH", "")]))
+    )
     if "real_child_sandbox" in request.node.keywords:
         return
     monkeypatch.setattr(test_run_cmd, "require_available", lambda *args, **kwargs: None)
     monkeypatch.setattr(checks_run_cmd, "require_available", lambda *args, **kwargs: None)
     monkeypatch.setattr(test_run_cmd, "sandboxed_argv", lambda argv, **kwargs: list(argv))
     monkeypatch.setattr(verify_run, "sandboxed_argv", lambda argv, **kwargs: list(argv))
-    # A detached run's supervisor, or a verb a test starts with -m, is a separate
-    # process the patches above cannot reach.
-    shim_dir = tmp_path.parent / f"{tmp_path.name}-sandbox-shim"
-    # A detached child of an earlier test can recreate this sibling after its
-    # cleanup, and pytest reuses the freed tmp_path number, so it may exist.
-    shim_dir.mkdir(exist_ok=True)
-    (shim_dir / "sitecustomize.py").write_text(_UNSANDBOXED_VERB_SITECUSTOMIZE)
     monkeypatch.setenv("LOADOUT_TEST_SANDBOX_CONFIG_ROOT", str(config_root))
-    monkeypatch.setenv(
-        "PYTHONPATH", os.pathsep.join(filter(None, [str(shim_dir), os.environ.get("PYTHONPATH", "")]))
-    )
 
 
 @pytest.fixture(autouse=True)
