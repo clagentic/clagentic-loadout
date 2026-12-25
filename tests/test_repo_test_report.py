@@ -693,3 +693,177 @@ def test_only_undatable_runs_refuse_latest_and_name_them(
     code, out, err = _report(capsys)
 
     assert code == exits.EXIT_NO_RUNS and out == "" and "20261301T000000Z-5" in err
+
+
+# One mixed store for the lookups that read many runs: `list`, `latest` and `--sha`.
+SHA_C, SHA_NONE = "c" * 40, "d" * 40
+OLD_ONLY = "20250101T000000Z-1"
+UNDATABLE_OLD = "20251301T000000Z-21"
+A1, BETA = "20260101T000000Z-10", "20260102T000000Z-10"
+# Two runs of one second with process numbers of different length.
+A2, A3 = "20260103T000000Z-900", "20260103T000000Z-1000"
+TIMED_OUT, STOPPED, NOT_STARTED = "20260104T000000Z-11", "20260105T000000Z-12", "20260106T000000Z-13"
+INTERRUPTED, DIRTY, RUNNING = "20260107T000000Z-14", "20260108T000000Z-19", "20260109T000000Z-22"
+NO_RECORD, BAD_RESULT = "20260110T000000Z-15", "20260111T000000Z-16"
+BAD_PROVENANCE, NO_PROVENANCE = "20260112T000000Z-17", "20260113T000000Z-18"
+HALTED, BUSY = "20260114T000000Z-30", "20260115T000000Z-31"
+UNDATABLE, FUTURE = "20261301T000000Z-20", "29990101T000000Z-23"
+
+
+def _mixed_store(tmp_path: Path, reports: Path) -> dict[str, str]:
+    """The store, and the git work trees its runs name: alpha (many runs), delta (only
+    the oldest run of the store), empty (none), halted (one stopped), busy (one running)."""
+    trees = {
+        name: str(make_repo(tmp_path / name).resolve())
+        for name in ("alpha", "delta", "empty", "halted", "busy")
+    }
+    alpha = trees["alpha"]
+
+    def run(run_id: str, repo: str = alpha, **keys: object) -> Path:
+        return write_run(reports, run_id, repo_path=repo, **keys)
+
+    run(OLD_ONLY, trees["delta"], head_sha=SHA_C)
+    run(UNDATABLE_OLD)
+    run(A1, head_sha=SHA_A)
+    run(BETA, "/repos/beta", head_sha=SHA_A)
+    run(A2, head_sha=SHA_B, state=store.STATE_UNRUNNABLE)
+    # Made before the answer and started after it, as a run that waited in the queue does.
+    queued = run(A3, head_sha=SHA_B) / store.RESULT_FILE
+    queued.write_text(json.dumps({**json.loads(queued.read_text()), "started_at": "2026-06-01T00:00:00+00:00"}))
+    run(TIMED_OUT, head_sha=SHA_B, state=store.STATE_TIMED_OUT)
+    run(STOPPED, head_sha=SHA_B, state=store.STATE_STOPPED)
+    run(NOT_STARTED, head_sha=SHA_B, state=store.STATE_NOT_STARTED)
+    write_unfinished_run(reports, INTERRUPTED, alpha, alive=False)
+    run(DIRTY, head_sha=SHA_B, dirty=True)
+    write_unfinished_run(reports, RUNNING, alpha, alive=True)
+    run(NO_RECORD, head_sha=SHA_A, finished=False)
+    (run(BAD_RESULT, head_sha=SHA_A) / store.RESULT_FILE).write_text("{")
+    (run(BAD_PROVENANCE, head_sha=SHA_A) / store.PROVENANCE_FILE).write_text("{")
+    (run(NO_PROVENANCE, head_sha=SHA_A) / store.PROVENANCE_FILE).unlink()
+    run(HALTED, trees["halted"], state=store.STATE_STOPPED)
+    write_unfinished_run(reports, BUSY, trees["busy"], alive=True)
+    run(UNDATABLE)
+    run(FUTURE, head_sha=SHA_A)
+    return trees
+
+
+def _scoped_to(tree: str, subject: str = "`latest`") -> str:
+    return f"{subject} is scoped to the repository at '{{{tree}}}'; pass --repo to name another"
+
+
+def _none_for_tree(tree: str) -> str:
+    return (
+        f"no finished test run for the repository at '{{{tree}}}' under the reports root; "
+        "pass --repo to name another repository"
+    )
+
+
+_SKIPPED = [
+    f"skipped run {UNDATABLE_OLD}: its date cannot be read",
+    f"skipped run {UNDATABLE}: its date cannot be read",
+    f"skipped run {FUTURE}: dated 2999-01-01T00:00:00+00:00, later than now",
+]
+_IN_ALPHA = [_scoped_to("alpha"), *_SKIPPED]
+_LISTED = _scoped_to("alpha", "the run list")
+_ALPHA_ROWS = [
+    (FUTURE, "complete", "future-dated"),
+    (UNDATABLE, "complete", "undatable"),
+    (RUNNING, "running", None),
+    (DIRTY, "complete", None),
+    (INTERRUPTED, "interrupted", None),
+    (NOT_STARTED, "not_started", None),
+    (STOPPED, "stopped", None),
+    (TIMED_OUT, "timed_out", None),
+    (A3, "complete", None),
+    (A2, "unrunnable", None),
+    (A1, "complete", None),
+    (UNDATABLE_OLD, "complete", "undatable"),
+]
+_NOT_IN_GIT = "the current directory is not in a git work tree and runs are recorded for {n} repositories"
+
+# (tree to run in or None for outside git, argv, exit code, the run or rows answered, the stderr lines)
+_LOOKUPS = {
+    "latest in the tree": ("alpha", ["report"], exits.EXIT_OK, DIRTY, _IN_ALPHA),
+    "latest by name": (None, ["report", "latest", "--repo", "alpha"], exits.EXIT_OK, DIRTY, _SKIPPED),
+    "latest by name from another tree": ("empty", ["report", "--repo", "alpha"], exits.EXIT_OK, DIRTY, _SKIPPED),
+    "latest of the other repository": ("alpha", ["report", "--repo", "beta"], exits.EXIT_OK, BETA, []),
+    "latest of a repository whose run is the oldest": (
+        "delta", ["report"], exits.EXIT_OK, OLD_ONLY, [_scoped_to("delta")],
+    ),
+    "latest by name of the oldest": (None, ["report", "--repo", "delta"], exits.EXIT_OK, OLD_ONLY, []),
+    "latest in a tree with no run": (
+        "empty", ["report"], exits.EXIT_NO_RUNS, None, [_scoped_to("empty"), _none_for_tree("empty")],
+    ),
+    "latest in a tree with only a stopped run": (
+        "halted", ["report"], exits.EXIT_NO_RUNS, None, [_scoped_to("halted"), _none_for_tree("halted")],
+    ),
+    "latest in a tree with only a running run": (
+        "busy", ["report"], exits.EXIT_STILL_RUNNING, None,
+        [_scoped_to("busy"),
+         f"no finished test run yet: run {BUSY} is still running (started 2026-01-01T00:00:00+00:00); "
+         "read it again when it ends, or pass --wait"],
+    ),
+    "latest of no such name": (
+        None, ["report", "--repo", "gamma"], exits.EXIT_NO_RUNS, None,
+        ["no finished test run for repository 'gamma' under reports root '{reports}'"],
+    ),
+    "latest outside git": (None, ["report"], exits.EXIT_REPO_MISMATCH, None, [_NOT_IN_GIT.format(n=4)]),
+    "sha in the tree": ("alpha", ["report", "--sha", SHA_B], exits.EXIT_OK, A3, _IN_ALPHA),
+    "sha by name": (None, ["report", "--repo", "alpha", "--sha", SHA_A], exits.EXIT_OK, A1, _SKIPPED),
+    "sha prefix": ("alpha", ["report", "--sha", SHA_A[:7]], exits.EXIT_OK, A1, _IN_ALPHA),
+    "sha with no run": (
+        "alpha", ["report", "--sha", SHA_NONE], exits.EXIT_SHA_NO_MATCH, None,
+        [*_IN_ALPHA,
+         f"no clean test run recorded for commit '{SHA_NONE}'; runs on record: {A1} (aaaaaaaaaaaa), "
+         f"{A2} (bbbbbbbbbbbb), {A3} (bbbbbbbbbbbb), {DIRTY} (bbbbbbbbbbbb, dirty); "
+         f"skipped future-dated: {FUTURE}; skipped undatable: {UNDATABLE_OLD}, {UNDATABLE}"],
+    ),
+    "sha in a tree with no run": (
+        "empty", ["report", "--sha", SHA_A], exits.EXIT_NO_RUNS, None,
+        [_scoped_to("empty"), _none_for_tree("empty")],
+    ),
+    "sha outside git": (None, ["report", "--sha", SHA_A], exits.EXIT_REPO_MISMATCH, None, [_NOT_IN_GIT.format(n=4)]),
+    "list in the tree": ("alpha", ["list"], exits.EXIT_OK, _ALPHA_ROWS, [_LISTED]),
+    "list with a limit": ("alpha", ["list", "--limit", "4"], exits.EXIT_OK, _ALPHA_ROWS[:4], [_LISTED]),
+    "list by name with a limit": (None, ["list", "--repo", "alpha", "--limit", "4"], exits.EXIT_OK, _ALPHA_ROWS[:4], []),
+    "list of the oldest": ("delta", ["list"], exits.EXIT_OK, [(OLD_ONLY, "complete", None)],
+                           [_scoped_to("delta", "the run list")]),
+    "list in a tree with no run": (
+        "empty", ["list"], exits.EXIT_NO_RUNS, [],
+        [_scoped_to("empty", "the run list"), _none_for_tree("empty")],
+    ),
+    "list in a tree with only a stopped run": (
+        "halted", ["list"], exits.EXIT_OK, [(HALTED, "stopped", None)], [_scoped_to("halted", "the run list")],
+    ),
+    "list of no such name": (
+        None, ["list", "--repo", "gamma"], exits.EXIT_NO_RUNS, [],
+        ["no test run for repository 'gamma' under reports root '{reports}'"],
+    ),
+    "list outside git": (None, ["list"], exits.EXIT_REPO_MISMATCH, [], [_NOT_IN_GIT.format(n=6)]),
+}
+
+
+@pytest.mark.parametrize("name", list(_LOOKUPS))
+def test_lookups_over_a_mixed_store(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    tree, argv, code, answer, lines = _LOOKUPS[name]
+    trees = _mixed_store(tmp_path, reports)
+    if tree is not None:
+        monkeypatch.chdir(trees[tree])
+
+    got = main(argv)
+    out, err = capsys.readouterr()
+
+    assert got == code, err
+    if argv[0] == "list":
+        rows = [json.loads(line) for line in out.splitlines()]
+        assert [(row["run_id"], row["state"], row["date_mark"]) for row in rows] == answer
+    else:
+        assert (json.loads(out)["run_id"] if out else None) == answer
+    expected = [f"clagentic-loadout test: {line.format(reports=reports, **trees)}" for line in lines]
+    got_lines = err.splitlines()
+    if lines and lines[-1].startswith("the current directory"):
+        # The refusal goes on to name each repository; their paths are the test's own.
+        got_lines = [line.partition(" (")[0] for line in got_lines]
+    assert got_lines == expected
