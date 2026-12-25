@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from clagentic_loadout import scratch_sweep
 from clagentic_loadout.child_sandbox import (
     OutputDir,
     OutputRejected,
@@ -466,7 +467,7 @@ def record_process(
     return process
 
 
-def unrunnable_run(prepared: PreparedRun, started: datetime, problem: str) -> RunRefused:
+def unrunnable_run(prepared: PreparedRun, started: datetime, problem: str, swept: str | None = None) -> RunRefused:
     """End a prepared run whose sandbox could not be built, after its directory
     exists: the record says unrunnable with the reason (a gate never accepts it) and
     the command never ran. Returns the refusal to raise."""
@@ -482,6 +483,7 @@ def unrunnable_run(prepared: PreparedRun, started: datetime, problem: str) -> Ru
             },
             store.STATE_UNRUNNABLE,
             problem,
+            **({} if swept is None else {"scratch_sweep": swept}),
         )
     return RunRefused(problem, exits.EXIT_UNRUNNABLE)
 
@@ -522,10 +524,12 @@ def finish_run(
     go_stream = prepared.report_format == REPORT_GO_TEST_JSON
     stream_path = run_dir / store.STREAM_FILE
     started = datetime.now(timezone.utc)
+    # Before the command and outside its timeout; the sweep has a bound of its own.
+    swept = scratch_sweep.sweep()
     try:
         out = OutputDir.create(config_root)
     except SandboxUnavailable as exc:
-        raise unrunnable_run(prepared, started, str(exc)) from exc
+        raise unrunnable_run(prepared, started, str(exc), swept) from exc
     # The writable directory is bound at its own host path, so the report path
     # handed to the command is the same inside and outside the sandbox.
     # Best effort: without this record an interrupted read leaves the directory alone.
@@ -554,7 +558,7 @@ def finish_run(
         )
     except SandboxUnavailable as exc:
         out.remove()
-        raise unrunnable_run(prepared, started, str(exc)) from exc
+        raise unrunnable_run(prepared, started, str(exc), swept) from exc
     if on_start is not None:
         on_start(run_id, recorded)
     junit: JunitSummary | None = None
@@ -826,6 +830,8 @@ def finish_run(
         "started_at": started.isoformat(),
         "finished_at": datetime.now(timezone.utc).isoformat(),
     }
+    if swept is not None:
+        record["scratch_sweep"] = swept
     if prepared.host_slots:
         # Only a full run under a host bound waited for a slot.
         record["host_waited_seconds"] = round(host_waited_seconds, 3)
