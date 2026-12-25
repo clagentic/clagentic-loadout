@@ -20,7 +20,7 @@ from _repo_test_support import make_repo, profile_text
 
 from clagentic_loadout import child_sandbox, scratch_sweep
 from clagentic_loadout.push import verb as push_verb
-from clagentic_loadout.repo_test import exits, store
+from clagentic_loadout.repo_test import exits, run_cmd, store
 from clagentic_loadout.repo_test.verb import main
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -51,10 +51,10 @@ def base() -> Path:
     return Path(os.environ["TMPDIR"])
 
 
-def _age(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every directory made so far is now more than 24 hours old; a ctime cannot be
-    set back, so the sweep's clock is put forward."""
-    clock = SimpleNamespace(time=lambda: time.time() + _LATER, monotonic=time.monotonic)
+def _age(monkeypatch: pytest.MonkeyPatch, seconds: float = _LATER) -> None:
+    """Every directory made so far is now *seconds* old, by default more than 24
+    hours; a ctime cannot be set back, so the sweep's clock is put forward."""
+    clock = SimpleNamespace(time=lambda: time.time() + seconds, monotonic=time.monotonic)
     monkeypatch.setattr(scratch_sweep, "time", clock)
 
 
@@ -138,8 +138,9 @@ def test_a_directory_a_live_process_uses_stays(
     used = _dir(base, "used", "junit.xml")
     _dir(base, "unused")
     with _holder(tie, used, tmp_path):
-        # Changed lately inside, which is not a change of the directory itself.
-        (used / "junit.xml").write_text("later")
+        # Changed lately inside, on the sweep's clock; the directory's own times stay.
+        lately = time.time() + _LATER
+        os.utime(used / "junit.xml", (lately, lately))
         _age(monkeypatch)
 
         assert scratch_sweep.sweep() == "scratch sweep: removed 1, kept 1 (in use 1)"
@@ -226,9 +227,16 @@ def test_without_a_process_table_nothing_is_removed(
     assert old.is_dir()
 
 
-@pytest.mark.parametrize("names", [[], ["young"]], ids=["nothing there", "a young directory"])
-def test_nothing_old_or_marked_writes_no_line(base: Path, names: list[str]) -> None:
+@pytest.mark.parametrize(
+    "names,hours",
+    [([], 0), (["young"], 0), (["young"], 23)],
+    ids=["nothing there", "a young directory", "just under 24 hours"],
+)
+def test_nothing_old_or_marked_writes_no_line(
+    monkeypatch: pytest.MonkeyPatch, base: Path, names: list[str], hours: int
+) -> None:
     made = [_dir(base, name) for name in names]
+    _age(monkeypatch, hours * 60 * 60)
 
     assert scratch_sweep.sweep() is None
     assert all(path.is_dir() for path in made)
@@ -359,6 +367,29 @@ scratch_sweep.sweep()
 
     assert scratch_sweep.sweep() == "scratch sweep: removed 1, kept 0"
     assert list(base.iterdir()) == []
+
+
+@pytest.mark.parametrize("place", ["no writable directory", "no sandbox command"])
+def test_a_run_that_ends_unrunnable_before_its_command_records_the_line(
+    monkeypatch: pytest.MonkeyPatch, base: Path, tmp_path: Path, place: str
+) -> None:
+    reports = tmp_path / "reports"
+    monkeypatch.setenv(store.REPORTS_DIR_ENV_VAR, str(reports))
+    repo = make_repo(tmp_path / "repo")
+    _dir(base, "old")
+    _age(monkeypatch)
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise child_sandbox.SandboxUnavailable("refused")
+
+    target = (run_cmd.OutputDir, "create") if place == "no writable directory" else (run_cmd, "sandboxed_argv")
+    monkeypatch.setattr(*target, refuse)
+
+    assert main(["run", "full", "--repo-root", str(repo)]) == exits.EXIT_UNRUNNABLE
+
+    (result,) = reports.glob(f"*/{store.RESULT_FILE}")
+    record = json.loads(result.read_text())
+    assert (record["state"], record["scratch_sweep"]) == ("unrunnable", "scratch sweep: removed 1, kept 0")
 
 
 # -- through the two entry points, with the real sandbox -----------------------

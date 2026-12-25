@@ -467,7 +467,7 @@ def record_process(
     return process
 
 
-def unrunnable_run(prepared: PreparedRun, started: datetime, problem: str) -> RunRefused:
+def unrunnable_run(prepared: PreparedRun, started: datetime, problem: str, swept: str | None = None) -> RunRefused:
     """End a prepared run whose sandbox could not be built, after its directory
     exists: the record says unrunnable with the reason (a gate never accepts it) and
     the command never ran. Returns the refusal to raise."""
@@ -483,6 +483,7 @@ def unrunnable_run(prepared: PreparedRun, started: datetime, problem: str) -> Ru
             },
             store.STATE_UNRUNNABLE,
             problem,
+            **({} if swept is None else {"scratch_sweep": swept}),
         )
     return RunRefused(problem, exits.EXIT_UNRUNNABLE)
 
@@ -528,7 +529,7 @@ def finish_run(
     try:
         out = OutputDir.create(config_root)
     except SandboxUnavailable as exc:
-        raise unrunnable_run(prepared, started, str(exc)) from exc
+        raise unrunnable_run(prepared, started, str(exc), swept) from exc
     # The writable directory is bound at its own host path, so the report path
     # handed to the command is the same inside and outside the sandbox.
     # Best effort: without this record an interrupted read leaves the directory alone.
@@ -557,7 +558,7 @@ def finish_run(
         )
     except SandboxUnavailable as exc:
         out.remove()
-        raise unrunnable_run(prepared, started, str(exc)) from exc
+        raise unrunnable_run(prepared, started, str(exc), swept) from exc
     if on_start is not None:
         on_start(run_id, recorded)
     junit: JunitSummary | None = None
