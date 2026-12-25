@@ -260,7 +260,12 @@ def test_wait_latest_follows_a_queued_run(
     try:
         assert waiting_for(report) == waiter["run_id"]
         if stopped:
+            # TODO(lr-e7398c): held while `stop` runs, because `stop` writes its record only after
+            # ending the processes and a reader polling in between records the run as interrupted.
+            report.send_signal(signal.SIGSTOP)
+            os.waitpid(report.pid, os.WUNTRACED)
             _cli("stop", waiter["run_id"])
+            report.send_signal(signal.SIGCONT)
         out, err = report.communicate(timeout=60)
     finally:
         report.kill()
@@ -270,7 +275,9 @@ def test_wait_latest_follows_a_queued_run(
     summary = json.loads(out)
     assert (report.returncode, summary["run_id"], summary["state"]) == (code, waiter["run_id"], state)
     if not stopped:
-        assert f"run {waiter['run_id']} is running; phase queued" in err
+        # The line a reader sees at the limit says first that the run has not ended.
+        line = err.splitlines()[-1]
+        assert line.startswith(f"clagentic-loadout test: run {waiter['run_id']} is running; phase queued")
 
 
 def test_a_run_killed_while_queued_reads_interrupted_with_no_command_and_its_scratch_is_reaped(

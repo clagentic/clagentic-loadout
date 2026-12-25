@@ -831,6 +831,6 @@ def test_wait_latest_names_the_newest_run_at_the_start_and_stays_with_it(
         assert (waiter.returncode, summary["state"]) == (exits.EXIT_OK, "complete")
     else:
         assert (waiter.returncode, summary["state"]) == (exits.EXIT_STILL_RUNNING, "running")
-        assert f"run {running['run_id']} is running" in err
+        assert err.splitlines()[-1].startswith(f"clagentic-loadout test: run {running['run_id']} is running; ")
     for run_id in (running["run_id"], newer["run_id"]):
         _call(capsys, "report", run_id, "--wait", str(_GOOD_ENOUGH_TO_WAIT))

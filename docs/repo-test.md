@@ -800,7 +800,8 @@ limited, use less than 600.
 repository that is finished, running or queued, and prints `waiting for run <run-id>` on stderr.
 It then follows that run by its id: a run that starts later changes nothing, and it is printed
 however it ended, a queued run stopped before it started included. The limit covers the time in
-the queue; when it passes, the exit is `79`. Somebody else's run in the same repository can be
+the queue; when it passes, the state of the run waited for is printed with exit `79`, and the
+line on stderr starts by saying it is still running. Somebody else's run in the same repository can be
 the newest, so give the run id to wait for a particular run. Outside a git work tree without
 `--repo`, finished, running and queued runs of more than one repository are refused (exit `78`).
 

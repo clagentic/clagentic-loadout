@@ -952,14 +952,28 @@ def test_a_run_that_vanishes_or_ends_between_the_names_and_its_turn_is_no_error(
         assert json.loads(out)["run_id"] == ending
 
 
-@pytest.mark.parametrize("started", ["2999-01-01T00:00:00+00:00", "not a timestamp"], ids=["future", "unreadable"])
-def test_latest_does_not_name_an_unfit_start_further_back_than_its_answer(
-    reports: Path, capsys: pytest.CaptureFixture[str], started: str
+# Where the run with the unfit start lies: further back than the answer, or newer than it.
+@pytest.mark.parametrize(
+    ("skewed_id", "why"),
+    [("20260101T000000Z-10", None), ("20260103T000000Z-12", "newer")],
+    ids=["older-than-the-answer", "newer-than-the-answer"],
+)
+@pytest.mark.parametrize(
+    ("started", "told"),
+    [
+        ("2999-01-01T00:00:00+00:00", "dated 2999-01-01T00:00:00+00:00, later than now"),
+        ("not a timestamp", "its date cannot be read"),
+    ],
+    ids=["future", "unreadable"],
+)
+def test_latest_names_an_unfit_start_only_on_the_way_to_its_answer(
+    reports: Path, capsys: pytest.CaptureFixture[str], started: str, told: str, skewed_id: str, why: str | None
 ) -> None:
-    skewed = write_run(reports, "20260101T000000Z-10") / store.RESULT_FILE
+    skewed = write_run(reports, skewed_id) / store.RESULT_FILE
     skewed.write_text(json.dumps({**json.loads(skewed.read_text()), "started_at": started}))
     write_run(reports, "20260102T000000Z-11")
 
     code, out, err = _report(capsys, "latest", "--repo", "alpha")
 
-    assert (code, json.loads(out)["run_id"], err) == (exits.EXIT_OK, "20260102T000000Z-11", "")
+    assert (code, json.loads(out)["run_id"]) == (exits.EXIT_OK, "20260102T000000Z-11")
+    assert err == ("" if why is None else f"clagentic-loadout test: skipped run {skewed_id}: {told}\n")
