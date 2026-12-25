@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from _repo_test_support import make_repo, profile_text
+from _repo_test_support import make_repo, profile_text, start_waiter, waiting_for, write_run
 
 from clagentic_loadout.repo_test import detach, exits, liveness, store
 from clagentic_loadout.repo_test.run_cmd import RunRefused
@@ -802,3 +802,35 @@ def test_a_cgroup_path_that_is_not_utf8_is_recorded_with_escapes(
 
     placement = done["supervisor_placement"]
     assert (placement["cgroup"], placement["cgroup_unavailable"]) == ("/odd-\\xff\x0cend.slice", None)
+
+
+# (seconds the waiter is given, whether the command is released while it waits)
+@pytest.mark.parametrize(("seconds", "released"), [(_GOOD_ENOUGH_TO_WAIT, True), (3.0, False)], ids=["ends", "limit"])
+def test_wait_latest_names_the_newest_run_at_the_start_and_stays_with_it(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], seconds: float, released: bool
+) -> None:
+    repo, go = _gated_repo(tmp_path)
+    write_run(reports, "20260101T000000Z-10", repo_path=str(repo.resolve()))
+    _, running, _ = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
+    waiter = start_waiter(repo, seconds)
+    try:
+        assert waiting_for(waiter) == running["run_id"]
+        _next_second()
+        # Newer still, started while the wait goes on: it queues behind the first.
+        _, newer, _ = _call(capsys, "run", "full", "--detach", "--repo-root", str(repo))
+        if released:
+            go.write_text("")
+        out, err = waiter.communicate(timeout=60)
+    finally:
+        go.write_text("")
+        waiter.kill()
+
+    summary = json.loads(out)
+    assert summary["run_id"] == running["run_id"] != newer["run_id"]
+    if released:
+        assert (waiter.returncode, summary["state"]) == (exits.EXIT_OK, "complete")
+    else:
+        assert (waiter.returncode, summary["state"]) == (exits.EXIT_STILL_RUNNING, "running")
+        assert f"run {running['run_id']} is running" in err
+    for run_id in (running["run_id"], newer["run_id"]):
+        _call(capsys, "report", run_id, "--wait", str(_GOOD_ENOUGH_TO_WAIT))

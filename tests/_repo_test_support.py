@@ -65,6 +65,26 @@ def wait_for_file(path: Path, seconds: float = 20.0) -> str:
     return path.read_text()
 
 
+def start_waiter(repo: Path, seconds: float) -> subprocess.Popen[str]:
+    """A real `test report latest --wait` process for the repository at *repo*."""
+    return subprocess.Popen(
+        [sys.executable, "-m", "clagentic_loadout.repo_test.verb", "report", "latest",
+         "--repo", str(repo), "--wait", str(seconds)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        text=True,
+    )
+
+
+def waiting_for(waiter: subprocess.Popen[str]) -> str:
+    """The run id the waiter names on its first stderr line, read while it waits."""
+    line = waiter.stderr.readline()
+    prefix = "clagentic-loadout test: waiting for run "
+    assert line.startswith(prefix), line
+    return line.removeprefix(prefix).strip()
+
+
 def own_session_child_program(pidfile: Path) -> str:
     """Python source for a command that starts a child in a session of its own (the
     way the test verb starts its test runner), records the child's pid in *pidfile*

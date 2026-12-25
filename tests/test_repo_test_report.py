@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -867,3 +868,98 @@ def test_lookups_over_a_mixed_store(
         # The refusal goes on to name each repository; their paths are the test's own.
         got_lines = [line.partition(" (")[0] for line in got_lines]
     assert got_lines == expected
+
+
+# Twenty runs of another repository that are older than this one's, and two newer.
+_OLDER_OTHERS = [f"20250101T0000{n:02d}Z-1" for n in range(20)]
+_MINE = ["20260101T000000Z-1", "20260102T000000Z-1", "20260103T000000Z-1"]
+_NEWER_OTHERS = ["20260104T000000Z-1", "20260105T000000Z-1"]
+_SHAS = dict(zip(_MINE, [SHA_C, SHA_B, SHA_A]))
+
+
+def _count_opened(monkeypatch: pytest.MonkeyPatch, before=lambda: None) -> dict[str, set[str]]:
+    """The run ids whose records the call reads, by file name. *before* runs once, at
+    the first read: something else happening to the store meanwhile."""
+    opened: dict[str, set[str]] = {store.PROVENANCE_FILE: set(), store.RESULT_FILE: set()}
+    read, pending = store._read_json_object, [before]
+
+    def counting(path: Path, run_id: str) -> dict:
+        while pending:
+            pending.pop()()
+        opened[path.name].add(run_id)
+        return read(path, run_id)
+
+    monkeypatch.setattr(store, "_read_json_object", counting)
+    return opened
+
+
+# (argv, run ids answered, run ids whose provenance is read, run ids whose result is read)
+@pytest.mark.parametrize(
+    ("argv", "answer", "provenance", "results"),
+    [
+        (["list", "--limit", "2"], _MINE[:0:-1], [*_NEWER_OTHERS, *_MINE[1:]], _MINE[1:]),
+        (["report"], _MINE[2:], [*_NEWER_OTHERS, _MINE[2]], _MINE[2:]),
+        (["report", "--sha", SHA_B], _MINE[1:2], [*_NEWER_OTHERS, *_MINE[1:]], _MINE[1:]),
+    ],
+    ids=["list-with-a-limit", "latest", "sha-40"],
+)
+def test_a_scoped_lookup_reads_no_further_than_its_answer(
+    reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    argv: list[str], answer: list[str], provenance: list[str], results: list[str],
+) -> None:
+    for run_id in [*_OLDER_OTHERS, *_NEWER_OTHERS]:
+        write_run(reports, run_id, repo_path="/repos/beta")
+    for run_id in _MINE:
+        write_run(reports, run_id, head_sha=_SHAS[run_id])
+    opened = _count_opened(monkeypatch)
+
+    assert main([*argv, "--repo", "alpha"]) == exits.EXIT_OK
+
+    out = capsys.readouterr().out
+    rows = [json.loads(line) for line in out.splitlines()] if argv[0] == "list" else [json.loads(out)]
+    assert [row["run_id"] for row in rows] == answer
+    assert opened == {store.PROVENANCE_FILE: set(provenance), store.RESULT_FILE: set(results)}
+
+
+@pytest.mark.parametrize("argv", [["list"], ["report"]], ids=["list", "latest"])
+def test_a_run_that_vanishes_or_ends_between_the_names_and_its_turn_is_no_error(
+    reports: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    oldest, ending, vanishing, newest = (f"2026010{day}T000000Z-1" for day in range(1, 5))
+    write_run(reports, oldest)
+    write_unfinished_run(reports, ending, "/repos/alpha", alive=True)
+    write_run(reports, vanishing)
+    # Unfit as an answer, so the search goes past it to the two below.
+    write_run(reports, newest, state=store.STATE_STOPPED)
+
+    def meanwhile() -> None:
+        shutil.rmtree(reports / vanishing)
+        (reports / ending / store.RESULT_FILE).write_text(
+            json.dumps({"schema": 1, "run_id": ending, "state": store.STATE_COMPLETE})
+        )
+
+    _count_opened(monkeypatch, meanwhile)
+
+    assert main([*argv, "--repo", "alpha"]) == exits.EXIT_OK
+
+    out = capsys.readouterr().out
+    if argv == ["list"]:
+        rows = [json.loads(line) for line in out.splitlines()]
+        assert [(row["run_id"], row["state"]) for row in rows] == [
+            (newest, "stopped"), (ending, "complete"), (oldest, "complete"),
+        ]
+    else:
+        assert json.loads(out)["run_id"] == ending
+
+
+@pytest.mark.parametrize("started", ["2999-01-01T00:00:00+00:00", "not a timestamp"], ids=["future", "unreadable"])
+def test_latest_does_not_name_an_unfit_start_further_back_than_its_answer(
+    reports: Path, capsys: pytest.CaptureFixture[str], started: str
+) -> None:
+    skewed = write_run(reports, "20260101T000000Z-10") / store.RESULT_FILE
+    skewed.write_text(json.dumps({**json.loads(skewed.read_text()), "started_at": started}))
+    write_run(reports, "20260102T000000Z-11")
+
+    code, out, err = _report(capsys, "latest", "--repo", "alpha")
+
+    assert (code, json.loads(out)["run_id"], err) == (exits.EXIT_OK, "20260102T000000Z-11", "")

@@ -75,22 +75,24 @@ def _find_head_run(
 ) -> tuple[store.RunRecord | None, str | None]:
     """The newest complete clean-tree run recorded at exactly *head_sha* for the
     repository, or None and why not."""
+    wanted = head_sha.lower()
+
+    def at_head(run: store.RunRecord) -> bool:
+        return run.head_sha is not None and run.head_sha.lower() == wanted and _matches_repo(run, repo_names)
+
+    def fits(run: store.RunRecord) -> bool:
+        return (
+            run.state == store.STATE_COMPLETE
+            and run.dirty is False
+            and not store.is_future_dated(run)
+            and not store.is_undatable(run)
+        )
+
     try:
-        runs = store.list_runs(root)
+        runs = store.list_runs(root, wanted=at_head, enough=lambda found: fits(found[-1]))
     except store.StoreError as exc:
         return None, str(exc)
-    wanted = head_sha.lower()
-    fit = [
-        run
-        for run in runs
-        if run.state == store.STATE_COMPLETE
-        and run.dirty is False
-        and run.head_sha is not None
-        and run.head_sha.lower() == wanted
-        and not store.is_future_dated(run)
-        and not store.is_undatable(run)
-        and _matches_repo(run, repo_names)
-    ]
+    fit = [run for run in runs if fits(run)]
     if not fit:
         return None, f"no complete clean-tree run at head {head_sha} was found in the test-report store"
     return fit[-1], None

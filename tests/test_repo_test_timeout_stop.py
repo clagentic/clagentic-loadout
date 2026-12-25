@@ -13,7 +13,15 @@ import time
 from pathlib import Path
 
 import pytest
-from _repo_test_support import make_repo, pid_is_gone, wait_for_file, write_run, write_unfinished_run
+from _repo_test_support import (
+    make_repo,
+    pid_is_gone,
+    start_waiter,
+    wait_for_file,
+    waiting_for,
+    write_run,
+    write_unfinished_run,
+)
 
 from clagentic_loadout.repo_test import exits, liveness, stop_cmd, store
 from clagentic_loadout.repo_test.spec import (
@@ -235,6 +243,34 @@ def test_a_run_queued_behind_another_says_so_and_stop_ends_it_without_touching_t
     finally:
         _end_run(holder["run_id"])
         _end_run(waiter["run_id"])
+
+
+# (seconds the waiter is given, whether the queued run is stopped, exit code, state printed)
+@pytest.mark.parametrize(
+    ("seconds", "stopped", "code", "state"),
+    [(_WAIT, True, exits.EXIT_OK, store.STATE_STOPPED), (1.0, False, exits.EXIT_STILL_RUNNING, store.STATE_RUNNING)],
+    ids=["stopped-before-it-starts", "limit-passes-in-the-queue"],
+)
+def test_wait_latest_follows_a_queued_run(
+    tmp_path: Path, reports: Path, seconds: float, stopped: bool, code: int, state: str
+) -> None:
+    holder, waiter, _ = _queued_behind_a_holder(tmp_path)
+    write_run(reports, "20260101T000000Z-10", repo_path=str((tmp_path / "repo").resolve()))
+    report = start_waiter(tmp_path / "repo", seconds)
+    try:
+        assert waiting_for(report) == waiter["run_id"]
+        if stopped:
+            _cli("stop", waiter["run_id"])
+        out, err = report.communicate(timeout=60)
+    finally:
+        report.kill()
+        _end_run(holder["run_id"])
+        _end_run(waiter["run_id"])
+
+    summary = json.loads(out)
+    assert (report.returncode, summary["run_id"], summary["state"]) == (code, waiter["run_id"], state)
+    if not stopped:
+        assert f"run {waiter['run_id']} is running; phase queued" in err
 
 
 def test_a_run_killed_while_queued_reads_interrupted_with_no_command_and_its_scratch_is_reaped(

@@ -50,7 +50,7 @@ import re
 import shutil
 import stat
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -775,12 +775,35 @@ def load_run(
     return RunRecord(run_id=run_id, result=result, provenance=provenance)
 
 
-def list_runs(root: Path, *, include_unfinished: bool = False) -> list[RunRecord]:
+def _passes(root: Path, run_id: str, wanted: Callable[[RunRecord], bool]) -> bool:
+    """Whether *wanted* accepts the run on its provenance alone. A missing one reads
+    as empty; one that cannot be read passes nothing."""
+    path = root / run_id / PROVENANCE_FILE
+    try:
+        provenance = _read_json_object(path, run_id) if path.is_file() else {}
+    except (OSError, StoreError):
+        return False
+    return wanted(RunRecord(run_id, {}, provenance))
+
+
+def list_runs(
+    root: Path,
+    *,
+    include_unfinished: bool = False,
+    wanted: Callable[[RunRecord], bool] | None = None,
+    enough: Callable[[list[RunRecord]], bool] | None = None,
+    now: datetime | None = None,
+) -> list[RunRecord]:
     """Every finished, readable run under *root*, oldest first. Entries that are
     not run directories, are unfinished, or cannot be read are skipped. With
     *include_unfinished*, a detached run still running or interrupted is listed
     too, and nothing is written for it. Raises StoreError when *root* itself is
-    missing or unreadable."""
+    missing or unreadable.
+
+    Runs are read newest id first, and two arguments keep that short. *wanted*
+    sees a record holding only the provenance, and a run it rejects is read no
+    further. *enough* sees the runs kept so far, newest first; once it is true,
+    only runs whose id is future-dated or cannot be dated are still read."""
     try:
         if not root.is_dir():
             raise StoreError(f"reports root {str(root)!r} does not exist (no test run has been recorded)")
@@ -791,14 +814,22 @@ def list_runs(root: Path, *, include_unfinished: bool = False) -> list[RunRecord
     except OSError as exc:
         raise StoreError(f"cannot read reports root {str(root)!r}: {exc}") from exc
     runs: list[RunRecord] = []
-    for name in names:
+    done = False
+    for name in reversed(names):
+        if done:
+            by_id = RunRecord(name, {}, {})
+            if not (is_undatable(by_id) or is_future_dated(by_id, now)):
+                continue
+        if wanted is not None and not _passes(root, name, wanted):
+            continue
         try:
             runs.append(
                 load_run(root, name, include_unfinished=include_unfinished, persist_interrupted=False)
             )
         except StoreError:
             continue
-    return runs
+        done = done or (enough is not None and enough(runs))
+    return runs[::-1]
 
 
 __all__ = [

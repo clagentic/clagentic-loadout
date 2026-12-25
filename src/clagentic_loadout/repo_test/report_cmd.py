@@ -10,8 +10,8 @@ see ``repo_test.store``).
 Selecting a run:
 
   * ``<run-id>`` is untrusted input and must match the run id grammar.
-  * ``latest`` is the newest finished run (never an interrupted, timed-out or stopped
-    one), or an exit 79 refusal naming the
+  * ``latest`` is the newest finished run by run id (never an interrupted, timed-out
+    or stopped one; with ``--wait``, a run still running or queued counts too), or an exit 79 refusal naming the
     running run when the repository has only runs still in progress;
     ``--repo`` narrows it to one
     repository (a path, the repository's name, or its remote URL). Without
@@ -156,6 +156,38 @@ def _scoped_runs(
     return runs, None
 
 
+def _read_runs(
+    root: Path,
+    repo: str | None,
+    cwd: Path | None,
+    enough: Callable[[list[RunRecord]], bool],
+    counts: Callable[[RunRecord], bool],
+    now: datetime | None,
+) -> list[RunRecord]:
+    """The recorded runs an answer needs, oldest first. With a scope (*repo*, or the
+    git work tree holding *cwd*) reading stops once *enough*; without one, every run
+    is read, since the refusal outside a git work tree names every repository.
+    *counts* says which runs make the store non-empty for the work tree's scope."""
+    top = toplevel(cwd) if repo is None and cwd is not None else None
+    if repo is None and top is None:
+        return store.list_runs(root, include_unfinished=True)
+    runs = store.list_runs(
+        root,
+        include_unfinished=True,
+        wanted=lambda run: run.repo.get("path") == top if repo is None else repo_matches(run.repo, repo),
+        enough=enough,
+        now=now,
+    )
+    if repo is None and not any(counts(run) for run in runs):
+        # The scoped note and refusal depend on whether anything else is on record.
+        runs += store.list_runs(root, include_unfinished=True, enough=lambda found: counts(found[-1]))
+    return runs
+
+
+def _has_result_to_give(run: RunRecord) -> bool:
+    return run.state not in store.NO_RESULT_STATES
+
+
 def _load_runs(
     root: Path,
     repo: str | None,
@@ -163,15 +195,29 @@ def _load_runs(
     note: Callable[[str], None] | None,
     *,
     name_running: bool = True,
+    following: bool = False,
+    sha: str | None = None,
+    now: datetime | None = None,
 ) -> list[RunRecord]:
+    """The finished runs of the scope, and the running ones too when *following*."""
+
+    def answers(found: list[RunRecord]) -> bool:
+        run = found[-1]
+        if not _has_result_to_give(run) or date_mark(run, now) is not None:
+            return False
+        if run.state == store.STATE_RUNNING and not following:
+            return False
+        # A prefix is never enough: an ambiguous one is refused.
+        return sha is None or (run.head_sha == sha.lower() and run.dirty is False)
+
     try:
-        runs = store.list_runs(root, include_unfinished=True)
+        runs = _read_runs(root, repo, cwd, answers, _has_result_to_give, now)
     except StoreError as exc:
         raise ReportRefused(str(exc), exits.EXIT_NO_RUNS) from exc
     # An interrupted, timed-out, not-started or stopped run ended without a result, so it is never
     # the answer to `latest` or `--sha`; it is read by its run id.
-    runs = [run for run in runs if run.state not in store.NO_RESULT_STATES]
-    finished = [run for run in runs if run.state != store.STATE_RUNNING]
+    runs = [run for run in runs if _has_result_to_give(run)]
+    finished = [run for run in runs if following or run.state != store.STATE_RUNNING]
     running = [run for run in runs if run.state == store.STATE_RUNNING]
     top: str | None = None
     if repo is not None:
@@ -214,11 +260,13 @@ def select_run(
     cwd: Path | None = None,
     note: Callable[[str], None] | None = None,
     now: datetime | None = None,
+    following: bool = False,
 ) -> RunRecord:
     """The run *target* names, subject to *repo* and *sha*. With an explicit run id,
     *repo* is an assertion about that run. For ``latest`` without *repo*, *cwd*
     scopes the choice (see ``_scoped_runs``) and *note* receives what it did. *now*
-    is the reader's clock, injectable for tests."""
+    is the reader's clock, injectable for tests. With *following*, ``latest`` may
+    also answer a run still running or queued."""
     if target != LATEST:
         if sha is not None:
             raise ReportRefused(
@@ -238,7 +286,9 @@ def select_run(
         if note is not None and message is not None:
             note(message)
         return run
-    all_runs = _load_runs(root, repo, cwd, note, name_running=sha is None)
+    all_runs = _load_runs(
+        root, repo, cwd, note, name_running=sha is None, following=following, sha=sha, now=now
+    )
     runs, future, undatable = _split_future(all_runs, now, note)
     if sha is None:
         if not runs:
@@ -434,7 +484,7 @@ def list_of(
     (running, interrupted, unrunnable, future-dated, undatable); a run whose date
     is unfit has ``date_mark`` set instead of being left out. Writes nothing."""
     try:
-        runs = store.list_runs(root, include_unfinished=True)
+        runs = _read_runs(root, repo, cwd, lambda found: len(found) >= limit, lambda run: True, now)
     except StoreError as exc:
         raise ReportRefused(str(exc), exits.EXIT_NO_RUNS) from exc
     if repo is not None:
