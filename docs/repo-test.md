@@ -751,6 +751,27 @@ link) with the `loadout-run-` prefix, owned by the reader; a directory already g
 removed. Otherwise `removed` is false and `problem` says why. A run that recorded no scratch has no
 `scratch` field.
 
+A scratch directory that nothing removed, whether or not anybody reads its run, is swept up later.
+A test run, and a push verification before its first sandboxed check, first looks at the
+`loadout-run-*` directories in the temp location and removes those that are all of: a real directory
+(not a link) owned by the caller, unchanged itself for 24 hours, and used by no live process. A
+process uses a directory when its working directory, root or an open file is in it, or its
+environment or mount table names it. When the process table cannot be read, nothing is removed.
+
+A directory is renamed to end in `.sweep` before it is emptied, and one so named is taken again
+without waiting 24 hours. The sweep has a bound of 10 seconds of its own, outside the run's and the
+check's timeout; deletion runs in a child process that ends at that bound, and what is left waits for
+the next start. When there was something old or half deleted, one line says how many were removed and
+how many kept, and why (`in use`, `time bound`, `could not be removed`, `processes cannot be
+listed`): in the `scratch_sweep` field of a run record, or on standard error of a push.
+
+Known limits of the sweep:
+
+- A process that cannot be read keeps no directory by itself. One that uses a directory which no
+  readable process uses, and which was unchanged for 24 hours, is not seen.
+- A process in another PID namespace that shares the temp location is not seen.
+- Nothing is swept on a host where no run or push verification starts.
+
 `--summary` of a running, interrupted, timed-out or stopped run prints that state and exits `0`.
 `--failing-ids`, `--failures`, `--collected-ids` and `--diff` of a running run exit `79` and name the state; of an
 interrupted, timed-out or stopped run they exit `78`, like an unrunnable run. `latest` and `--sha`

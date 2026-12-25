@@ -25,6 +25,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from clagentic_loadout import scratch_sweep
 from clagentic_loadout.bounded_capture import (
     TailBuffer,
     join_capture,
@@ -305,8 +306,15 @@ def run_verifications(
     a build), and a refused push does not need the rest of the transcript.
     """
     results: list[VerifyResult] = []
+    swept = False
     for entry in entries:
         known = precomputed.get(entry.name) if precomputed else None
+        # Once, before the first entry sandboxed here, outside every entry's timeout.
+        if not swept and known is None and not is_gate_verb(entry.argv):
+            swept = True
+            line = scratch_sweep.sweep()
+            if line is not None:
+                print(f"push: {line}", file=sys.stderr, flush=True)
         result = known if known is not None else run_verify_entry(entry, cwd)
         results.append(result)
         if not result.passed:

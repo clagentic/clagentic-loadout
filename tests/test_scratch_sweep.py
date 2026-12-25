@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import signal
 import subprocess
@@ -14,8 +15,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
+from _repo_test_support import make_repo, profile_text
 
 from clagentic_loadout import child_sandbox, scratch_sweep
+from clagentic_loadout.push import verb as push_verb
+from clagentic_loadout.repo_test import exits, store
+from clagentic_loadout.repo_test.verb import main
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 PREFIX = child_sandbox.WORK_DIR_PREFIX
@@ -353,3 +359,109 @@ scratch_sweep.sweep()
 
     assert scratch_sweep.sweep() == "scratch sweep: removed 1, kept 0"
     assert list(base.iterdir()) == []
+
+
+# -- through the two entry points, with the real sandbox -----------------------
+
+_ENTRIES = ["test run", "push verification"]
+_KINDS = [
+    "complete", "failed", "timed-out", "stopped", "killed-with-command-record",
+    "killed-without-command-record", "sigterm-result-written", "push-no-run-record",
+]
+
+
+@pytest.fixture
+def reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "reports"
+    monkeypatch.setenv(store.REPORTS_DIR_ENV_VAR, str(root))
+    # A detached supervisor takes its user config root, and its output root, from HOME.
+    (tmp_path / "home").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(SRC), os.environ["PYTHONPATH"]]))
+    return root
+
+
+def _enter(
+    entry: str, root: Path, capsys: pytest.CaptureFixture[str], *, sleep: float = 0, timeout: int = 60
+) -> str | None:
+    """One passing test run or push verification whose command sleeps *sleep*
+    seconds; returns the sweep's line, or None when there is none."""
+    repo = make_repo(root)
+    if entry == "test run":
+        source = (repo / "runner.py").read_text()
+        (repo / "runner.py").write_text(f"import time\ntime.sleep({sleep})\n{source}")
+        code = main(["run", "full", "--repo-root", str(repo), "--timeout", str(timeout)])
+        summary = json.loads(capsys.readouterr().out)
+        assert (code, summary["state"]) == (exits.EXIT_OK, "complete"), summary["problem"]
+        assert summary["counts"] == {"collected": 3, "passed": 2, "failed": 0, "skipped": 1}
+        reports = Path(os.environ[store.REPORTS_DIR_ENV_VAR])
+        record = json.loads((reports / summary["run_id"] / store.RESULT_FILE).read_text())
+        assert record.get("scratch_sweep") == summary.get("scratch_sweep")
+        return record.get("scratch_sweep")
+    check = {"name": "unit", "argv": [sys.executable, "-c", f"import time; time.sleep({sleep})"]}
+    config = repo / ".clagentic" / "loadout" / "config.yaml"
+    config.write_text(yaml.safe_dump({"push": {"verify": [{**check, "timeout_seconds": timeout}]}}))
+    section = push_verb._run_verification(repo, body=None, skip=False)
+    assert "**unit**: PASS" in section
+    lines = [line for line in capsys.readouterr().err.splitlines() if "scratch sweep" in line]
+    assert len(lines) <= 1
+    return lines[0].removeprefix("push: ") if lines else None
+
+
+@pytest.mark.real_child_sandbox
+@pytest.mark.parametrize("entry", _ENTRIES)
+def test_an_entry_point_with_nothing_old_writes_nothing(
+    tmp_path: Path, reports: Path, capsys: pytest.CaptureFixture[str], entry: str
+) -> None:
+    assert _enter(entry, tmp_path / "repo", capsys) is None
+
+
+@pytest.mark.real_child_sandbox
+@pytest.mark.parametrize("entry", _ENTRIES)
+def test_an_entry_point_removes_what_ended_runs_left_and_keeps_a_run_at_work(
+    tmp_path: Path, base: Path, reports: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, processes_ended: None, entry: str
+) -> None:
+    # A real detached run at work, in another checkout.
+    sleeper = [sys.executable, "-c", "import time; time.sleep(120)", "{junit}"]
+    working = make_repo(tmp_path / "working", profile=profile_text(full=sleeper))
+    assert main(["run", "full", "--repo-root", str(working), "--detach"]) == exits.EXIT_OK
+    run_dir = reports / json.loads(capsys.readouterr().out)["run_id"]
+    _wait(lambda: (run_dir / store.COMMAND_FILE).exists())
+    at_work = Path(json.loads((run_dir / store.SCRATCH_FILE).read_text())["path"])
+    supervisor = json.loads((run_dir / store.PROVENANCE_FILE).read_text())[store.PROCESS_KEY]["pid"]
+    try:
+        # The sweep reads no record, so what a kind of run left is a directory.
+        left = [_dir(base, kind, "junit.xml") for kind in _KINDS]
+        _age(monkeypatch)
+
+        line = _enter(entry, tmp_path / "first", capsys)
+
+        assert line == f"scratch sweep: removed {len(_KINDS)}, kept 1 (in use 1)"
+        assert not any(path.exists() for path in left) and at_work.is_dir()
+    finally:
+        # A supervisor killed outright leaves its directory, with its command record.
+        os.kill(supervisor, signal.SIGKILL)
+    _wait(lambda: not _using(at_work))
+
+    assert _enter(entry, tmp_path / "second", capsys) == "scratch sweep: removed 1, kept 0"
+    assert not at_work.exists()
+
+
+@pytest.mark.real_child_sandbox
+@pytest.mark.parametrize("entry", _ENTRIES)
+def test_the_sweep_does_not_count_toward_the_commands_timeout(
+    tmp_path: Path, base: Path, reports: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    large = _dir(base, "large", "a", "b", "c")
+    _age(monkeypatch)
+    monkeypatch.setattr(scratch_sweep, "SWEEP_SECONDS", 4.0)
+    monkeypatch.setattr(scratch_sweep, "_DELETE", _SLOW + scratch_sweep._DELETE)
+
+    # The sweep takes its 4 seconds and the command 3, within a timeout of 6.
+    line = _enter(entry, tmp_path / "repo", capsys, sleep=3, timeout=6)
+
+    assert line == "scratch sweep: removed 0, kept 1 (time bound 1)"
+    assert _using(base) == []
+    assert len(list(Path(f"{large}{scratch_sweep.MARK}").iterdir())) == 2
