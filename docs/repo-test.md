@@ -449,7 +449,10 @@ below).
 
 - **Choosing the run.** `RUN_ID` (default `latest`) is untrusted input and must match the run
   id grammar before it touches a path; it is resolved directly under the reports root, and a
-  run directory that is a symlink is refused. `latest` is the newest finished run.
+  run directory that is a symlink is refused. `latest` is the newest finished run by run id,
+  so a run that waited in a queue is ordered by when it was made, not by when it started. A
+  skipped run older than the answer is named only when its run id is what makes it unfit: one
+  whose recorded start alone is later than now, or unreadable, is not named.
   `--repo` narrows `latest` to one repository, by path, name, `owner/name` or remote URL.
   Records written before the provenance schema moved to version 2 hold `remote_url` text
   instead of `remote` parts, and version 2 records have no `port`; schemas 1, 2 and 3 stay
@@ -539,6 +542,11 @@ the record of an interrupted run) and prints one JSON object per line, newest ru
 most `N` runs (default 20). Each object has `run_id`, `state`, `mode`, `tier`, `head_sha`,
 `dirty`, `started_at`, `finished_at`, `command_exit_code`, `counts` (null until a run is
 complete) and `date_mark`.
+
+With `--repo`, or inside a git work tree, `list`, `latest` and `--sha` with a full SHA read the
+runs newest id first and stop at the answer. The run id does not say which repository a run is
+of, so a repository with few or no recent runs is still searched far back. Outside a git work
+tree without `--repo`, every run is read.
 
 Unlike `latest`, it lists every state: `complete`, `unrunnable`, `timed_out`, `not_started`, and for a detached
 run `running`, `interrupted` and `stopped`. A run dated later than now, or whose date cannot be read, is not
@@ -787,6 +795,15 @@ have printed without `--wait`. It exits `79` only when the run is still running 
 the wait; any other exit code is the one `test report` gives without `--wait`. `SECONDS` is a
 number of zero or more, and is capped only by the caller; for an agent whose tool calls are
 limited, use less than 600.
+
+`test report latest --wait SECONDS`, without `--sha`, takes at the call the newest run of the
+repository that is finished, running or queued, and prints `waiting for run <run-id>` on stderr.
+It then follows that run by its id: a run that starts later changes nothing, and it is printed
+however it ended, a queued run stopped before it started included. The limit covers the time in
+the queue; when it passes, the state of the run waited for is printed with exit `79`, and the
+line on stderr starts by saying it is still running. Somebody else's run in the same repository can be
+the newest, so give the run id to wait for a particular run. Outside a git work tree without
+`--repo`, finished, running and queued runs of more than one repository are refused (exit `78`).
 
 ### Agent recipe
 

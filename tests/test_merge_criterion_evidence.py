@@ -127,6 +127,26 @@ CASES = {
         [_ac("ac-1", tests=["t.a::passes"], run=NEWER)], [(OLDER, GOOD), (NEWER, dict(GOOD, dirty=True))],
         "sealed", [f"ac-1: not shown (run {NEWER} was not taken on a clean tree)"], [],
     ),
+    "a newer failed run at the head decides over an older passing one": (
+        [PASSES], [(OLDER, GOOD), (NEWER, dict(GOOD, junit_body=(
+            '<testcase classname="t.a" name="passes"><failure message="x"/></testcase>')))],
+        "sealed", ["ac-1: not shown (t.a::passes failed)"], [],
+    ),
+    "a run still going is no evidence": (
+        [PASSES], [(OLDER, dict(GOOD, finished=False))], "sealed",
+        [f"ac-1: not shown ({NO_HEAD_RUN})"], [HEAD],
+    ),
+    "newer unfit runs in front of an older fit one are passed over": (
+        [PASSES],
+        [(OLDER, GOOD), (NEWER, dict(GOOD, dirty=True)),
+         ("20260103T000000Z-3", dict(GOOD, finished=False)),
+         ("20260104T000000Z-4", dict(GOOD, state="unrunnable")),
+         ("20260105T000000Z-5", dict(GOOD, state="stopped")),
+         ("20260106T000000Z-6", dict(GOOD, remote={**REMOTE, "name": "other-repo"}, repo_path="/repos/other")),
+         ("20260107T000000Z-7", dict(GOOD, head_sha=OTHER_HEAD)),
+         ("29990101T000000Z-8", GOOD), ("20261301T000000Z-9", GOOD)],
+        "sealed", ["ac-1: shown (t.a::passes passed)"], [],
+    ),
     "a spec that is not in the store is a note and a line": (
         [PASSES], [(OLDER, GOOD)], "missing",
         ["not computed: no sealed spec could be read"], ["was not read"],

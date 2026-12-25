@@ -59,7 +59,7 @@ _EXIT_CODES_TEXT = (
     "74 run could not be recorded, 75 no reports root or no matching run, 76 bad or unknown "
     "run id, 77 no run for --sha, 78 refused (not the expected repository or commit, a repository "
     "to scope `latest` to is ambiguous, different repositories, unlike tiers, or a run without results), "
-    "79 report: the run is still running (--wait timed out, or `latest` found only a running run). "
+    "79 report: the run is still running (--wait timed out, or `latest` without --wait found only a running run). "
     "`run` exits 73 when the command timed out (the run reads timed_out) or when its wait for a lock "
     "passed the lock wait budget so nothing ran (the run reads not_started). `stop` exits 0 when the run "
     "was stopped or was already not running, 76 for a bad or unknown run id, 78 when the run is "
@@ -200,7 +200,9 @@ def _report_parser() -> argparse.ArgumentParser:
         type=_seconds,
         default=None,
         help="Wait up to this many seconds for the run to end (complete, unrunnable, "
-        "interrupted, timed_out, not_started or stopped) before printing. Exit 79 when it is still running after that.",
+        "interrupted, timed_out, not_started or stopped) before printing. Exit 79 when it is still running after that. "
+        "With `latest` and without --sha, the run is the newest one finished, running or queued at the call; "
+        "its id is printed to stderr first. Give the run id to wait for a particular run.",
     )
     shape = report.add_mutually_exclusive_group()
     shape.add_argument("--summary", action="store_true", help="Print the run summary (default).")
@@ -453,42 +455,30 @@ def _scoping_cwd(args: argparse.Namespace) -> Path | None:
         return None
 
 
-def _select_waiting(
-    args: argparse.Namespace,
-    root: Path,
-    deadline: float | None,
-    note: Callable[[str], None] | None,
-) -> RunRecord:
-    """Select the run to report. With --wait, `latest` that finds only a running
-    run keeps waiting until *deadline* and then refuses with that run named."""
-    while True:
-        try:
-            return report_cmd.select_run(
-                root, args.run_id, repo=args.repo, sha=args.sha, cwd=_scoping_cwd(args), note=note
-            )
-        except ReportRefused as exc:
-            remaining = None if deadline is None else deadline - time.monotonic()
-            if exc.code != exits.EXIT_STILL_RUNNING or remaining is None or remaining <= 0:
-                raise
-            time.sleep(min(_WAIT_POLL_SECONDS, remaining))
-            note = None
-
-
 def _report(args: argparse.Namespace) -> int:
     root = store.reports_root()
 
     def note(text: str) -> None:
         print(f"{_PROG}: {text}", file=sys.stderr)
 
+    def select(note: Callable[[str], None] | None, following: bool = False) -> RunRecord:
+        return report_cmd.select_run(
+            root, args.run_id, repo=args.repo, sha=args.sha, cwd=_scoping_cwd(args), note=note, following=following
+        )
+
     deadline = None if args.wait is None else time.monotonic() + args.wait
     try:
-        run = _select_waiting(args, root, deadline, note)
+        if deadline is not None and args.run_id == LATEST and args.sha is None:
+            # Settled once: from here the run is followed by its id, whatever starts later.
+            args.run_id = select(note, following=True).run_id
+            print(f"{_PROG}: waiting for run {args.run_id}", file=sys.stderr, flush=True)
+        run = select(note)
         while deadline is not None and not report_cmd.is_terminal(run):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
             time.sleep(min(_WAIT_POLL_SECONDS, remaining))
-            run = _select_waiting(args, root, deadline, None)
+            run = select(None)
         if args.diff is not None:
             base = report_cmd.load_base_run(root, args.diff, note=note)
             _print_json(
