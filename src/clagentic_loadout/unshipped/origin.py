@@ -123,8 +123,14 @@ def _read_local_refs(path: str) -> RemoteRefs:
         own = (directory.resolve(), (directory / ".git").resolve())
         if git_dir not in own and not (directory / ".git").is_file():
             raise OriginError(unreadable)
-        listed = repository.read("for-each-ref", "--format=%(refname)%09%(objectname)")
-        refs = dict(line.split("\t", 1) for line in listed.splitlines())
+        listed = repository.read("for-each-ref", "--format=%(refname)%09%(objectname)%09%(*objectname)")
+        refs = {}
+        for line in listed.splitlines():
+            ref, value, peeled = line.split("\t")
+            refs[ref] = value
+            # An annotated tag: a checkout may hold its commit and not the tag.
+            if peeled:
+                refs[f"{ref}^{{}}"] = peeled
         default = ""
         if repository.status("rev-parse", "--verify", "--quiet", "HEAD") == 0:
             refs["HEAD"] = repository.read("rev-parse", "--verify", "HEAD").strip()

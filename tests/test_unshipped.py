@@ -18,11 +18,12 @@ import pytest
 import yaml
 
 from clagentic_loadout.merge.verdict import build_verdict_block
+from clagentic_loadout.push.git_push import git_ls_remote_with_token
 from clagentic_loadout.transport.attestation import SOURCE_CONFIGURED, Identity
 from clagentic_loadout.unshipped import installed, verb
 from clagentic_loadout.unshipped.exits import EXIT_CONFIG, EXIT_OK, EXIT_USAGE
 from clagentic_loadout.unshipped.host import list_open_pulls
-from clagentic_loadout.unshipped.origin import list_remote_refs
+from clagentic_loadout.unshipped.origin import list_remote_refs, parse_ls_remote
 from tests._merge_support import RecordingTokenProvider, json_resp
 
 FORGE = "https://git.example.com"
@@ -403,6 +404,20 @@ def test_a_local_origin_is_read_without_starting_upload_pack(world: World, capsy
     assert [e["head"] for e in repo["never_pushed"]["entries"]] == [head]
     assert "upload-pack" not in trace.read_text()
     assert not marker.exists(), marker.read_text()
+
+
+def test_a_local_origin_reads_the_refs_that_ls_remote_lists(world: World) -> None:
+    world.branch("side", ("a", "a\n"))
+    git(world.work, "tag", "-a", "v1", "-m", "v1", "side")
+    git(world.work, "push", "origin", "side", "side:refs/pull/7/head", "v1")
+    empty = world.root / "empty.git"
+    git(world.root, "init", "--bare", str(empty))
+
+    listed = parse_ls_remote(git_ls_remote_with_token(str(world.bare), None, None, empty).stdout)
+
+    assert {"HEAD", "refs/heads/side", "refs/pull/7/head", "refs/tags/v1^{}"} <= set(listed.refs)
+    assert listed.default_branch == "main"
+    assert list_remote_refs(str(world.bare), lambda: None) == listed
 
 
 # -- not installed -----------------------------------------------------------
