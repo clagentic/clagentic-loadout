@@ -35,6 +35,7 @@ CONFORMANT_TITLES = [
     "build: bump dependency",
     "ci: adjust pipeline",
     "chore: routine maintenance",
+    "style(test): indent a table",
 ]
 
 NON_CONFORMANT_TITLES = [
@@ -43,6 +44,7 @@ NON_CONFORMANT_TITLES = [
     "feat:no space after colon",
     "feat:",
     "randomtype: bad type token",
+    "styles: x",
     "feat(lr-273d)(lr-7a6e): two parenthesised scopes",  # PR #35 repro
 ]
 

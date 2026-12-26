@@ -16,8 +16,8 @@ of whether the PR-open-time check ran, was bypassed, or the title was
 changed after open.
 
 Grammar:
-    ^(feat|fix|docs|refactor|perf|test|build|ci|chore)(\\([^)]+\\))?!?: .+
-  - type  in feat|fix|docs|refactor|perf|test|build|ci|chore
+    ^(<type>)(\\([^)]+\\))?!?: .+
+  - type  one of CONVENTIONAL_TYPES
   - scope = optional parenthesised subsystem, e.g. (lr-1234)
   - !     = optional breaking-change marker (may appear before the colon)
   - ': '  = required colon + space separator
@@ -35,9 +35,13 @@ import re
 
 from clagentic_loadout.merge.errors import TitleInvalidError
 
+#: The valid commit types, "|"-separated: the one list the grammar and every
+#: refusal message that states it read.
+CONVENTIONAL_TYPES = "feat|fix|docs|refactor|perf|test|build|ci|chore|style"
+
 #: Compiled Conventional Commits grammar regex.
 CONVENTIONAL_COMMITS_RE = re.compile(
-    r"^(feat|fix|docs|refactor|perf|test|build|ci|chore)(\([^)]+\))?!?: .+",
+    rf"^({CONVENTIONAL_TYPES})(\([^)]+\))?!?: .+",
     re.DOTALL,
 )
 
@@ -64,7 +68,7 @@ def _format_title_error(title: str, *, pr_number: int | None, owner: str, repo: 
         f"non-conformant title: {title!r}\n"
         f"Expected Conventional Commits grammar:\n"
         f"  <type>(<scope>)!?: <description>\n"
-        f"  type in feat|fix|docs|refactor|perf|test|build|ci|chore\n"
+        f"  type in {CONVENTIONAL_TYPES}\n"
         f"  scope = optional parenthesised subsystem (e.g. '(auth)')\n"
         f"  !     = optional breaking-change marker before the colon\n"
         f"  description = at least one character after ': '\n"
@@ -107,4 +111,4 @@ def check_pr_title(
     raise TitleInvalidError(_format_title_error(title, pr_number=pr_number, owner=owner, repo=repo))
 
 
-__all__ = ["CONVENTIONAL_COMMITS_RE", "check_pr_title", "is_conventional_title"]
+__all__ = ["CONVENTIONAL_COMMITS_RE", "CONVENTIONAL_TYPES", "check_pr_title", "is_conventional_title"]

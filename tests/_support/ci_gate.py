@@ -159,7 +159,7 @@ def github_ci_opener(
             window = runs[(page - 1) * size : page * size]
             return json_resp(200, {"total_count": len(runs), "check_runs": window})
         if method == "GET" and "/compare/" in path:
-            return json_resp(200, {"commits": [], "ahead_by": 0})
+            return json_resp(200, {"commits": [], "total_commits": 0, "ahead_by": 0})
         if method == "GET" and "/branches/" in path:
             return branch_tip_response(pr_info, None, 200, path)
         if method == "GET" and "/pulls/" in path:
