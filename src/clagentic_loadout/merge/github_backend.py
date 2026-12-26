@@ -68,6 +68,7 @@ from clagentic_loadout.merge.ci_payload import (
     parse_github_combined_status,
 )
 from clagentic_loadout.merge.ci_status import CheckRun, CiStatusResult
+from clagentic_loadout.merge.commit_subjects import is_commit_count, require_every_commit
 from clagentic_loadout.merge.errors import (
     GateFactUnavailableError,
     MergeExecutionError,
@@ -505,6 +506,13 @@ def _first_line(message: str) -> str:
     return message.split("\n", 1)[0]
 
 
+#: Commits asked for per compare page. Without paging parameters GitHub's
+#: compare answers with at most 250 commits; with per_page/page it walks the
+#: whole range.
+#: https://docs.github.com/rest/commits/commits#compare-two-commits
+_COMPARE_PAGE_SIZE = 100
+
+
 def fetch_branch_commit_subjects(
     owner: str,
     repo: str,
@@ -532,36 +540,46 @@ def fetch_branch_commit_subjects(
     Raises merge.errors.GateFactUnavailableError on any non-200 response,
     network failure, or a response body whose 'commits' field is not a
     list — mirrors every other gate-fact fetcher in this module: an
-    unreadable gate fact can never be treated as a passing gate.
+    unreadable gate fact can never be treated as a passing gate. The pages are
+    walked until total_commits distinct commits are read; a page that adds
+    none ends the walk, and a short or uncounted list raises.
     """
     url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/compare/{base_branch}...{head_sha}"
-    try:
-        status, body = _github_request("GET", url, token, opener=opener)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise GateFactUnavailableError(
-            f"cannot read branch commit subjects for {owner}/{repo} "
-            f"(compare {base_branch}...{head_sha}): {exc}"
-        ) from exc
-    if status != 200:
-        raise GateFactUnavailableError(
-            f"cannot read branch commit subjects for {owner}/{repo} "
-            f"(compare {base_branch}...{head_sha}): HTTP {status}"
-        )
-    commits = body.get("commits") if isinstance(body, dict) else None
-    if not isinstance(commits, list):
-        raise GateFactUnavailableError(
-            f"compare API returned a non-list 'commits' field for "
-            f"{owner}/{repo} (compare {base_branch}...{head_sha})."
-        )
-    result: list[tuple[str, str]] = []
-    for entry in commits:
-        if not isinstance(entry, dict):
-            continue
-        sha = entry.get("sha", "")
-        commit_obj = entry.get("commit", {})
-        message = commit_obj.get("message", "") if isinstance(commit_obj, dict) else ""
-        result.append((sha, _first_line(message)))
-    return result
+    where = f"{owner}/{repo} (compare {base_branch}...{head_sha})"
+    subjects: dict[str, str] = {}
+    total: object = None
+    page = 1
+    while True:
+        page_url = f"{url}?per_page={_COMPARE_PAGE_SIZE}&page={page}"
+        try:
+            status, body = _github_request("GET", page_url, token, opener=opener)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise GateFactUnavailableError(
+                f"cannot read branch commit subjects for {where}: {exc}"
+            ) from exc
+        if status != 200:
+            raise GateFactUnavailableError(
+                f"cannot read branch commit subjects for {where}: HTTP {status}"
+            )
+        commits = body.get("commits") if isinstance(body, dict) else None
+        if not isinstance(commits, list):
+            raise GateFactUnavailableError(
+                f"compare API returned a non-list 'commits' field for {where}."
+            )
+        if page == 1:
+            total = body.get("total_commits")
+        read_before = len(subjects)
+        for entry in commits:
+            if not isinstance(entry, dict) or not entry.get("sha"):
+                continue
+            commit_obj = entry.get("commit", {})
+            message = commit_obj.get("message", "") if isinstance(commit_obj, dict) else ""
+            subjects[entry["sha"]] = _first_line(message)
+        if not is_commit_count(total) or len(subjects) >= total or len(subjects) == read_before:
+            break
+        page += 1
+    require_every_commit(len(subjects), total, where=where)
+    return list(subjects.items())
 
 
 def merge_pr(

@@ -280,7 +280,7 @@ def _github_opener(
             return _json_resp(200, {"total_count": ci_run_total_count, "check_runs": runs})
         if method == "GET" and "/compare/" in url:
             # lr-835c57: see _forgejo_opener's identical rationale above.
-            return _json_resp(200, {"commits": [], "ahead_by": 0})
+            return _json_resp(200, {"commits": [], "total_commits": 0, "ahead_by": 0})
         if method == "GET" and "/branches/" in url:
             return branch_tip_response(pr_info, None, 200, url)
         if method == "GET" and "/pulls/" in url:

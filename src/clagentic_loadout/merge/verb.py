@@ -112,7 +112,11 @@ documented step ordering):
      value (squash/rebase rewrite the resulting commit subject FROM the
      already-gated PR title). BLOCKS, never rewrites history — a
      --skip-commit-check bypass mirrors --skip-title-check exactly (logged
-     when used). See that module's docstring for the full rationale.
+     when used). --accept-commit-subject SHA=REASON leaves the grammar check
+     out for single named commits only (never the task-id guard); each is named
+     with its reason in the output and the result. A commit list that is not
+     known to be complete is an unreadable gate fact. See that module's
+     docstring for the full rationale.
   8. CI-status gate (merge.ci_status, lr-afba CI-status-gate slice) — reads
      CI evidence at the PR's HEAD from the resolved backend: commit statuses
      AND, on GitHub, check-runs (GitHub Actions posts only check-runs, so a
@@ -1400,6 +1404,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         f"`loadout-merge` section for the full contract.",
     )
     parser.add_argument(
+        commit_subjects.ACCEPT_FLAG,
+        action="append",
+        default=None,
+        dest="accept_commit_subject",
+        metavar="SHA=REASON",
+        help="Accept the subject of one commit that cannot be changed, named by its "
+        "40-character id, with a one-line reason (everything after the first '='). "
+        "Repeatable. Every other commit is still checked, and the task-id guard "
+        "still sees the accepted ones. Each accepted commit is printed with its "
+        "subject and reason and carried in the result.",
+    )
+    parser.add_argument(
         "--skip-commit-check",
         action="store_true",
         default=False,
@@ -1691,6 +1707,7 @@ def _run(
         owner, repo = parse_owner_repo(args.repo)
     except RemoteResolutionError as exc:
         raise MergeUsageError(str(exc)) from exc
+    accepted_reasons = commit_subjects.parse_accepted_commit_subjects(args.accept_commit_subject)
 
     try:
         channel = resolve_channel(args.install_channel, flag_name="--install-channel")
@@ -2373,6 +2390,18 @@ def _run(
         )
     else:
         branch_commit_subjects = []
+    accepted_commits: list[dict[str, str]] = []
+    if args.merge_method == commit_subjects.REAL_MERGE_METHOD and not args.skip_commit_check:
+        accepted_commits, accept_notes = commit_subjects.select_accepted(
+            branch_commit_subjects, accepted_reasons
+        )
+    else:
+        accept_notes = [
+            f"{commit_subjects.ACCEPT_FLAG} {sha}: the commit check does not run"
+            for sha in accepted_reasons
+        ]
+    for note in accept_notes:
+        print(f"merge: NOTE -- {note}; nothing is accepted for it", file=sys.stderr)
     # TASK-ID GUARD (lr-4005f5, task_id_guard) -- an independent,
     # deployment-config-gated check layered on the SAME branch commit
     # subjects step 7b already fetched: no configured
@@ -2396,6 +2425,7 @@ def _run(
             merge_method=args.merge_method, skip=args.skip_commit_check,
             task_id_guard_pattern=task_id_guard_config.pattern,
             task_id_guard_mode=task_id_guard_config.mode,
+            accepted=accepted_reasons,
         )
     except CommitSubjectInvalidError as exc:
         _fail(str(exc), code=EXIT_COMMIT_SUBJECT_INVALID)
@@ -2403,6 +2433,13 @@ def _run(
         _fail(str(exc), code=EXIT_TASK_ID_GUARD_VIOLATION)
     for warning in guard_warnings:
         print(f"merge: WARNING -- {warning}", file=sys.stderr)
+    # Printed only once the gate passed, so a refusal names the offender alone.
+    accepted_lines = [
+        f"accepted commit subject {c['sha']} {c['subject']!r} -- reason: {c['reason']}"
+        for c in accepted_commits
+    ]
+    for accepted_line in accepted_lines:
+        print(f"merge: branch commit-subject gate -- {accepted_line}", file=sys.stderr)
 
     # 8. CI-status gate. An empty result (zero HEAD-scoped commit-status
     # entries) is an EXPLICIT PASS -- no-runner-by-design is a legitimate
@@ -2761,6 +2798,8 @@ def _run(
             print(f"merge: report-only -- {settled}")
         for unproven_line in unproven_drops:
             print(f"merge: report-only -- {unproven_line}")
+        for accepted_line in accepted_lines:
+            print(f"merge: report-only -- {accepted_line}")
         print(
             f"merge: report-only -- all gates PASSED; PR #{args.pr_number} in "
             f"{owner}/{repo} would be merged (method={args.merge_method!r}, "
@@ -2942,6 +2981,7 @@ def _run(
         **({"removed_undisposed": list(removed_notices.undisposed)} if removed_notices.undisposed else {}),
         **({"unproven_drops": list(unproven_drops)} if unproven_drops else {}),
         **({"settled_withheld": list(settled_withheld)} if settled_withheld else {}),
+        **({"accepted_commit_subjects": accepted_commits} if accepted_commits else {}),
         "install_channel": channel.name,
         "install_channel_source": channel.source,
         **({"install_channel_forced": True} if channel.forced else {}),

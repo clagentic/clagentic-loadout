@@ -41,6 +41,14 @@ grammar. is_conventional_title (merge.title_gate) is the SINGLE source of
 truth, imported and called unchanged here — a subject conforms iff the exact
 same CONVENTIONAL_COMMITS_RE the PR-title gate uses matches it.
 
+ACCEPTED COMMITS (--accept-commit-subject SHA=REASON): single commits whose
+subject cannot be changed are left out of the grammar check by full id, each
+with a reason. Every other commit is still checked, and the task-id guard still
+sees the accepted ones.
+
+EVERY COMMIT OR NONE: a backend that read fewer commits than the host counts
+says so through require_every_commit; a partly read list is never judged.
+
 BYPASS (mirrors --skip-title-check exactly): the caller passes skip=True
 (--skip-commit-check at the CLI layer) for an automation PR whose commits
 cannot be changed after the fact. Logging the bypass for audit is the
@@ -68,14 +76,87 @@ merge_pr merge_method today; this module never re-derives it.
 
 from __future__ import annotations
 
-from clagentic_loadout.merge.errors import CommitSubjectInvalidError
-from clagentic_loadout.merge.title_gate import is_conventional_title
+from collections.abc import Container, Mapping, Sequence
+
+from clagentic_loadout.merge.errors import (
+    CommitSubjectInvalidError,
+    GateFactUnavailableError,
+    MergeUsageError,
+)
+from clagentic_loadout.merge.title_gate import CONVENTIONAL_TYPES, is_conventional_title
+from clagentic_loadout.sha import FULL_SHA_RE
 from clagentic_loadout.task_id_guard import check_task_id_guard
 
 #: The one merge_method value this backstop actually gates on. Any other
 #: value (squash, rebase, or an integrator's own custom label) is a no-op --
 #: see this module's docstring, "SQUASH IS A NO-OP HERE".
 REAL_MERGE_METHOD = "merge"
+
+#: The option that names one commit whose subject is accepted as it is.
+ACCEPT_FLAG = "--accept-commit-subject"
+
+
+def parse_accepted_commit_subjects(values: Sequence[str] | None) -> dict[str, str]:
+    """``{commit id: reason}`` from the ``SHA=REASON`` values of ACCEPT_FLAG. The
+    reason is everything after the first '='. Raises MergeUsageError naming the
+    value when the id is not 40 lowercase hex characters, there is no '=', the
+    reason is blank or holds a line break, or an id is given twice."""
+    accepted: dict[str, str] = {}
+    for value in values or ():
+        sha, separator, reason = value.partition("=")
+        if not separator:
+            problem = "has no '='"
+        elif not FULL_SHA_RE.match(sha):
+            problem = "does not start with a 40-character lowercase hex commit id"
+        elif not reason.strip():
+            problem = "has an empty reason"
+        elif reason.splitlines() != [reason]:
+            problem = "has a line break in its reason"
+        elif sha in accepted:
+            problem = "names a commit already given"
+        else:
+            accepted[sha] = reason
+            continue
+        raise MergeUsageError(f"{ACCEPT_FLAG} {value!r} {problem}; expected SHA=REASON")
+    return accepted
+
+
+def select_accepted(
+    commit_subjects: Sequence[tuple[str, str]], accepted: Mapping[str, str]
+) -> tuple[list[dict[str, str]], list[str]]:
+    """The commits *accepted* actually lets through, in commit order, as
+    ``{sha, subject, reason}``, and one note for every name that does nothing
+    because it is not a commit of the pull request or its subject conforms."""
+    subjects = dict(commit_subjects)
+    used = [
+        {"sha": sha, "subject": subject, "reason": accepted[sha]}
+        for sha, subject in commit_subjects
+        if sha in accepted and not is_conventional_title(subject)
+    ]
+    notes = []
+    for sha in accepted:
+        if sha not in subjects:
+            notes.append(f"{ACCEPT_FLAG} {sha}: not a commit of this pull request")
+        elif is_conventional_title(subjects[sha]):
+            notes.append(f"{ACCEPT_FLAG} {sha}: its subject {subjects[sha]!r} is valid anyway")
+    return used, notes
+
+
+def is_commit_count(total: object) -> bool:
+    """True when a host's ``total_commits`` is a number that can be compared."""
+    return isinstance(total, int) and not isinstance(total, bool) and total >= 0
+
+
+def require_every_commit(read: int, total: object, *, where: str) -> None:
+    """Raise GateFactUnavailableError, with both numbers, unless the *read*
+    commits are all of the *total* the host counts."""
+    if is_commit_count(total) and read >= total:
+        return
+    raise GateFactUnavailableError(
+        f"cannot read branch commit subjects for {where}: read {read} commit(s) and "
+        f"the host's total_commits is {total!r}; a list that is not known to be "
+        "complete is never judged"
+    )
 
 
 def _format_commit_subject_error(
@@ -90,7 +171,7 @@ def _format_commit_subject_error(
         f"subject: {subject!r}\n"
         f"Expected Conventional Commits grammar:\n"
         f"  <type>(<scope>)!?: <description>\n"
-        f"  type in feat|fix|docs|refactor|perf|test|build|ci|chore\n"
+        f"  type in {CONVENTIONAL_TYPES}\n"
         f"  scope = optional parenthesised subsystem (e.g. '(auth)')\n"
         f"  !     = optional breaking-change marker before the colon\n"
         f"  description = at least one character after ': '\n"
@@ -104,8 +185,10 @@ def _format_commit_subject_error(
         f"RESOLUTION: this gate BLOCKS, it never rewrites history -- amend "
         f"the offending commit's subject on the branch (e.g. `git commit "
         f"--amend` / an interactive rebase) to match the grammar, force-push "
-        f"the branch, then retry. To bypass this gate (e.g. an automation PR "
-        f"whose commits cannot be changed), pass --skip-commit-check."
+        f"the branch, then retry. For a commit that cannot be changed (e.g. "
+        f"others are built on its id), pass {ACCEPT_FLAG} "
+        f"<40-hex commit id>=<reason>, once per commit; every other commit is "
+        f"still checked. --skip-commit-check turns the whole check off."
     )
 
 
@@ -119,6 +202,7 @@ def check_branch_commit_subjects(
     skip: bool = False,
     task_id_guard_pattern: str | None = None,
     task_id_guard_mode: str = "off",
+    accepted: Container[str] = (),
 ) -> list[str]:
     """Assert every branch commit subject introduced by the PR (base..head)
     conforms to Conventional Commits grammar -- the SAME predicate
@@ -142,6 +226,9 @@ def check_branch_commit_subjects(
     No-op when *skip* is True — the caller (--skip-commit-check at the CLI
     layer) is responsible for logging that the bypass was used, mirroring
     merge.title_gate.check_pr_title's skip contract exactly.
+
+    *accepted* holds the full ids whose grammar check is left out; the task-id
+    guard below still applies to them.
 
     Raises merge.errors.CommitSubjectInvalidError on the FIRST non-conformant
     subject encountered (in *commit_subjects* order), naming the offending
@@ -178,7 +265,7 @@ def check_branch_commit_subjects(
         return []
     warnings: list[str] = []
     for sha, subject in commit_subjects:
-        if not is_conventional_title(subject):
+        if sha not in accepted and not is_conventional_title(subject):
             raise CommitSubjectInvalidError(
                 _format_commit_subject_error(
                     sha, subject, pr_number=pr_number, owner=owner, repo=repo
@@ -195,4 +282,12 @@ def check_branch_commit_subjects(
     return warnings
 
 
-__all__ = ["REAL_MERGE_METHOD", "check_branch_commit_subjects"]
+__all__ = [
+    "ACCEPT_FLAG",
+    "REAL_MERGE_METHOD",
+    "check_branch_commit_subjects",
+    "is_commit_count",
+    "parse_accepted_commit_subjects",
+    "require_every_commit",
+    "select_accepted",
+]

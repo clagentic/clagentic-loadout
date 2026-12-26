@@ -262,7 +262,7 @@ def make_merge_github_opener(*, pr_info=None, files=None, comments=None, merged_
         if method == "GET" and url.endswith("/check-runs"):
             return json_resp(200, {"total_count": 0, "check_runs": []})
         if method == "GET" and "/compare/" in url:
-            return json_resp(200, {"commits": [], "ahead_by": 0})
+            return json_resp(200, {"commits": [], "total_commits": 0, "ahead_by": 0})
         if method == "GET" and "/branches/" in url:
             return branch_tip_response(pr_info, None, 200, url)
         if method == "GET" and url.endswith(f"/pulls/{1}"):
