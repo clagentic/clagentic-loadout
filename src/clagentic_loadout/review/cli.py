@@ -1,6 +1,6 @@
 """review.cli — `loadout-review`: run a review end to end, then post it.
 
-Two subcommands, so a reviewer role types one command to produce findings and
+Two main subcommands, so a reviewer role types one command to produce findings and
 one to post its judgement, and nothing else:
 
   run   acquire the PR's base..head diff from the host API (never a local
@@ -43,6 +43,10 @@ one to post its judgement, and nothing else:
         staged under fixed names in a computed directory, with a sha256 manifest.
         `post` reads them only from there and takes no path for any of them
         (review.staged_inputs).
+  queue
+        offline, no caller: who holds and who waits in the host queue of review runs;
+        `queue run -- COMMAND` runs any command in that queue (review.review_queue).
+        `run` takes its own place when the queue is on.
 
 Both bind --caller to the attested invoking identity before any I/O, exactly
 like every other verb. Profiles come from deployment config
@@ -126,6 +130,7 @@ from clagentic_loadout.review import (
     head_stage,
     keep_evidence_verb,
     procedure,
+    review_queue,
     stage_evidence_verb,
     stage_verbs,
     staged_inputs,
@@ -225,6 +230,7 @@ from clagentic_loadout.review.profile_config import (
 from clagentic_loadout.review.run_pipeline import (
     EXIT_BLOCKED,
     RESULT_BLOCKED,
+    RESULT_RESUME,
     RunOutcome,
     bind_run_dir,
     default_run_dir,
@@ -232,6 +238,7 @@ from clagentic_loadout.review.run_pipeline import (
     unusable_acquire_outcome,
 )
 from clagentic_loadout.repo_config import TRACKED_GATE_RELATIVE_PATH
+from clagentic_loadout.repo_test.locks import Held
 from clagentic_loadout.sha import FULL_SHA_RE
 from clagentic_loadout.spec import removal_ledger, removals
 from clagentic_loadout.spec.model import is_spec_hash
@@ -297,6 +304,13 @@ EXIT_INPUT_NOT_STAGED = 34
 #: `stage`, `teardown`, `check-drops`, `apply-drops` and `keep-evidence`: an input
 #: is unusable (unreadable, malformed or naming nothing), and nothing was written.
 EXIT_REFUSED = 64
+#: `queue run` only, beside the command's own exit codes: the command was not
+#: started because this call's turn had not come; it exited with a code of this
+#: range, 120 to 124; it could not be started. 123 and 124 are reserved.
+EXIT_QUEUE_NOT_STARTED = 120
+EXIT_QUEUE_COMMAND_CODE = 121
+EXIT_QUEUE_COMMAND_UNSTARTABLE = 122
+_QUEUE_RESERVED_CODES = range(EXIT_QUEUE_NOT_STARTED, 125)
 
 _GIT_PROBE_TIMEOUT_SECONDS = 10
 RUN_ROOT_ENV_VAR = "CLAGENTIC_LOADOUT_REVIEW_RUN_ROOT"
@@ -351,6 +365,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "\n"
             "`run` exit codes: 0 complete, 10 resume (run the identical command "
             "again), 20 blocked.\n"
+            "\n"
+            "`queue` shows the host queue of review runs; `queue run -- COMMAND` runs a "
+            "command in it (its own exit codes: `loadout-review queue run --help`).\n"
             "\n"
             "`evaluate` computes a verdict from a findings file offline; see "
             "`loadout-review evaluate --help`.\n"
@@ -601,6 +618,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         subparsers, caller_help=caller_help, resolved_help=_RESOLVED_HELP
     )
     add_evaluate_parser(subparsers)
+    review_queue.add_queue_parser(subparsers)
     return parser
 
 
@@ -834,6 +852,55 @@ def _removed_behaviour(
     return block, spec_review.render_removed_note(block["items"])
 
 
+def _emit_queue(status: str, text: str) -> None:
+    print(f"loadout-review: stage=queue status={status} {text}", file=sys.stderr, flush=True)
+
+
+def _queue_command(args: argparse.Namespace, *, config_root) -> int:
+    """`queue` and `queue run`."""
+    if args.queue_command is None:
+        try:
+            review_queue.print_queue(config_root=config_root)
+        except review_queue.SettingError as exc:
+            print(f"loadout-review: {exc}", file=sys.stderr)
+            return EXIT_PROFILE_INVALID
+        return EXIT_OK
+    command = args.command_argv[1:] if args.command_argv[:1] == ["--"] else args.command_argv
+    if not command:
+        print("loadout-review: queue run needs a command after --", file=sys.stderr)
+        return EXIT_USAGE
+    try:
+        code = review_queue.run_queued(
+            command, label=args.label, key=args.key, say=_emit_queue, config_root=config_root
+        )
+    except review_queue.StillQueued as exc:
+        print(f"loadout-review: {exc}; the command was not started", file=sys.stderr)
+        return EXIT_QUEUE_NOT_STARTED
+    except (*review_queue.SettingError, OSError) as exc:
+        print(f"loadout-review: {command[0]!r} could not be started: {exc}", file=sys.stderr)
+        return EXIT_QUEUE_COMMAND_UNSTARTABLE
+    if code in _QUEUE_RESERVED_CODES:
+        print(f"loadout-review: the command exited {code}", file=sys.stderr)
+        return EXIT_QUEUE_COMMAND_CODE
+    return code
+
+
+def _queued_outcome(queued: review_queue.StillQueued) -> RunOutcome:
+    return RunOutcome(
+        EXIT_RESUME,
+        RESULT_RESUME,
+        {
+            "result": RESULT_RESUME,
+            "position": queued.position,
+            "holders": queued.holders,
+            "waited_seconds": round(queued.waited, 1),
+            "detail": str(queued),
+            "action": "run the identical command again",
+        },
+        [],
+    )
+
+
 def _run_command(
     args: argparse.Namespace,
     caller: str,
@@ -848,6 +915,7 @@ def _run_command(
     run_root,
     runner,
     identity: Identity | None = None,
+    place: Held,
 ) -> int:
     try:
         temp_parent = staging_temp_parent(identity)
@@ -874,6 +942,25 @@ def _run_command(
         )
     except (EvaluateError, ProfileFormatError) as exc:
         _fail(str(exc), EXIT_PROFILE_INVALID)
+
+    # Before the pull request is read, so that a long wait leaves neither a stale
+    # head nor an expired token, and a call that ends queued asks the host nothing.
+    out = args.out or resolve_run_root(run_root, config_root)
+    try:
+        review_queue.take_place(
+            place,
+            key=review_queue.place_key(
+                "review", caller, profile_name, platform, f"{owner}/{repo}", str(args.pr),
+                str(Path(out).resolve()), since_head,
+            ),
+            shown={"repo": f"{owner}/{repo}", "pull_request": str(args.pr)},
+            say=_emit_queue,
+            config_root=config_root,
+        )
+    except review_queue.SettingError as exc:
+        _fail(str(exc), EXIT_PROFILE_INVALID)
+    except review_queue.StillQueued as queued:
+        return _report_outcome(_queued_outcome(queued))
 
     backend = _build_acquire_backend(
         args, owner=owner, repo=repo, caller=caller, platform=platform,
@@ -2527,6 +2614,9 @@ def main(
             return EXIT_OK
         return EXIT_USAGE
 
+    if args.command == "queue":
+        # No host call and nothing posted, so no caller identity to bind.
+        return _queue_command(args, config_root=config_root)
     if args.command == "evaluate":
         # Offline: no host call, no posting, so no caller identity to bind.
         return run_evaluate(args, config_root=config_root)
@@ -2584,12 +2674,16 @@ def main(
             file=sys.stderr,
         )
         if args.command == "run":
-            return _run_command(
-                args, caller, owner=owner, repo=repo, platform=platform,
-                repo_path=repo_path, token_provider=token_provider, opener=opener,
-                config_root=config_root, run_root=run_root, runner=runner,
-                identity=identity,
-            )
+            place = Held()
+            try:
+                return _run_command(
+                    args, caller, owner=owner, repo=repo, platform=platform,
+                    repo_path=repo_path, token_provider=token_provider, opener=opener,
+                    config_root=config_root, run_root=run_root, runner=runner,
+                    identity=identity, place=place,
+                )
+            finally:
+                place.release()
         if args.command == "open":
             return _open_command(
                 args, caller, owner=owner, repo=repo, platform=platform,

@@ -30,8 +30,15 @@ KIND_REVIEW_EVIDENCE = "review-evidence"
 KIND_VERDICT_RECORDS = "verdict-records"
 KIND_MERGE_TREES = "merge-trees"
 KIND_DETACHED_PRE_CHECKS = "detached-pre-checks"
+KIND_REVIEW_QUEUE = "review-queue"
 
-_REVIEW_KINDS = (KIND_REVIEW_RUNS, KIND_REVIEW_RECORDS, KIND_REVIEW_EVIDENCE, KIND_VERDICT_RECORDS)
+_REVIEW_KINDS = (
+    KIND_REVIEW_RUNS,
+    KIND_REVIEW_RECORDS,
+    KIND_REVIEW_EVIDENCE,
+    KIND_VERDICT_RECORDS,
+    KIND_REVIEW_QUEUE,
+)
 
 #: Final role -> the store kinds its verbs write. A role absent here writes no
 #: loadout state.
@@ -108,6 +115,12 @@ def _detached_pre_checks(config_root: str | Path | None) -> Path:
     return records_root(config_root=config_root)
 
 
+def _review_queue(config_root: str | Path | None) -> Path:
+    from clagentic_loadout.review.review_queue import queue_directory
+
+    return queue_directory(config_root=config_root)
+
+
 _RESOLVERS: dict[str, Callable[[str | Path | None], Path]] = {
     KIND_SPECS: _specs,
     KIND_TEST_REPORTS: _test_reports,
@@ -118,6 +131,7 @@ _RESOLVERS: dict[str, Callable[[str | Path | None], Path]] = {
     KIND_VERDICT_RECORDS: _verdict_records,
     KIND_MERGE_TREES: _merge_trees,
     KIND_DETACHED_PRE_CHECKS: _detached_pre_checks,
+    KIND_REVIEW_QUEUE: _review_queue,
 }
 
 
