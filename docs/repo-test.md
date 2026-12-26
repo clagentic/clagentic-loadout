@@ -241,6 +241,9 @@ between the two locks and so can exceed the two parts added, the holders last se
   runs out and when it exits. With no bound (`0`), and for runs that take no host slot, no ticket
   is taken. A run of a version without tickets takes none and can still pass the queue until
   every lane runs the newer version.
+- **Review runs have a queue of their own.** `loadout-review run` can take a place in the same kind
+  of queue, with its own limit and directory, so a review never waits for a suite nor a suite for a
+  review; see [verbs.md](verbs.md#the-review-queue).
 - **The checkout is checked again after the wait.** Once a run holds its locks and before its
   prepare step or command starts, it confirms its checkout still exists and, when started with
   `--expect-head`, is still at that head. If not, it ends `not_started` (exit `73`) with a problem
@@ -779,6 +782,7 @@ Known limits of the sweep:
   readable process uses, and which was unchanged for 24 hours, is not seen.
 - A process in another PID namespace that shares the temp location is not seen.
 - Nothing is swept on a host where no run or push verification starts.
+- A sweep run as root also deletes what somebody moved into a leftover run folder.
 
 `--summary` of a running, interrupted, timed-out or stopped run prints that state and exits `0`.
 `--failing-ids`, `--failures`, `--collected-ids` and `--diff` of a running run exit `79` and name the state; of an

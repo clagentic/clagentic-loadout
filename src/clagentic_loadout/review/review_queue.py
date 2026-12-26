@@ -293,7 +293,11 @@ def run_queued(
     raises StillQueued or a setting error before it starts, and OSError when it cannot
     be started."""
     held = locks.Held()
-    found_by = place_key("command", key) if key else place_key("command", os.getcwd(), *argv)
+    cwd = ""
+    # A removed working directory is no reason not to run the command.
+    with contextlib.suppress(OSError):
+        cwd = os.getcwd()
+    found_by = place_key("command", key) if key else place_key("command", cwd, *argv)
     try:
         with raise_on_termination(), _interrupt_exits():
             take_place(

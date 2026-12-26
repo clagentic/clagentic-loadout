@@ -218,12 +218,20 @@ def _read_out_and_waiting_notice(host: Host) -> None:
     assert [(w["position"], w["pull_request"]) for w in shown["waiters"]] == [(1, "42"), (2, "43")]
     assert all(w["seconds_waited"] >= 0 for w in shown["waiters"])
 
-    host.release("a", "b", "c")
-    host.result(first)
-    host.result(second)
-    _, _, err = host.finish(third)
-    assert "status=queued position=2" in err and "status=queued position=1" in err
-    assert f"holders={holder['run_id']}" in err
+    said = [third.stderr.readline()]
+    while "status=queued" not in said[-1]:
+        said.append(third.stderr.readline())
+        assert said[-1], said
+    assert f"status=queued position=2 holders={holder['run_id']}" in said[-1]
+    host.release("a")
+    # Held until the second run's engine is released, so the third must say it moved up.
+    while "status=queued position=1" not in said[-1]:
+        said.append(third.stderr.readline())
+        assert said[-1], said
+
+    host.release("b", "c")
+    for proc in (first, second, third):
+        host.result(proc)
 
 
 def _killed_holder_and_killed_waiter(host: Host) -> None:
