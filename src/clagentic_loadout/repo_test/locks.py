@@ -33,6 +33,11 @@ pid, start identity, repo, checkout root and start time). It is written after th
 is taken, removed on release, and read only by a run that just failed to take the
 lock; a record whose process is not alive names nobody.
 
+The slot, ticket, holder and polling code serves any queue described by a
+``HostQueue``; the two above are the test runs' own. A waiter of another queue may
+give up its call and keep its place: its ticket then names no process and stays live
+until a stated time (``keep_ticket``), and the next call with the same key takes it over.
+
 ``prepared`` inside that directory holds, per checkout, the digest of the declared
 ``test.prepare_when`` inputs as they were when a prepare last succeeded.
 """
@@ -79,9 +84,8 @@ PREPARED_DIR = "prepared"
 # that waits can say which run it waits on.
 HOLDER_SUFFIX = ".holder"
 # The host queue: one ticket per waiting full run, numbered in arrival order, in a
-# subdirectory of the locks sibling. The mutex file serialises only the numbering.
+# subdirectory of the locks sibling.
 QUEUE_DIR = "host-queue"
-QUEUE_MUTEX = "host-queue.mutex"
 TICKET_PREFIX = "ticket-"
 TICKET_SUFFIX = ".json"
 # The pause between two passes of a waiter starts short, for a lock that comes free soon
@@ -93,6 +97,11 @@ _POLL_CAP_SECONDS = 1.0
 # What a non-blocking flock reports when another holder has the lock; EACCES is how
 # some platforms say it.
 _CONTENTION_ERRNOS = (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES)
+# The ticket fields that name the process waiting on it, and the ones that stay with a
+# place from one call to the next.
+_IDENTITY_KEYS = ("pid", "start_ticks", "boot_id")
+_PLACE_KEYS = ("run_id", "joined_at")
+_KEY_KEEP_UNTIL = "keep_until"
 
 
 class LockError(Exception):
@@ -109,6 +118,32 @@ class LockWaitTimeout(Exception):
         self.scope = scope
         self.waited = waited
         self.holders = holders or []
+
+
+@dataclass(frozen=True)
+class HostQueue:
+    """One first-come queue for a bounded number of host slots: the *directory* of its
+    lock files, the prefix of their names, the name of the ticket subdirectory, the
+    holder fields a reader may show, and whether a holder record is stamped with the
+    time its slot was taken."""
+
+    directory: Path
+    slot_prefix: str
+    queue_dir: str = QUEUE_DIR
+    shown_keys: tuple[str, ...] = HOLDER_SHOWN_KEYS
+    stamp_start: bool = False
+
+    @property
+    def tickets(self) -> Path:
+        return self.directory / self.queue_dir
+
+    @property
+    def mutex(self) -> Path:
+        # Serialises only the numbering of tickets.
+        return self.directory / f"{self.queue_dir}.mutex"
+
+    def slot_paths(self, slots: int) -> list[Path]:
+        return [self.directory / f"{self.slot_prefix}-{index}.lock" for index in range(slots)]
 
 
 class SlotLimitError(ValueError):
@@ -156,16 +191,18 @@ def host_limit(
     environ = os.environ if env is None else env
     raw = environ.get(MAX_CONCURRENT_FULL_ENV_VAR, "").strip()
     if raw:
-        return _parse_limit(raw, f"the {MAX_CONCURRENT_FULL_ENV_VAR} environment variable"), "environment"
+        return parse_limit(raw, f"the {MAX_CONCURRENT_FULL_ENV_VAR} environment variable"), "environment"
     section = load_user_config_section("test", config_root=config_root)
     if CONFIG_KEY_MAX_CONCURRENT_FULL in section:
         value = section[CONFIG_KEY_MAX_CONCURRENT_FULL]
         where = f"the test.{CONFIG_KEY_MAX_CONCURRENT_FULL} key of the user config"
-        return _parse_limit(value, where), "config"
+        return parse_limit(value, where), "config"
     return DEFAULT_MAX_CONCURRENT_FULL, "default"
 
 
-def _parse_limit(value: Any, where: str) -> int:
+def parse_limit(value: Any, where: str) -> int:
+    """A number of slots from a setting's *value*; *where* names the setting in the
+    SlotLimitError raised when it is malformed."""
     text = value.strip() if isinstance(value, str) else value
     if isinstance(text, bool) or not (
         (isinstance(text, int)) or (isinstance(text, str) and text.isascii() and text.isdigit())
@@ -189,15 +226,17 @@ def lock_wait_budget(
     environ = os.environ if env is None else env
     raw = environ.get(LOCK_WAIT_ENV_VAR, "").strip()
     if raw:
-        return _parse_budget(raw, f"the {LOCK_WAIT_ENV_VAR} environment variable"), "environment"
+        return parse_budget(raw, f"the {LOCK_WAIT_ENV_VAR} environment variable"), "environment"
     section = load_user_config_section("test", config_root=config_root)
     if CONFIG_KEY_LOCK_WAIT in section:
         where = f"the test.{CONFIG_KEY_LOCK_WAIT} key of the user config"
-        return _parse_budget(section[CONFIG_KEY_LOCK_WAIT], where), "config"
+        return parse_budget(section[CONFIG_KEY_LOCK_WAIT], where), "config"
     return None, "default"
 
 
-def _parse_budget(value: Any, where: str) -> float | None:
+def parse_budget(value: Any, where: str) -> float | None:
+    """A number of seconds from a setting's *value*, None for 0 (no bound); *where*
+    names the setting in the LockWaitBudgetError raised when it is malformed."""
     text = value.strip() if isinstance(value, str) else value
     number: float | None = None
     if isinstance(text, (int, float)) and not isinstance(text, bool):
@@ -274,7 +313,9 @@ def _forget_holder(path: Path, run_id: str) -> None:
         pass
 
 
-def live_holder_records(locks_held: list[Path]) -> list[dict[str, str]]:
+def live_holder_records(
+    locks_held: list[Path], shown_keys: tuple[str, ...] = HOLDER_SHOWN_KEYS
+) -> list[dict[str, str]]:
     """The holders of any of *locks_held*, read from their holder files: each is the
     run id with the repo, checkout root and start time the record carries (a record
     of an older version has the run id alone). A record whose process is not alive is
@@ -291,7 +332,7 @@ def live_holder_records(locks_held: list[Path]) -> list[dict[str, str]]:
             continue
         if any(item["run_id"] == run_id for item in holders):
             continue
-        holders.append({key: recorded[key] for key in HOLDER_SHOWN_KEYS if isinstance(recorded.get(key), str)})
+        holders.append({key: recorded[key] for key in shown_keys if isinstance(recorded.get(key), str)})
     return holders
 
 
@@ -305,63 +346,104 @@ def _ticket_seq(path: Path) -> int:
     return int(digits) if digits.isascii() and digits.isdigit() else -1
 
 
-def _live_tickets(queue: Path) -> list[tuple[Path, str]]:
-    """The (ticket path, run id) of every live waiter, oldest first. A ticket whose
-    process is not alive, or that cannot be read, names nobody and is removed here, so
-    a killed waiter never holds up the ones behind it."""
+def read_tickets(queue: Path) -> list[tuple[Path, dict[str, Any] | None]]:
+    """Every numbered ticket of the ticket directory *queue*, oldest first, with its
+    record (None when it cannot be read as one). Reads only."""
     try:
-        names = sorted(
-            path for path in queue.iterdir() if path.name.startswith(TICKET_PREFIX) and path.name.endswith(TICKET_SUFFIX)
-        )
+        names = [
+            path
+            for path in queue.iterdir()
+            if path.name.startswith(TICKET_PREFIX) and path.name.endswith(TICKET_SUFFIX) and _ticket_seq(path) >= 0
+        ]
     except OSError:
         return []
-    live: list[tuple[Path, str]] = []
-    for path in names:
-        if _ticket_seq(path) < 0:
-            continue
+    tickets: list[tuple[Path, dict[str, Any] | None]] = []
+    for path in sorted(names, key=_ticket_seq):
         try:
             recorded = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             continue
         except (OSError, ValueError):
             recorded = None
-        if isinstance(recorded, dict) and liveness.is_alive(recorded):
-            run_id = recorded.get("run_id")
-            live.append((path, run_id if isinstance(run_id, str) else f"pid-{recorded.get('pid')}"))
+        tickets.append((path, recorded if isinstance(recorded, dict) else None))
+    return tickets
+
+
+def _is_live_ticket(record: Mapping[str, Any] | None) -> bool:
+    """Whether a ticket still holds a place: its process is alive, or the time it is
+    kept until has not passed."""
+    if record is None:
+        return False
+    until = record.get(_KEY_KEEP_UNTIL)
+    if isinstance(until, (int, float)) and until > time.time():
+        return True
+    return liveness.is_alive(record)
+
+
+def live_tickets(queue: Path) -> list[tuple[Path, dict[str, Any]]]:
+    """The tickets that hold a place, oldest first. Reads only."""
+    return [(path, record) for path, record in read_tickets(queue) if record is not None and _is_live_ticket(record)]
+
+
+def _live_tickets(queue: Path) -> list[tuple[Path, dict[str, Any]]]:
+    """``live_tickets``, removing the rest, so a killed waiter never holds up the ones
+    behind it."""
+    live: list[tuple[Path, dict[str, Any]]] = []
+    for path, record in read_tickets(queue):
+        if record is not None and _is_live_ticket(record):
+            live.append((path, record))
         else:
             with contextlib.suppress(OSError):
                 path.unlink(missing_ok=True)
-    live.sort(key=lambda item: _ticket_seq(item[0]))
     return live
 
 
-def _take_ticket(directory: Path, holder: Mapping[str, Any] | None) -> Path | None:
-    """Join the host queue: write a ticket numbered after every ticket already there,
-    under a short blocking lock so two arrivals never share a number. None when the
-    queue cannot be written; the caller then waits without a place, as an older
-    version does, rather than refusing the run."""
-    queue = directory / QUEUE_DIR
-    identity = {**liveness.capture_identity(os.getpid())}
-    if holder is not None and isinstance(holder.get("run_id"), str):
-        identity["run_id"] = holder["run_id"]
-    try:
-        ensure_private_dir(queue)
-        mutex = os.open(directory / QUEUE_MUTEX, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
-    except OSError:
-        return None
+def ticket_run_id(record: Mapping[str, Any]) -> str:
+    run_id = record.get("run_id")
+    return run_id if isinstance(run_id, str) else f"pid-{record.get('pid')}"
+
+
+def take_ticket(
+    queue: HostQueue, fields: Mapping[str, Any], *, reuse_key: str | None = None
+) -> tuple[Path, dict[str, Any]]:
+    """Join *queue*: write a ticket holding *fields*, numbered after every ticket
+    already there, under a short blocking lock so two arrivals never share a number.
+    With *reuse_key*, a kept ticket whose ``key`` is that is taken over instead, with
+    its number, run id and first waiting time. Returns the ticket and its record.
+    Raises OSError when the queue cannot be written."""
+    ensure_private_dir(queue.tickets)
+    identity = liveness.capture_identity(os.getpid())
+    record: dict[str, Any] = {**fields, **identity}
+    mutex = os.open(queue.mutex, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(mutex, fcntl.LOCK_EX)
-        newest = max((_ticket_seq(path) for path, _ in _live_tickets(queue)), default=0)
-        ticket = queue / f"{TICKET_PREFIX}{newest + 1:020d}{TICKET_SUFFIX}"
-        write_json_atomic(ticket, identity)
-        return ticket
-    except OSError:
-        return None
+        live = _live_tickets(queue.tickets)
+        newest = max((_ticket_seq(path) for path, _ in live), default=0)
+        ticket = queue.tickets / f"{TICKET_PREFIX}{newest + 1:020d}{TICKET_SUFFIX}"
+        for path, kept in live:
+            if reuse_key is not None and _KEY_KEEP_UNTIL in kept and kept.get("key") == reuse_key:
+                ticket = path
+                record.update({key: kept[key] for key in _PLACE_KEYS if key in kept})
+                break
+        write_json_atomic(ticket, record)
+        return ticket, record
     finally:
         os.close(mutex)
 
 
-def _drop_ticket(ticket: Path | None) -> None:
+def keep_ticket(ticket: Path, record: Mapping[str, Any], seconds: float) -> bool:
+    """Keep the place of *ticket* for *seconds* after this process ends: the record
+    then names no process. False when it cannot be written."""
+    kept = {key: value for key, value in record.items() if key not in _IDENTITY_KEYS}
+    kept[_KEY_KEEP_UNTIL] = time.time() + seconds
+    try:
+        write_json_atomic(ticket, kept)
+    except OSError:
+        return False
+    return True
+
+
+def drop_ticket(ticket: Path | None) -> None:
     if ticket is not None:
         with contextlib.suppress(OSError):
             ticket.unlink(missing_ok=True)
@@ -373,7 +455,7 @@ def _runs_ahead(ticket: Path) -> list[str] | None:
     live = _live_tickets(ticket.parent)
     for index, (path, _) in enumerate(live):
         if path == ticket:
-            return [run_id for _, run_id in live[:index]]
+            return [ticket_run_id(record) for _, record in live[:index]]
     return None
 
 
@@ -384,6 +466,8 @@ def _acquire(
     holder: Mapping[str, Any] | None = None,
     on_wait: Callable[[str, list[dict[str, str]], list[str] | None], None] | None = None,
     ticket: Path | None = None,
+    shown_keys: tuple[str, ...] = HOLDER_SHOWN_KEYS,
+    stamp_start: bool = False,
 ) -> tuple[int, Path, float]:
     """Take the first free lock of *paths*, looking again after a pause that grows while
     the wait lasts, until it is free or *deadline* (monotonic) passes, and record
@@ -403,9 +487,10 @@ def _acquire(
                 fd = _try_lock(path)
                 if fd is not None:
                     if holder is not None:
-                        _write_holder(path, holder)
+                        stamp = {"started_at": datetime.now(timezone.utc).isoformat()} if stamp_start else {}
+                        _write_holder(path, {**holder, **stamp})
                     return fd, path, time.monotonic() - started
-        seen = live_holder_records(paths)
+        seen = live_holder_records(paths, shown_keys)
         if on_wait is not None and (seen, ahead) != announced:
             announced = (seen, ahead)
             on_wait(scope, seen, ahead)
@@ -438,6 +523,32 @@ def acquire_checkout(
     return waited
 
 
+def acquire_slot(
+    held: Held,
+    queue: HostQueue,
+    slots: int,
+    deadline: float | None,
+    *,
+    ticket: Path | None,
+    holder: Mapping[str, Any] | None = None,
+    on_wait: Callable[[str, list[dict[str, str]], list[str] | None], None] | None = None,
+) -> float:
+    """Take one of *slots* slots of *queue* behind the waiters queued before *ticket*
+    (None: without a place); returns the seconds waited. The ticket stays the
+    caller's to drop or keep."""
+    fd, locked, waited = _acquire(
+        queue.slot_paths(slots), "host", deadline, holder, on_wait, ticket, queue.shown_keys, queue.stamp_start
+    )
+    _take(held, fd, locked, holder)
+    return waited
+
+
+def queue_holder_records(queue: HostQueue) -> list[dict[str, str]]:
+    """The live holders of any slot of *queue*, whatever limit they took it under.
+    Reads only."""
+    return live_holder_records(sorted(queue.directory.glob(f"{queue.slot_prefix}-*.lock")), queue.shown_keys)
+
+
 def acquire_host_slot(
     held: Held,
     reports: Path,
@@ -450,15 +561,17 @@ def acquire_host_slot(
     """Take one of *slots* host slots, in arrival order across every checkout and
     repository on the host; returns the seconds waited. The run queues behind the
     waiters already there, and its ticket is gone again however the wait ends."""
-    directory = _lock_dir(reports)
-    paths = [directory / f"host-full-{index}.lock" for index in range(slots)]
-    ticket = _take_ticket(directory, holder)
+    queue = HostQueue(_lock_dir(reports), "host-full")
+    run_id = holder.get("run_id") if holder is not None else None
+    ticket = None
+    # A queue that cannot be written: the run waits without a place, as a version
+    # without tickets does, rather than being refused.
+    with contextlib.suppress(OSError):
+        ticket, _ = take_ticket(queue, {"run_id": run_id} if isinstance(run_id, str) else {})
     try:
-        fd, locked, waited = _acquire(paths, "host", deadline, holder, on_wait, ticket)
+        return acquire_slot(held, queue, slots, deadline, ticket=ticket, holder=holder, on_wait=on_wait)
     finally:
-        _drop_ticket(ticket)
-    _take(held, fd, locked, holder)
-    return waited
+        drop_ticket(ticket)
 
 
 def prepared_path(reports: Path, root: Path) -> Path:
@@ -544,6 +657,7 @@ __all__ = [
     "CONFIG_KEY_MAX_CONCURRENT_FULL",
     "DEFAULT_MAX_CONCURRENT_FULL",
     "Held",
+    "HostQueue",
     "LOCK_WAIT_ENV_VAR",
     "LockError",
     "LockWaitBudgetError",
@@ -552,12 +666,22 @@ __all__ = [
     "SlotLimitError",
     "acquire_checkout",
     "acquire_host_slot",
+    "acquire_slot",
+    "drop_ticket",
     "forget_prepared",
     "host_limit",
     "inputs_digest",
+    "keep_ticket",
     "live_holder_records",
     "live_holders",
+    "live_tickets",
     "lock_wait_budget",
+    "parse_budget",
+    "parse_limit",
+    "queue_holder_records",
+    "read_tickets",
     "record_prepared",
     "skip_reason",
+    "take_ticket",
+    "ticket_run_id",
 ]

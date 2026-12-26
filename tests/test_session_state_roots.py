@@ -14,6 +14,7 @@ from clagentic_loadout.merge import detached_pre_check, tool_merge_tree
 from clagentic_loadout.repo_checks import store as check_store
 from clagentic_loadout.repo_test import store as test_store
 from clagentic_loadout.review import cli as review_cli
+from clagentic_loadout.review import review_queue
 from clagentic_loadout.review.policy_source import PROFILE_PATH
 from clagentic_loadout.session.verb import main as session_main
 from clagentic_loadout.spec import store as spec_store
@@ -33,12 +34,14 @@ STATE_ENV_VARS = (
     record_store.RECORDS_DIR_ENV_VAR,
     tool_merge_tree.TREES_DIR_ENV_VAR,
     detached_pre_check.ROOT_ENV_VAR,
+    review_queue.QUEUE_DIR_ENV_VAR,
 )
 
 SPECS, TESTS, CHECKS = "specs", "test-reports", "check-reports"
 RUNS, RECORDS, EVIDENCE = "review-runs", "review-records", "review-evidence"
 VERDICTS, TREES, PRE_CHECKS = "verdict-records", "merge-trees", "detached-pre-checks"
-REVIEW = [RUNS, RECORDS, EVIDENCE, VERDICTS]
+QUEUE = "review-queue"
+REVIEW = [RUNS, RECORDS, EVIDENCE, VERDICTS, QUEUE]
 NONE: list[str] = []
 
 ROLE_ROWS = [
@@ -88,6 +91,7 @@ OVERRIDE_ROWS = [
         [VERDICTS, TREES, PRE_CHECKS, TESTS, CHECKS],
         {TESTS: ("config", ("test", test_store.CONFIG_KEY_REPORTS_DIR))},
     ),
+    ("reviewer", REVIEW, {QUEUE: ("env", review_queue.QUEUE_DIR_ENV_VAR)}),
 ]
 
 

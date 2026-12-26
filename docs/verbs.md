@@ -779,6 +779,8 @@ loadout-review churn --caller <role> --repo <owner/repo> --pr <n> [--platform ..
                     [--repo-path <dir>] [--profile <name>] [--spec-hash <sha256>]
 loadout-review open --caller <role> --repo <owner/repo> --pr <n> [--platform ...]
                     [--repo-path <dir>]
+loadout-review queue
+loadout-review queue hold [--label TEXT] [--key TEXT]
 ```
 
 `post` also takes `--clear <finding-id> <reason>` (repeatable) to clear the role's own
@@ -1097,6 +1099,80 @@ is `""`. `body` is capped at 64 KiB (UTF-8 bytes), cut on a character boundary,
 and `body_truncated` is `true` when it was cut. The file is written atomically;
 `findings.json` is unaffected. A consumer that holds no host credential should
 refuse a `pr.json` whose `head_sha` differs from the head it is reviewing.
+
+#### The review queue
+
+Several reviews started at once can overload a host. With a limit set, `run` takes a place in a
+first-come host queue before it starts any engine, and waits for it; it is never refused. The queue
+is off by default, and then `run` takes no place and writes nothing to the queue directory.
+
+| Setting | Environment variable | User config key (`review.`) | Default |
+| --- | --- | --- | --- |
+| Runs at once; `0` means no queue | `CLAGENTIC_LOADOUT_REVIEW_MAX_CONCURRENT_RUNS` | `max_concurrent_runs` | `0` |
+| Seconds one call stays queued; `0` means until its turn | `CLAGENTIC_LOADOUT_REVIEW_QUEUE_CALL_SECONDS` | `queue_call_seconds` | none |
+| Queue directory | `CLAGENTIC_LOADOUT_REVIEW_QUEUE_DIR` | `queue_dir` | `<user config root>/state/review-queue` |
+
+The environment variable wins over the user config (`~/.config/clagentic/loadout/config.yaml`). A
+repository cannot set any of them. A malformed number is refused with the value and its source
+named (`run`, `queue` and `queue hold`: exit `3`). The limit is separate from the one for
+[full test runs](repo-test.md#concurrent-runs): a suite holds its slot far longer than a review, so a
+shared number would make each wait on the other.
+
+**Waiting.** The place is taken after the settings and inputs are checked and before the pull
+request is read from the host, so a long wait leaves no stale head or expired token, and it is held
+until the run's outcome is known. The wait counts against no limit of the verb or an engine. A
+waiting run says on standard error that it is queued, with its position and the holders, again
+whenever these change. A holder or waiter that is killed gives its place up with no manual step. If
+the queue directory cannot be created or written, the run says so with the path and cause and goes
+on without a place.
+
+**A per-call limit.** A caller under a tool time limit that loadout cannot see sets the call limit
+below it: a call that is killed loses its place, a call that ends itself keeps it. When the limit
+passes, `run` exits `10` with result `resume`, its `position`, the `holders` and `waited_seconds`,
+having made no host request. The identical command (same caller, profile, platform, repository,
+pull request, run directory setting and delta base) run again within 120 seconds continues at the
+same place with its first waiting time; after that the place is given up and the runs behind move
+on. A kept place at the head of the queue holds it for up to those 120 seconds.
+
+**`loadout-review queue`** prints one JSON object and changes nothing: `limit`, `limit_source`,
+`directory`, `holders` (`run_id`, `repo`, `pull_request` or `label`, `started_at`) and `waiters` in
+order (`position`, `run_id`, `repo`, `pull_request` or `label`, `seconds_waited`, `kept`). `limit`
+is the one the reading process resolves.
+
+**`loadout-review queue hold`** lets another program on the host use the same queue. It waits for a
+place in arrival order with the review runs, prints one JSON line on standard output and holds the
+place until its standard input closes. It starts no command; the program does its own work. A
+program uses it like this:
+
+1. Start `loadout-review queue hold` with a pipe as its standard input.
+2. Wait for the line on its standard output. `{"result": "go", "held": true}` says a place is held.
+3. Do the work.
+4. Close the pipe. The call gives the place back and exits `0`.
+
+The work's own children must not inherit the pipe: while any process holds its write end open, the
+input is not closed and the place stays held until they end too. A program that is killed closes its
+pipe, so its place is given back.
+
+With the queue off, or its directory unusable, the line comes at once as `{"result": "go", "held":
+false, "reason": "..."}` and the call ends the same way, so a caller needs one code path. `--label`
+is the name the read-out shows (default: `hold`); `--key` is what a kept place is found by (default:
+the current directory and the label). The call adds no time limit of its own. When the per-call
+limit passes it prints the same `resume` object as `run`, which does not say to go on, and exits
+`10`; the same call with the same key keeps the place. SIGTERM, SIGHUP and SIGINT end a waiting or
+holding call and give the place back.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | the line was printed and the call ended: input closed, or a signal while holding |
+| `3` | a queue setting is malformed |
+| `10` | still queued when the call limit passed; the place is kept |
+| `1` | usage error |
+| `128+N` | signal `N` ended a call that was still waiting; no line was printed |
+
+A process in another PID namespace cannot be seen as alive, so its ticket can be dropped and it
+then waits without a place in the order; the slot itself is a kernel lock and still holds. Under a
+[role layer](session-profile.md) the reviewer and security-reviewer roles are granted the queue
+directory.
 
 **Profiles** live in deployment config, keyed by name (default: the `--caller`
 role). Loadout never names an agent or a model; the carrier is whatever argv you
@@ -4778,7 +4854,7 @@ loadout does not know, gets the scratch root only.
 | --- | --- | --- |
 | `project-orchestrator` (`lead`), `planner` (`planning_reader`) | `specs` | `loadout-spec seal` |
 | `builder` | none | the stores a builder's verbs write (`test-reports`, `check-reports`, `verdict-records`) are read by a gate, and the sandbox is the only bound on a builder session's shell, so none is granted |
-| `reviewer`, `security-reviewer` (`security`) | `review-runs`, `review-records`, `review-evidence`, `verdict-records` | `loadout-review`, `loadout-review-post`, review evidence keeping, verdict records |
+| `reviewer`, `security-reviewer` (`security`) | `review-runs`, `review-records`, `review-evidence`, `verdict-records`, `review-queue` | `loadout-review` (its [queue](#the-review-queue) included), `loadout-review-post`, review evidence keeping, verdict records |
 | `release-manager` (`merger`) | `verdict-records`, `merge-trees`, `detached-pre-checks`, `test-reports`, `check-reports` | `loadout-merge` record gate, tool merge trees, detached pre-checks, test and check runs |
 | `coordinator`, `troubleshooter` (`analysis`), `observer`, `researcher` (`research`), `sysadmin` (`infra`) | none | no loadout state |
 
