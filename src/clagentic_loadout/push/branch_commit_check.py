@@ -86,7 +86,7 @@ import subprocess
 from pathlib import Path
 
 from clagentic_loadout.merge.commit_subjects import REAL_MERGE_METHOD
-from clagentic_loadout.merge.title_gate import is_conventional_title
+from clagentic_loadout.merge.title_gate import CONVENTIONAL_TYPES, is_conventional_title
 from clagentic_loadout.push.git_push import GitFetchError, git_fetch_with_token
 
 #: Separator between a commit's subject (%s) and its full hex SHA (%H) in
@@ -251,7 +251,7 @@ def _format_stray_merge_commit_error(offenders: list[tuple[str, str]], *, base_b
         f"with a non-conformant subject:\n{listed}\n"
         f"Expected Conventional Commits grammar:\n"
         f"  <type>(<scope>)!?: <description>\n"
-        f"  type in feat|fix|docs|refactor|perf|test|build|ci|chore\n"
+        f"  type in {CONVENTIONAL_TYPES}\n"
         f"WHY THIS MATTERS: on a merge_method='merge' repo, this exact same "
         f"grammar is enforced again at merge time (merge.commit_subjects) -- "
         f"a non-conformant subject there refuses the merge only AFTER build, "

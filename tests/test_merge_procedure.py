@@ -316,6 +316,48 @@ CAP_ROWS = {
 }
 
 
+ACCEPTED = {
+    "806d7fcc185f8b9d325020e4f72b5460bd4f3e95": (
+        "merge commit with git's own subject, later commits are built on its id"
+    ),
+    "fc421917a111c58566738a8a2e416a5b8451eab1": "kept = the id is named by 8 others",
+}
+
+
+def test_accepted_commits_reach_the_merge_verb_unchanged_and_only_the_merge_lines(world, capsys):
+    plain = tokens_of(world.procedure(capsys)[1])
+    flags = [f"--accept-commit-subject={sha}={reason}" for sha, reason in ACCEPTED.items()]
+
+    code, payload, err = world.procedure(capsys, *flags)
+
+    assert code == 0, err
+    tokens = tokens_of(payload)
+    for step in STEPS:
+        added = [f"{sha}={reason}" for sha, reason in ACCEPTED.items()]
+        if step not in ("merge_check", "merge"):
+            assert tokens[step] == plain[step]
+            continue
+        parsed = merge_verb._build_arg_parser().parse_args(tokens[step][1:])
+        assert parsed.accept_commit_subject == added
+        without = list(tokens[step])
+        for value_ in added:
+            at = without.index(value_)
+            del without[at - 1 : at + 1]
+        assert without == plain[step]
+
+
+@pytest.mark.parametrize(
+    "value_",
+    ["abc=x", "a" * 40, "a" * 40 + "= ", "a" * 40 + "=two\nlines"],
+)
+def test_an_unusable_accepted_commit_is_a_usage_error_before_the_host_is_read(world, capsys, value_):
+    code, payload, err = world.procedure(capsys, f"--accept-commit-subject={value_}")
+
+    assert code == 1 and payload == {}
+    assert value_.split("=")[0] in err and "--accept-commit-subject" in err
+    assert world.requests == []
+
+
 @pytest.mark.parametrize("row", CAP_ROWS)
 def test_the_cap_is_printed_on_the_merge_lines_only_and_the_consumer_parses_it(world, capsys, row):
     flags, cap = CAP_ROWS[row]

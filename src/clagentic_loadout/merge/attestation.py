@@ -144,6 +144,7 @@ def build_attestation_body(
     identity_provider: str | None = None,
     self_declared: bool | None = None,
     detached_pre_checks: "list[str] | tuple[str, ...]" = (),
+    accepted_commit_subjects: "list[str] | tuple[str, ...]" = (),
 ) -> str:
     """Build the merge-completion attestation comment body.
 
@@ -171,6 +172,10 @@ def build_attestation_body(
         merge.required_reviewer_roles and merge.required_scanners) were
         deliberately not enforced. Rendered as a `Repo gate` row so
         the override is never silent; omitted otherwise.
+      - `accepted_commit_subjects`: one line per commit whose subject the merger
+        accepted by name, with its id, subject and reason. Rendered as an
+        `Accepted commit subjects` row, the lasting record of the exemption;
+        omitted when empty.
       - `ci_disposition`: the CI-status gate's own disposition string,
         already computed by merge.ci_status / the platform CI-status
         fetchers -- e.g. "no-runner-by-design (0 commit-status entries)" or
@@ -255,6 +260,13 @@ def build_attestation_body(
                 "Repo gate",
                 "merge.required_reviewer_roles and merge.required_scanners ignored "
                 "via --ignore-repo-gate",
+            )
+        )
+    if accepted_commit_subjects:
+        rows.append(
+            (
+                "Accepted commit subjects",
+                "<br>".join(_escape_table_cell(line) for line in accepted_commit_subjects),
             )
         )
     if verdict_evaluations:

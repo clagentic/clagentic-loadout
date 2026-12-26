@@ -471,7 +471,8 @@ class TestFetchBranchCommitSubjects:
                         "commits": [
                             {"sha": "sha1", "commit": {"message": "feat: first\n\nbody detail"}},
                             {"sha": "sha2", "commit": {"message": "fix(lr-1): second"}},
-                        ]
+                        ],
+                        "total_commits": 2,
                     },
                 )
             ]
@@ -485,7 +486,7 @@ class TestFetchBranchCommitSubjects:
         ]
 
     def test_empty_commits_list(self):
-        opener = _opener_sequence([_json_response(200, {"commits": []})])
+        opener = _opener_sequence([_json_response(200, {"commits": [], "total_commits": 0})])
         result = github_backend.fetch_branch_commit_subjects(
             _OWNER, _REPO, "main", "headsha", token="tok", opener=opener
         )

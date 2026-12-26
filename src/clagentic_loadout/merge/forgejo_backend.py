@@ -58,6 +58,7 @@ from typing import Any
 
 from clagentic_loadout.merge.ci_payload import parse_forgejo_combined_status
 from clagentic_loadout.merge.ci_status import CiStatusResult
+from clagentic_loadout.merge.commit_subjects import require_every_commit
 from clagentic_loadout.merge.errors import (
     GateFactUnavailableError,
     MergeExecutionError,
@@ -425,7 +426,10 @@ def fetch_branch_commit_subjects(
     Raises merge.errors.GateFactUnavailableError on any non-200 response or
     network failure, or a response body whose 'commits' field is not a
     list — mirrors every other gate-fact fetcher in this module: an
-    unreadable gate fact can never be treated as a passing gate.
+    unreadable gate fact can never be treated as a passing gate. The compare
+    route declares no paging parameters (the instance's /swagger.v1.json) and
+    answers with every commit, so one request is made; an answer holding fewer
+    than its total_commits, or without a usable one, raises.
     """
     body = _fetch_compare(
         api_base, owner, repo, base_branch, head_sha, token=token, opener=opener
@@ -442,15 +446,19 @@ def fetch_branch_commit_subjects(
             f"compare API returned a non-list 'commits' field for "
             f"{owner}/{repo} (compare {base_branch}...{head_sha})."
         )
-    result: list[tuple[str, str]] = []
+    subjects: dict[str, str] = {}
     for entry in commits:
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or not entry.get("sha"):
             continue
-        sha = entry.get("sha", "")
         commit_obj = entry.get("commit", {})
         message = commit_obj.get("message", "") if isinstance(commit_obj, dict) else ""
-        result.append((sha, _first_line(message)))
-    return result
+        subjects[entry["sha"]] = _first_line(message)
+    require_every_commit(
+        len(subjects),
+        body.get("total_commits"),
+        where=f"{owner}/{repo} (compare {base_branch}...{head_sha})",
+    )
+    return list(subjects.items())
 
 
 #: Default Forgejo merge method (the `Do` field on the merge API). "merge" (a

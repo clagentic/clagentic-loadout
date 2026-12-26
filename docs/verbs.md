@@ -1114,7 +1114,7 @@ is off by default, and then `run` takes no place and writes nothing to the queue
 
 The environment variable wins over the user config (`~/.config/clagentic/loadout/config.yaml`). A
 repository cannot set any of them. A malformed number is refused with the value and its source
-named (`run`, `queue` and `queue hold`: exit `3`). The limit is separate from the one for
+named, exit `3`: `run` and `queue hold` read both numbers, plain `queue` reads only the limit. The limit is separate from the one for
 [full test runs](repo-test.md#concurrent-runs): a suite holds its slot far longer than a review, so a
 shared number would make each wait on the other.
 
@@ -3458,6 +3458,29 @@ requested, so both the merge-method forwarding and the commit-subject gate's
 own condition are derived from the same resolved value, never allowed to
 silently diverge from one another.
 
+**Commit types.** The title gate, this check and `loadout-push`'s own two checks read one list:
+`feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `style`.
+
+**Accepting single commits — `--accept-commit-subject <commit id>=<reason>`:** for a commit whose
+subject cannot be changed (for example because other work is built on its id), name it by its full
+40-character lowercase-hex id and give a reason: one line, not blank, everything after the first `=`
+(so it may hold commas and further `=` signs). Repeatable. Only the named commits are left out of the
+grammar check; every other commit is still checked, and the task-id guard below still sees all of
+them. Each accepted commit is printed with its subject and reason on stderr (and on stdout under
+`--report-only`) and listed in the result's `accepted_commit_subjects` as `{sha, subject, reason}`; the
+key is absent when nothing was accepted. A name that is not a commit of the pull request, whose
+subject is valid anyway, or given when the check does not run, is said on stderr and changes nothing.
+The merge-completion attestation gains an `Accepted commit subjects` row holding each accepted commit's
+id, subject and reason; a merge that accepted none has no such row.
+A malformed value, or one id given twice, exits `1` before any call to the host.
+`--skip-commit-check` still turns the whole check off.
+
+**The whole commit list or none.** On GitHub the compare is read page by page
+(its [documentation](https://docs.github.com/rest/commits/commits#compare-two-commits): at most 250
+commits without paging parameters); Forgejo's compare route declares no paging parameters and answers
+with every commit. Fewer commits than the host's `total_commits`, or no usable `total_commits`, is an
+unreadable gate fact (exit `27`), with both numbers named.
+
 **Task-id guard on branch commit subjects — `push.task_id_guard_pattern`, DEFAULT BLOCK
 once configured:** on the SAME `--merge-method='merge'` (real, non-squash) condition as the
 commit-subject grammar gate above, `loadout-merge` also checks each branch commit subject
@@ -4683,7 +4706,7 @@ another flag to `loadout-merge`'s own 700+-line gate chain.
 loadout-merge-procedure [--caller <role>] --role <role> --platform <p> --repo <owner/name> --pr <n>
     --repo-path <dir> [--git-host-base-url <url>] [--merge-method merge|squash|rebase]
     [--merge-message <text>] [--max-changed-files <n>] [--delete-branch] [--rulings <file>]
-    [--out <file>]
+    [--accept-commit-subject <commit id>=<reason>]... [--out <file>]
 ```
 
 Prints the release step of one pull request as finished command lines, and runs none of them. It
@@ -4741,6 +4764,12 @@ pull request title.
 non-integer exits **1** naming the flag and the value) is printed as `--max-changed-files N` on the
 merge and merge-check lines only, so a merge run as printed carries a cap other than `loadout-merge`'s
 default. Absent, no cap flag is printed and every line is unchanged.
+
+**Accepted commit subjects.** `--accept-commit-subject <commit id>=<reason>` (repeatable, the same
+form `loadout-merge` takes; see that section) is printed, shell-quoted and unchanged, on the
+merge and merge-check lines only, and only when this verb was given it. A value `loadout-merge`
+would refuse, or one holding a control character, exits **1** before any host read. Absent, every
+line is unchanged.
 
 **`--rulings FILE`** is a JSON array of objects with `fence_comment` (an integer), `fingerprint`,
 `kind` (one of `loadout-ruling`'s kinds), `rationale`, `requested_by` and `source_ref`, and optionally

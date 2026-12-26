@@ -18,6 +18,7 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
+import urllib.parse
 
 import pytest
 import yaml
@@ -25,6 +26,8 @@ import yaml
 from clagentic_loadout.merge import verb
 from clagentic_loadout.merge.verdict import build_verdict_block
 from tests._gate_repo import git, seed_base_commit
+from tests._support.fakes import json_resp
+from tests._support.platform_openers import github_opener
 from tests._support.merge_verb import (
     FULL_SHA as _FULL_SHA,
     MERGED_COMMIT_SHA as _MERGED_COMMIT_SHA,
@@ -920,6 +923,182 @@ class TestBranchCommitSubjectGate:
             ),
         )
         assert code == verb.EXIT_OK
+
+
+_MERGE_A = "1" * 40
+_MERGE_B = "2" * 40
+_BAD = "3" * 40
+_REASON = "merge commit with git's own subject, later commits are built on its id"
+
+
+def _commit(sha: str, subject: str) -> dict:
+    return {"sha": sha, "commit": {"message": subject}}
+
+
+_GIT_MERGES = [
+    _commit(_MERGE_A, "Merge commit '806d7fc' into lane"),
+    _commit(_MERGE_B, "Merge commit 'fc42191' into lane"),
+]
+
+
+def _accept(*shas: str) -> list[str]:
+    return [part for sha in shas for part in ("--accept-commit-subject", f"{sha}={_REASON}")]
+
+
+def _merge(argv: list[str], opener) -> int:
+    return verb.main(
+        argv,
+        token_provider=_RecordingTokenProvider(),
+        authority_provider=_AllowingAuthorityProvider(),
+        opener=opener,
+    )
+
+
+class TestAcceptCommitSubject:
+    """--accept-commit-subject leaves the form check out for exactly the named
+    commits; every other commit, and the task id guard, stay checked."""
+
+    def test_an_unnamed_offender_is_still_refused_and_is_the_only_one_named(self, capsys):
+        opener = _make_opener(branch_commits=[*_GIT_MERGES, _commit(_BAD, "wrong subject")])
+        code = _merge([*_base_args(), *_accept(_MERGE_A, _MERGE_B)], opener)
+
+        assert code == verb.EXIT_COMMIT_SUBJECT_INVALID
+        err = capsys.readouterr().err
+        assert _BAD in err and _MERGE_A not in err and _MERGE_B not in err
+        assert "--accept-commit-subject" in err
+        assert err.index("--accept-commit-subject") < err.index("--skip-commit-check")
+
+    @pytest.mark.parametrize("report_only", [False, True])
+    def test_each_accepted_commit_is_named_with_subject_and_reason(self, capsys, report_only):
+        argv = [*_base_args(), *_accept(_MERGE_A, _MERGE_B)]
+        if report_only:
+            argv.append("--report-only")
+        code = _merge(argv, _make_opener(branch_commits=_GIT_MERGES))
+
+        captured = capsys.readouterr()
+        assert code == verb.EXIT_OK, captured.err
+        for sha, entry in zip((_MERGE_A, _MERGE_B), _GIT_MERGES):
+            subject = entry["commit"]["message"]
+            line = next(l for l in captured.err.splitlines() if sha in l)
+            assert repr(subject) in line and _REASON in line
+        if report_only:
+            assert all(
+                any(sha in l and _REASON in l for l in captured.out.splitlines())
+                for sha in (_MERGE_A, _MERGE_B)
+            )
+        else:
+            payload = json.loads(captured.out.strip().splitlines()[-1])
+            assert payload["accepted_commit_subjects"] == [
+                {"sha": c["sha"], "subject": c["commit"]["message"], "reason": _REASON}
+                for c in _GIT_MERGES
+            ]
+
+    @pytest.mark.parametrize("mode", ["block", "warn"])
+    def test_the_task_id_guard_still_sees_an_accepted_commit(self, tmp_path, capsys, mode):
+        _write_task_id_guard_config(tmp_path, pattern=_SYNTHETIC_GUARD_PATTERN, mode=mode)
+        argv = _base_args(**{"--repo-path": str(tmp_path)})
+        argv.append("--skip-post-merge")
+        opener = _make_opener(
+            pr_info=_pr_info_with_base(tmp_path),
+            branch_commits=[_commit(_MERGE_A, "Merge WIDGET-42 into lane")],
+        )
+        code = _merge([*argv, *_accept(_MERGE_A)], opener)
+
+        assert code == (verb.EXIT_TASK_ID_GUARD_VIOLATION if mode == "block" else verb.EXIT_OK)
+        assert "WIDGET-42" in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "named, flags",
+        [
+            (_BAD, []),  # not among the commits of the pull request
+            (_MERGE_A, []),  # its subject conforms anyway
+            (_MERGE_A, ["--skip-commit-check"]),  # the check does not run
+            (_MERGE_A, ["--merge-method", "squash"]),
+        ],
+    )
+    def test_a_name_that_accepts_nothing_is_said_and_changes_nothing(self, capsys, named, flags):
+        opener = _make_opener(branch_commits=[_commit(_MERGE_A, "feat: fine")])
+        code = _merge([*_base_args(), *flags, *_accept(named)], opener)
+
+        captured = capsys.readouterr()
+        assert code == verb.EXIT_OK, captured.err
+        assert "--accept-commit-subject" in captured.err and named in captured.err
+        assert "accepted_commit_subjects" not in captured.out
+
+    def test_without_the_option_the_result_has_no_new_key(self, capsys):
+        assert _merge(_base_args(), _make_opener()) == verb.EXIT_OK
+        assert "accepted_commit_subjects" not in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        "values",
+        [
+            ["abc123=short id"],
+            ["A" * 40 + "=upper case id"],
+            ["a" * 40],
+            ["a" * 40 + "="],
+            ["a" * 40 + "=   "],
+            ["a" * 40 + "=two\nlines"],
+            ["a" * 40 + "=trailing break\n"],
+            ["a" * 40 + "=once", "a" * 40 + "=twice"],
+        ],
+    )
+    def test_an_unusable_value_is_a_usage_error_before_any_host_call(self, capsys, values):
+        argv = _base_args()
+        for value in values:
+            argv += ["--accept-commit-subject", value]
+        code = verb.main(
+            argv,
+            token_provider=_RefusingTokenProvider(),
+            authority_provider=_RefusingAuthorityProvider(),
+        )
+
+        assert code == verb.EXIT_USAGE
+        assert repr(values[-1])[1:-1].split("=")[0] in capsys.readouterr().err
+
+
+def _compare_host(platform: str, commits: list[dict], **body_overrides):
+    """A host whose compare answer is served as the platform serves it: GitHub
+    at most 250 without paging parameters and by page with them; Forgejo, which
+    has no paging parameters on compare, all in one answer."""
+    inner = (github_opener if platform == "github" else _make_opener)()
+
+    def opener(req, timeout=30):
+        parsed = urllib.parse.urlsplit(req.full_url)
+        if "/compare/" not in parsed.path:
+            return inner(req, timeout)
+        page = commits
+        if platform == "github":
+            query = dict(urllib.parse.parse_qsl(parsed.query))
+            size = int(query.get("per_page", 250))
+            start = (int(query.get("page", 1)) - 1) * size
+            page = commits[start : start + size]
+        body = {"commits": page, "total_commits": len(commits), **body_overrides}
+        return json_resp(200, {k: v for k, v in body.items() if v is not None})
+
+    return opener
+
+
+def _many(count: int) -> list[dict]:
+    return [_commit(f"{i:040x}", f"feat: step {i}") for i in range(1, count + 1)]
+
+
+@pytest.mark.parametrize("platform", ["forgejo", "github"])
+class TestEveryCommitOfALongPullRequestIsChecked:
+    def test_a_wrong_subject_on_the_last_page_refuses_and_is_named(self, capsys, platform):
+        commits = [*_many(320), _commit(_BAD, "wrong subject")]
+        argv = _base_args(**{"--platform": platform})
+
+        assert _merge(argv, _compare_host(platform, commits)) == verb.EXIT_COMMIT_SUBJECT_INVALID
+        assert _BAD in capsys.readouterr().err
+
+    @pytest.mark.parametrize("total", [9, None, "3", True])
+    def test_a_short_or_uncounted_list_is_an_unreadable_gate_fact(self, capsys, platform, total):
+        argv = _base_args(**{"--platform": platform})
+        opener = _compare_host(platform, _many(3), total_commits=total)
+
+        assert _merge(argv, opener) == verb.EXIT_GATE_FACT_UNAVAILABLE
+        err = capsys.readouterr().err
+        assert "read 3 " in err and f"total_commits is {total!r}" in err
 
 
 #: Synthetic pattern, per CLAUDE.md rule 6 conformance -- no test in this

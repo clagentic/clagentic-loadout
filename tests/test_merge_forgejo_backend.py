@@ -410,7 +410,8 @@ class TestFetchBranchCommitSubjects:
                 "commits": [
                     {"sha": "sha1", "commit": {"message": "feat: first\n\nbody detail"}},
                     {"sha": "sha2", "commit": {"message": "fix(lr-1): second"}},
-                ]
+                ],
+                "total_commits": 2,
             }
         ).encode()
         opener = _opener_sequence([(200, body)])
@@ -423,7 +424,7 @@ class TestFetchBranchCommitSubjects:
         ]
 
     def test_empty_commits_list(self):
-        opener = _opener_sequence([(200, b'{"commits": []}')])
+        opener = _opener_sequence([(200, b'{"commits": [], "total_commits": 0}')])
         result = forgejo_backend.fetch_branch_commit_subjects(
             _API_BASE, "owner", "repo", "main", "headsha", token="tok", opener=opener
         )

@@ -42,12 +42,14 @@ CONFORMANT_SUBJECTS = [
     "fix!: breaking change before colon",
     "docs: update readme",
     "chore: routine maintenance",
+    "style(test): indent a table",
 ]
 
 NON_CONFORMANT_SUBJECTS = [
     "lr-835c57: id-leading, no type",
     "not a conventional subject",
     "Feat: wrong case type",
+    "styles: x",
 ]
 
 

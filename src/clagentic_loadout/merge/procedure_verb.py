@@ -240,6 +240,16 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "A positive integer; absent, no cap flag is printed.",
     )
     parser.add_argument(
+        commit_subjects.ACCEPT_FLAG,
+        action="append",
+        default=None,
+        dest="accept_commit_subject",
+        metavar="SHA=REASON",
+        help="Print this option on the merge and merge-check lines, as given; repeatable. "
+        "loadout-merge then accepts that one commit's subject for the reason given. "
+        "Absent, the lines are unchanged.",
+    )
+    parser.add_argument(
         "--delete-branch",
         action="store_true",
         default=False,
@@ -279,6 +289,7 @@ class Plan:
     merge_message: str = ""
     delete_branch: bool = False
     max_changed_files: int | None = None
+    accepted_commit_subjects: tuple[str, ...] = ()
     base_url: str | None = None
     rulings: tuple[dict[str, Any], ...] = ()
 
@@ -322,9 +333,15 @@ def build_lines(plan: Plan) -> list[dict[str, str]]:
         if plan.max_changed_files is not None
         else []
     )
+    accepted = [
+        part
+        for value in plan.accepted_commit_subjects
+        for part in (commit_subjects.ACCEPT_FLAG, value)
+    ]
     merge = [
         "loadout-merge", *common, "--expected-head-sha", plan.head_sha, *required, *authorized,
-        "--merge-method", plan.merge_method, *message, *cap, "--repo-path", plan.repo_path, *base,
+        "--merge-method", plan.merge_method, *message, *cap, *accepted,
+        "--repo-path", plan.repo_path, *base,
     ]
     close = ["loadout-close-pr", *common, *authorized]
     if plan.delete_branch:
@@ -514,6 +531,9 @@ def _run(
         **({"--git-host-base-url": base_url} if base_url else {}),
     }
     _check_values({**named, **_ruling_values(rulings)})
+    accept_values = tuple(args.accept_commit_subject or ())
+    commit_subjects.parse_accepted_commit_subjects(accept_values)
+    _check_values({f"{commit_subjects.ACCEPT_FLAG} {v!r}": v for v in accept_values})
     # Newline is admitted here only: it is printed as one argument per line, and the
     # `=` form means no line is read as an option, so no leading-dash check applies.
     try:
@@ -579,7 +599,8 @@ def _run(
         head_sha=head_sha, repo_path=args.repo_path, required_roles=required,
         authorized_roles=authorized, merge_method=args.merge_method,
         merge_message=args.merge_message, delete_branch=args.delete_branch,
-        max_changed_files=args.max_changed_files, base_url=base_url, rulings=tuple(rulings),
+        max_changed_files=args.max_changed_files,
+        accepted_commit_subjects=accept_values, base_url=base_url, rulings=tuple(rulings),
     )
     payload = {
         "result": "procedure",
