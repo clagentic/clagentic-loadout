@@ -59,6 +59,7 @@ from clagentic_loadout.transcript import verb as transcript_verb
 from clagentic_loadout.transport import git_host_api
 from clagentic_loadout.session import verb as session_verb
 from clagentic_loadout.spec import verb as spec_verb
+from clagentic_loadout.unshipped import verb as unshipped_verb
 from clagentic_loadout.update import verb as update_verb
 from clagentic_loadout.transport import stage_body_verb
 from clagentic_loadout.verdict_record import verb as record_verb
@@ -103,6 +104,7 @@ _ARGPARSE_VERBS = [
     ("ci-cancel", ci_verb.cancel_main, "--version"),
     ("session", session_verb.main, "--version"),
     ("transcript", transcript_verb.main, "--version"),
+    ("unshipped", unshipped_verb.main, "--version"),
     ("config", config_show_verb.main, "--version"),
     ("config-show", lambda argv: config_show_verb.main(["show", *argv]), "--version"),
     ("config-set", lambda argv: config_show_verb.main(["set", *argv]), "--version"),
