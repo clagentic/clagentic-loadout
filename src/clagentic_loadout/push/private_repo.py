@@ -247,6 +247,14 @@ def _tracking_ref(refspecs: list[str], ref: str) -> str | None:
     return None
 
 
+def ls_remote_arguments(remote: str, ref: str | None) -> list[str]:
+    """The `ls-remote` that reads branch *ref* of *remote*, or with None every
+    ref and what HEAD names."""
+    if ref is None:
+        return ["ls-remote", "--symref", "--", remote]
+    return ["ls-remote", "--exit-code", "--", remote, f"refs/heads/{ref}"]
+
+
 class PrivateRepository:
     """One private bare repository. Built by `open_private_repository`;
     unusable after it closes."""
@@ -264,8 +272,8 @@ class PrivateRepository:
             cwd=self.path,
         )
 
-    def ls_remote(self, env: dict, url: str, ref: str) -> subprocess.CompletedProcess:
-        return self._network(env, ["ls-remote", "--exit-code", "--", url, f"refs/heads/{ref}"])
+    def ls_remote(self, env: dict, url: str, ref: str | None) -> subprocess.CompletedProcess:
+        return self._network(env, ls_remote_arguments(url, ref))
 
     def fetch(self, env: dict, url: str, source: str) -> subprocess.CompletedProcess:
         if _OBJECT_ID_RE.fullmatch(source):

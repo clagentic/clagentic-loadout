@@ -191,6 +191,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+from clagentic_loadout.process_tree import run_to_completion
 from clagentic_loadout.push import private_repo
 from clagentic_loadout.push.destination_guard import (
     approved_urls,
@@ -1076,22 +1077,27 @@ class LsRemoteResult(subprocess.CompletedProcess):
 
 def git_ls_remote_with_token(
     remote: str,
-    ref: str,
-    token: str,
+    ref: str | None,
+    token: str | None,
     git_cwd: Path | None = None,
     *,
     temp_parent: str | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess:
     """Run `git ls-remote --exit-code <remote> refs/heads/<ref>` through the
     SAME credentialed, hermetic envelope the push itself used, and return the
     completed process unexamined (stdout and stderr both redacted of *token*).
+    *ref* None lists every ref and what HEAD names; *token* None sends no
+    credential. With *timeout*, a call that runs longer is ended and raises
+    subprocess.TimeoutExpired (not applied on the private-repository path).
 
     The post-push readback needs this: an ls-remote under the caller's
     ambient credentials fails against any remote the ambient identity cannot
     read, which made a push that had landed look unconfirmed. Same
     hermeticity pre-flight as push and fetch, same fail-closed errors.
     """
-    _hermeticity_preflight(f"read back {ref!r} from the tracking remote", git_cwd, temp_parent)
+    wanted = "every ref" if ref is None else repr(ref)
+    _hermeticity_preflight(f"read back {wanted} from the tracking remote", git_cwd, temp_parent)
     settings, urls = _private_route(
         remote, push=False, action="the remote read", git_cwd=git_cwd, temp_parent=temp_parent
     )
@@ -1105,13 +1111,12 @@ def git_ls_remote_with_token(
             temp_parent=temp_parent,
             login=login,
         ) as (env, options):
-            result = subprocess.run(
-                ["git", *options, "ls-remote", "--exit-code", "--", remote, f"refs/heads/{ref}"],
-                capture_output=True,
-                text=True,
-                env=env,
-                cwd=str(git_cwd) if git_cwd is not None else None,
-            )
+            argv = ["git", *options, *private_repo.ls_remote_arguments(remote, ref)]
+            cwd = str(git_cwd) if git_cwd is not None else None
+            if timeout is None:
+                result = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=cwd)
+            else:
+                result = run_to_completion(argv, timeout=timeout, env=env, cwd=cwd)
     else:
         env_for = _env_factory(temp_parent=temp_parent, addresses=urls, login=login)
         with private_repo.open_private_repository(
@@ -1123,8 +1128,8 @@ def git_ls_remote_with_token(
     read = LsRemoteResult(
         result.args,
         result.returncode,
-        stdout=redact_push_secrets(result.stdout, known_secrets=(token,)),
-        stderr=redact_push_secrets(result.stderr, known_secrets=(token,)),
+        stdout=redact_push_secrets(result.stdout, known_secrets=(token,) if token else ()),
+        stderr=redact_push_secrets(result.stderr, known_secrets=(token,) if token else ()),
     )
     if result.returncode != 0:
         read.explanation = login.explanation(result.stderr)
