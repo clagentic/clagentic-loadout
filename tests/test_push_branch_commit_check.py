@@ -176,6 +176,7 @@ class TestCheckBranchForStrayMergeCommits:
         (clone / "a.txt").write_text("a\n")
         _git(["add", "a.txt"], clone)
         _git(["commit", "-m", "feat: add a"], clone)
+        _git(["commit", "--allow-empty", "-m", "style(test): indent a table"], clone)
         check_branch_for_stray_merge_commits(
             clone, "main", merge_method=REAL_MERGE_METHOD,
         )  # no raise
