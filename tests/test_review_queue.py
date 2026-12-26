@@ -1,4 +1,4 @@
-"""The host queue of `loadout-review run` and `loadout-review queue run`.
+"""The host queue of `loadout-review run` and `loadout-review queue hold`.
 
 Every row starts the verb as separate processes against the fake host of the review CLI
 tests and a stub engine that logs its start and end and ends when a release file
@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
 import textwrap
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -123,11 +125,20 @@ class Host:
         }
         return self._spawn([sys.executable, "-c", _RUNNER, json.dumps(spec)], extra_env)
 
-    def queue_run(self, *args: str, extra_env: dict | None = None, **popen) -> subprocess.Popen[str]:
+    def hold(self, *args: str, extra_env: dict | None = None) -> subprocess.Popen[str]:
         return self._spawn(
-            [sys.executable, "-m", "clagentic_loadout.review.cli", "queue", "run", *args],
-            extra_env, **popen,
+            [sys.executable, "-m", "clagentic_loadout.review.cli", "queue", "hold", *args],
+            extra_env, stdin=subprocess.PIPE,
         )
+
+    def go_line(self, proc: subprocess.Popen[str]) -> dict:
+        assert select.select([proc.stdout], [], [], _PATIENCE)[0], "no line"
+        return json.loads(proc.stdout.readline())
+
+    def close_input(self, proc: subprocess.Popen[str]) -> tuple[int, str, str]:
+        proc.stdin.close()
+        proc.stdin = None
+        return self.finish(proc)
 
     def _spawn(self, argv: list[str], extra_env: dict | None, **popen) -> subprocess.Popen[str]:
         proc = subprocess.Popen(
@@ -311,15 +322,19 @@ def _a_place_past_its_keep_time_is_given_up(host: Host) -> None:
     host.result(third)
 
 
-def _off_takes_no_place(host: Host) -> None:
-    for value in ("", "0"):
-        host.env[_LIMIT] = value
-        proc = host.review("a")
-        host.release("a")
-        returncode, out, err = host.finish(proc)
-        assert returncode == 0, err
-        assert "queue" not in err and json.loads(out)["result"] == "complete"
-        assert not host.queue.exists()
+def _off_takes_no_place(value: str, host: Host) -> None:
+    host.env[_LIMIT] = value
+    proc = host.review("a")
+    host.release("a")
+    returncode, out, err = host.finish(proc)
+    assert returncode == 0, err
+    assert "queue" not in err and json.loads(out)["result"] == "complete"
+    hold = host.hold()
+    line = host.go_line(hold)
+    assert (line["result"], line["held"], line["reason"]) == ("go", False, "the review queue is off")
+    assert hold.poll() is None
+    assert host.close_input(hold)[:2] == (0, "")
+    assert not host.queue.exists()
 
 
 def _an_unusable_directory_is_no_refusal(host: Host) -> None:
@@ -331,9 +346,11 @@ def _an_unusable_directory_is_no_refusal(host: Host) -> None:
     assert returncode == 0, err
     assert json.loads(out)["result"] == "complete"
     assert str(host.queue) in err and "without a place" in err
-    command = host.queue_run("--", sys.executable, "-c", "raise SystemExit(7)")
-    returncode, _, err = host.finish(command)
-    assert returncode == 7 and "without a place" in err
+    hold = host.hold()
+    line = host.go_line(hold)
+    assert line["held"] is False and str(host.queue) in line["reason"]
+    returncode, _, err = host.close_input(hold)
+    assert returncode == 0 and "without a place" in err
 
 
 def _a_full_test_slot_is_another_queue(host: Host) -> None:
@@ -348,91 +365,104 @@ def _a_full_test_slot_is_another_queue(host: Host) -> None:
         held.release()
 
 
-_COMMAND = (
-    "import sys, time, os\n"
-    "print('out:' + sys.stdin.read())\n"
-    "print('err', file=sys.stderr)\n"
-    "open(sys.argv[1], 'w').write('started')\n"
-    "while not os.path.exists(sys.argv[2]):\n"
-    "    time.sleep(0.02)\n"
-    "raise SystemExit(5)\n"
-)
-
-
-def _a_command_queues_like_a_review(host: Host) -> None:
+def _a_hold_queues_like_a_review(host: Host) -> None:
     first = host.review("a")
     host.engine_started("a")
-    marker, done = host.root / "started", host.root / "done"
-    command = host.queue_run(
-        "--label", "scan", "--", sys.executable, "-c", _COMMAND, str(marker), str(done),
-        stdin=subprocess.PIPE,
-    )
-    waiter = _wait_for("the command is queued", lambda: host.read_queue()["waiters"])
-    assert [w["label"] for w in waiter] == ["scan"] and not marker.exists()
+    hold = host.hold("--label", "scan")
+    waiter = _wait_for("the hold is queued", lambda: host.read_queue()["waiters"])
+    assert [w["label"] for w in waiter] == ["scan"]
     third = host.review("c")
     host.waits("c")
+    assert not select.select([hold.stdout], [], [], 0)[0]
 
     host.release("a", "c")
-    command.stdin.write("in")
-    command.stdin.close()
-    command.stdin = None
-    _wait_for("the command started", marker.exists)
+
+    assert host.go_line(hold) == {"result": "go", "held": True}
     assert [h["label"] for h in host.read_queue()["holders"]] == ["scan"]
     assert "start c" not in host.log()
-    done.write_text("")
-
-    returncode, out, err = host.finish(command)
-    assert (returncode, out) == (5, "out:in\n") and "err\n" in err
+    returncode, out, err = host.close_input(hold)
+    assert (returncode, out) == (0, ""), err
     host.result(first)
     host.result(third)
 
 
-def _a_queued_command_is_not_started_and_keeps_its_place(host: Host) -> None:
+# A program that starts a hold with a pipe, hands on the line and stays.
+_STARTER = (
+    "import subprocess, sys, time\n"
+    "hold = subprocess.Popen(\n"
+    "    [sys.executable, '-m', 'clagentic_loadout.review.cli', 'queue', 'hold'],\n"
+    "    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)\n"
+    "print(hold.stdout.readline(), end='', flush=True)\n"
+    "time.sleep(90)\n"
+)
+
+
+def _a_killed_starter_gives_the_place_back(host: Host) -> None:
+    starter = host._spawn([sys.executable, "-c", _STARTER], None)
+    assert host.go_line(starter)["held"] is True
+    second = host.review("b")
+    host.waits("b")
+
+    starter.send_signal(signal.SIGKILL)
+    starter.wait(timeout=_PATIENCE)
+
+    host.engine_started("b")
+    host.release("b")
+    host.result(second)
+
+
+def _a_queued_hold_says_nothing_of_going_on_and_keeps_its_place(host: Host) -> None:
     first = host.review("a")
     host.engine_started("a")
-    marker = host.root / "started"
-    write = ("--key", "k", "--", sys.executable, "-c", "import sys; open(sys.argv[1], 'w')", str(marker))
 
-    returncode, out, err = host.finish(host.queue_run(*write, extra_env={_CALL_SECONDS: "0.3"}))
+    queued = host.result(host.hold("--key", "k", extra_env={_CALL_SECONDS: "0.3"}), 10)
 
-    assert (returncode, out) == (120, "") and not marker.exists(), err
+    assert queued["result"] == "resume" and queued["position"] == 1 and queued["holders"]
     [kept] = host.read_queue()["waiters"]
-    again = host.queue_run(*write)
-    _wait_for("the command waits again", lambda: not host.read_queue()["waiters"][0]["kept"])
+    again = host.hold("--key", "k")
+    _wait_for("the hold waits again", lambda: not host.read_queue()["waiters"][0]["kept"])
     assert host.read_queue()["waiters"][0]["run_id"] == kept["run_id"]
     host.release("a")
-    assert host.finish(again)[0] == 0 and marker.exists()
+    assert host.go_line(again)["held"] is True
+    assert host.close_input(again)[0] == 0
     host.result(first)
 
 
-def _command_exit_codes(host: Host) -> None:
-    for command, expected, said in (
-        ([sys.executable, "-c", "raise SystemExit(120)"], 121, "exited 120"),
-        ([sys.executable, "-c", "import os; os.kill(os.getpid(), 9)"], 137, ""),
-        ([str(host.root / "absent")], 122, "could not be started"),
-    ):
-        returncode, _, err = host.finish(host.queue_run("--", *command))
-        assert returncode == expected and said in err, err
+def _a_signal_ends_a_holding_call(number: int, host: Host) -> None:
+    hold = host.hold()
+    assert host.go_line(hold)["held"] is True
+
+    hold.send_signal(number)
+
+    returncode, _, err = host.finish(hold)
+    assert returncode == 0 and "Traceback" not in err, err
+    assert host.read_queue()["holders"] == []
 
 
-def _signals_end_the_command_tree_before_the_place(host: Host) -> None:
-    child = (
-        "import subprocess, sys, time\n"
-        "grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)'])\n"
-        "open(sys.argv[1], 'w').write(str(grandchild.pid))\n"
-        "time.sleep(90)\n"
+def _a_signal_ends_a_waiting_call(number: int, host: Host) -> None:
+    first = host.review("a")
+    host.engine_started("a")
+    hold = host.hold()
+    _wait_for("the hold is queued", lambda: host.read_queue()["waiters"])
+
+    hold.send_signal(number)
+
+    returncode, out, err = host.finish(hold)
+    assert (returncode, out) == (128 + number, "") and "Traceback" not in err, err
+    assert host.read_queue()["waiters"] == []
+    host.release("a")
+    host.result(first)
+
+
+def _no_form_takes_a_command(host: Host) -> None:
+    marker = host.root / "started"
+    proc = host._spawn(
+        [sys.executable, "-m", "clagentic_loadout.review.cli", "queue", "run", "--",
+         sys.executable, "-c", "import sys; open(sys.argv[1], 'w')", str(marker)],
+        None,
     )
-    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        marker = host.root / f"pid-{int(number)}"
-        proc = host.queue_run("--", sys.executable, "-c", child, str(marker))
-        pid = int(_wait_for("the command started", lambda: marker.exists() and marker.read_text()))
-
-        proc.send_signal(number)
-
-        assert host.finish(proc)[0] == 128 + number
-        stat = Path(f"/proc/{pid}/stat")
-        assert not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] in "ZX"
-        assert host.read_queue()["holders"] == []
+    returncode, _, err = host.finish(proc)
+    assert returncode == 1 and "invalid choice: 'run'" in err and not marker.exists(), err
 
 
 @pytest.mark.parametrize(
@@ -444,15 +474,19 @@ def _signals_end_the_command_tree_before_the_place(host: Host) -> None:
         _waiting_is_outside_the_engine_limit,
         _call_limit_keeps_the_place,
         _a_place_past_its_keep_time_is_given_up,
-        _off_takes_no_place,
+        pytest.param(partial(_off_takes_no_place, ""), id="unset_takes_no_place"),
+        pytest.param(partial(_off_takes_no_place, "0"), id="zero_takes_no_place"),
         _an_unusable_directory_is_no_refusal,
         _a_full_test_slot_is_another_queue,
-        _a_command_queues_like_a_review,
-        _a_queued_command_is_not_started_and_keeps_its_place,
-        _command_exit_codes,
-        _signals_end_the_command_tree_before_the_place,
+        _a_hold_queues_like_a_review,
+        _a_killed_starter_gives_the_place_back,
+        _a_queued_hold_says_nothing_of_going_on_and_keeps_its_place,
+        pytest.param(partial(_a_signal_ends_a_holding_call, signal.SIGTERM), id="sigterm_ends_a_holding_call"),
+        pytest.param(partial(_a_signal_ends_a_holding_call, signal.SIGHUP), id="sighup_ends_a_holding_call"),
+        pytest.param(partial(_a_signal_ends_a_waiting_call, signal.SIGINT), id="sigint_ends_a_waiting_call"),
+        _no_form_takes_a_command,
     ],
-    ids=lambda row: row.__name__.lstrip("_"),
+    ids=lambda row: getattr(row, "__name__", "").lstrip("_"),
 )
 def test_host_queue(row, tmp_path: Path) -> None:
     host = Host(tmp_path / "host")

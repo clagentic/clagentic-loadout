@@ -1,7 +1,8 @@
 """review.review_queue — a first-come host queue for review runs and other heavy work.
 
 ``loadout-review run`` takes a place before it reads the pull request and keeps it until
-its outcome is known; ``loadout-review queue run`` takes one for any command. The queue
+its outcome is known; ``loadout-review queue hold`` takes one for another program, which
+does its own work while the place is held: nothing here starts a command. The queue
 is off unless a limit is set. It is the slot, ticket and holder code of
 ``repo_test.locks`` in a directory and with a limit of its own.
 
@@ -17,8 +18,8 @@ import hashlib
 import json
 import os
 import secrets
+import select
 import signal
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -26,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from clagentic_loadout import artifact_store
-from clagentic_loadout.process_tree import end_process_tree, raise_on_termination
+from clagentic_loadout.process_tree import raise_on_termination
 from clagentic_loadout.repo_test import liveness, locks
 from clagentic_loadout.review.atomic_io import ensure_private_dir
 from clagentic_loadout.transport.provider_config import load_user_config_section
@@ -45,9 +46,6 @@ _STORE = artifact_store.StoreKind(
     "review queue", QUEUE_DIR_ENV_VAR, CONFIG_SECTION, CONFIG_KEY_QUEUE_DIR, "review-queue"
 )
 _SHOWN_KEYS = ("run_id", "repo", "pull_request", "label", "started_at")
-#: The signals to the `queue run` wrapper that end its command.
-_ENDING_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
-_COMMAND_POLL_SECONDS = 0.1
 
 SettingError = (locks.SlotLimitError, locks.LockWaitBudgetError)
 Say = Callable[[str, str], None]
@@ -122,15 +120,16 @@ def take_place(
     shown: Mapping[str, str],
     say: Say,
     config_root: str | Path | None = None,
-) -> None:
+) -> str | None:
     """Wait for a slot and leave its lock in *held*, which the caller releases when its
-    work is done. Returns at once, holding nothing, when the queue is off or cannot be
-    used. *say* gets a status and a text while waiting. Raises StillQueued when the
+    work is done, and return None. Returns at once, holding nothing, when the queue is
+    off or cannot be used, with the reason. *say* gets a status and a text while
+    waiting. Raises StillQueued when the
     per-call limit passes, and SlotLimitError or LockWaitBudgetError for a malformed
     setting."""
     slots, _ = limit(config_root=config_root)
     if not slots:
-        return
+        return "the review queue is off"
     budget = call_seconds(config_root=config_root)
     directory = queue_directory(config_root=config_root)
     queue = _queue(directory)
@@ -168,9 +167,12 @@ def take_place(
                 ticket = None
             raise StillQueued(position, exc.holders, time.time() - record["joined_at"], kept) from None
     except (OSError, locks.LockError) as exc:
-        say("unavailable", f"cannot use the review queue directory {str(directory)!r}: {exc}; running without a place")
+        reason = f"cannot use the review queue directory {str(directory)!r}: {exc}"
+        say("unavailable", f"{reason}; running without a place")
+        return reason
     finally:
         locks.drop_ticket(ticket)
+    return None
 
 
 def read_queue(*, config_root: str | Path | None = None) -> dict[str, Any]:
@@ -207,50 +209,35 @@ def read_queue(*, config_root: str | Path | None = None) -> dict[str, Any]:
 def add_queue_parser(subparsers: argparse._SubParsersAction) -> None:
     queue = subparsers.add_parser(
         "queue",
-        help="Show the host queue of review runs, or run a command in it.",
+        help="Show the host queue of review runs, or hold a place in it.",
         description="Without a subcommand: print one JSON object with the queue's limit and its "
         "source, each holder and each waiter in order. Reads only.",
     )
     nested = queue.add_subparsers(dest="queue_command")
-    run = nested.add_parser(
-        "run",
-        help="Run a command once it has a place in the queue.",
-        description="Wait for a place, run COMMAND with this process's standard input, output and "
-        "error, and hold the place until it ends. With the queue off or unusable the command runs "
-        "at once. SIGTERM, SIGHUP and SIGINT end the command and everything it started; a SIGKILL "
-        "of this wrapper leaves the command running without its place.",
-        epilog="Exit codes: 120 still queued when the per-call wait limit passed (the command was "
-        "not started and the place is kept); 121 the command itself exited with a code from 120 to "
-        "124 (the code is on standard error); 122 the command could not be started; 123 and 124 are "
-        "reserved. Every other code is the command's own; 128+N when signal N ended it.",
+    hold = nested.add_parser(
+        "hold",
+        help="Hold a place in the queue until standard input closes.",
+        description="Wait for a place, print one JSON line saying the caller may go on, and hold "
+        "the place until standard input closes. Start it with a pipe as standard input, wait for "
+        "the line, do the work, close the pipe; the work's own children must not inherit the pipe, "
+        "or the place is held until they end too. With the queue off or unusable the line comes at "
+        'once, with "held": false and the reason. No command is started. SIGTERM, SIGHUP and SIGINT '
+        "give the place back.",
+        epilog="Exit codes: 0 the line was printed and the call ended; 3 a queue setting is "
+        "malformed; 10 still queued when the per-call wait limit passed (no line saying to go on; "
+        "the same call keeps the place); 128+N when signal N ended a call that was still waiting.",
     )
-    run.add_argument("--label", default=None, help="Name shown in the queue (default: the command's file name).")
-    run.add_argument(
+    hold.add_argument("--label", default=None, help="Name shown in the queue (default: hold).")
+    hold.add_argument(
         "--key",
         default=None,
-        help="Finds a kept place again (default: made from the current directory and the command).",
+        help="Finds a kept place again (default: made from the current directory and the label).",
     )
-    run.add_argument("command_argv", nargs=argparse.REMAINDER, metavar="-- COMMAND [ARG...]")
-
-
-@contextlib.contextmanager
-def _signals_recorded(received: list[int]) -> Iterator[None]:
-    """Record an ending signal instead of acting on it, so that none can interrupt
-    the start of the command or the ending of its process tree."""
-    def handler(signum: int, _frame: object) -> None:
-        received.append(signum)
-
-    previous = {number: signal.signal(number, handler) for number in _ENDING_SIGNALS}
-    try:
-        yield
-    finally:
-        for number, old in previous.items():
-            signal.signal(number, signal.SIG_DFL if old is None else old)
 
 
 @contextlib.contextmanager
 def _interrupt_exits() -> Iterator[None]:
-    """SIGINT ends a waiting wrapper like the other ending signals, with no traceback."""
+    """SIGINT ends a call like the other ending signals, with no traceback."""
     def handler(signum: int, _frame: object) -> None:
         raise SystemExit(128 + signum)
 
@@ -261,53 +248,53 @@ def _interrupt_exits() -> Iterator[None]:
         signal.signal(signal.SIGINT, signal.SIG_DFL if previous is None else previous)
 
 
-def _run_to_end(argv: Sequence[str], say: Say) -> int:
-    """The exit status of *argv*, 128+N when signal N ended it or this wrapper.
-    Raises OSError when it cannot be started."""
-    received: list[int] = []
-    with _signals_recorded(received):
-        # A session of its own keeps everything it starts findable, also after an
-        # intermediate parent has exited.
-        process = subprocess.Popen(list(argv), start_new_session=True)
-        while not received:
-            try:
-                code = process.wait(timeout=_COMMAND_POLL_SECONDS)
-            except subprocess.TimeoutExpired:
-                continue
-            return code if code >= 0 else 128 - code
-        if not end_process_tree(process.pid):
-            say("warning", "some processes of the command could not be ended")
-        process.wait()
-        return 128 + received[0]
+def _wait_until_input_closes() -> None:
+    """Return when standard input is at its end or unreadable; what arrives is dropped."""
+    if sys.stdin is None:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        descriptor = sys.stdin.fileno()
+        while True:
+            # Also right for a descriptor that was handed over non-blocking.
+            select.select([descriptor], [], [])
+            if not os.read(descriptor, 65536):
+                return
 
 
-def run_queued(
-    argv: Sequence[str],
-    *,
-    label: str | None,
-    key: str | None,
-    say: Say,
-    config_root: str | Path | None = None,
-) -> int:
-    """Take a place, run *argv*, release the place. Returns the command's exit status;
-    raises StillQueued or a setting error before it starts, and OSError when it cannot
-    be started."""
+def hold_place(
+    *, label: str | None, key: str | None, say: Say, config_root: str | Path | None = None
+) -> None:
+    """Take a place, say on standard output that the caller may go on, and keep the place
+    until standard input closes. A termination signal after that returns; one during
+    the wait raises SystemExit(128 + signal). Raises StillQueued or a setting error,
+    having printed nothing."""
     held = locks.Held()
     cwd = ""
-    # A removed working directory is no reason not to run the command.
+    # A removed working directory is no reason to refuse a place.
     with contextlib.suppress(OSError):
         cwd = os.getcwd()
-    found_by = place_key("command", key) if key else place_key("command", cwd, *argv)
+    found_by = place_key("hold", key) if key else place_key("hold", cwd, label)
+    may_go_on = False
     try:
         with raise_on_termination(), _interrupt_exits():
-            take_place(
+            reason = take_place(
                 held,
                 key=found_by,
-                shown={"label": label or Path(argv[0]).name},
+                shown={"label": label or "hold"},
                 say=say,
                 config_root=config_root,
             )
-        return _run_to_end(argv, say)
+            may_go_on = True
+            line: dict[str, Any] = {"result": "go", "held": reason is None}
+            if reason is not None:
+                line["reason"] = reason
+            # A caller that is gone reads nothing; its closed input ends the call.
+            with contextlib.suppress(OSError):
+                print(json.dumps(line), flush=True)
+            _wait_until_input_closes()
+    except SystemExit:
+        if not may_go_on:
+            raise
     finally:
         held.release()
 
@@ -327,11 +314,11 @@ __all__ = [
     "add_queue_parser",
     "call_seconds",
     "describe",
+    "hold_place",
     "limit",
     "place_key",
     "print_queue",
     "queue_directory",
     "read_queue",
-    "run_queued",
     "take_place",
 ]

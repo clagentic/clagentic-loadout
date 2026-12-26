@@ -45,7 +45,8 @@ one to post its judgement, and nothing else:
         (review.staged_inputs).
   queue
         offline, no caller: who holds and who waits in the host queue of review runs;
-        `queue run -- COMMAND` runs any command in that queue (review.review_queue).
+        `queue hold` holds a place in it until standard input closes, for another
+        program's own work (review.review_queue).
         `run` takes its own place when the queue is on.
 
 Both bind --caller to the attested invoking identity before any I/O, exactly
@@ -304,13 +305,6 @@ EXIT_INPUT_NOT_STAGED = 34
 #: `stage`, `teardown`, `check-drops`, `apply-drops` and `keep-evidence`: an input
 #: is unusable (unreadable, malformed or naming nothing), and nothing was written.
 EXIT_REFUSED = 64
-#: `queue run` only, beside the command's own exit codes: the command was not
-#: started because this call's turn had not come; it exited with a code of this
-#: range, 120 to 124; it could not be started. 123 and 124 are reserved.
-EXIT_QUEUE_NOT_STARTED = 120
-EXIT_QUEUE_COMMAND_CODE = 121
-EXIT_QUEUE_COMMAND_UNSTARTABLE = 122
-_QUEUE_RESERVED_CODES = range(EXIT_QUEUE_NOT_STARTED, 125)
 
 _GIT_PROBE_TIMEOUT_SECONDS = 10
 RUN_ROOT_ENV_VAR = "CLAGENTIC_LOADOUT_REVIEW_RUN_ROOT"
@@ -366,8 +360,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "`run` exit codes: 0 complete, 10 resume (run the identical command "
             "again), 20 blocked.\n"
             "\n"
-            "`queue` shows the host queue of review runs; `queue run -- COMMAND` runs a "
-            "command in it (its own exit codes: `loadout-review queue run --help`).\n"
+            "`queue` shows the host queue of review runs; `queue hold` holds a place in "
+            "it until standard input closes (`loadout-review queue hold --help`).\n"
             "\n"
             "`evaluate` computes a verdict from a findings file offline; see "
             "`loadout-review evaluate --help`.\n"
@@ -857,32 +851,20 @@ def _emit_queue(status: str, text: str) -> None:
 
 
 def _queue_command(args: argparse.Namespace, *, config_root) -> int:
-    """`queue` and `queue run`."""
-    if args.queue_command is None:
-        try:
-            review_queue.print_queue(config_root=config_root)
-        except review_queue.SettingError as exc:
-            print(f"loadout-review: {exc}", file=sys.stderr)
-            return EXIT_PROFILE_INVALID
-        return EXIT_OK
-    command = args.command_argv[1:] if args.command_argv[:1] == ["--"] else args.command_argv
-    if not command:
-        print("loadout-review: queue run needs a command after --", file=sys.stderr)
-        return EXIT_USAGE
+    """`queue` and `queue hold`."""
     try:
-        code = review_queue.run_queued(
-            command, label=args.label, key=args.key, say=_emit_queue, config_root=config_root
-        )
-    except review_queue.StillQueued as exc:
-        print(f"loadout-review: {exc}; the command was not started", file=sys.stderr)
-        return EXIT_QUEUE_NOT_STARTED
-    except (*review_queue.SettingError, OSError) as exc:
-        print(f"loadout-review: {command[0]!r} could not be started: {exc}", file=sys.stderr)
-        return EXIT_QUEUE_COMMAND_UNSTARTABLE
-    if code in _QUEUE_RESERVED_CODES:
-        print(f"loadout-review: the command exited {code}", file=sys.stderr)
-        return EXIT_QUEUE_COMMAND_CODE
-    return code
+        if args.queue_command is None:
+            review_queue.print_queue(config_root=config_root)
+        else:
+            review_queue.hold_place(
+                label=args.label, key=args.key, say=_emit_queue, config_root=config_root
+            )
+    except review_queue.SettingError as exc:
+        print(f"loadout-review: {exc}", file=sys.stderr)
+        return EXIT_PROFILE_INVALID
+    except review_queue.StillQueued as queued:
+        return _report_outcome(_queued_outcome(queued))
+    return EXIT_OK
 
 
 def _queued_outcome(queued: review_queue.StillQueued) -> RunOutcome:

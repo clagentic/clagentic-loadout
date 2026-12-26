@@ -780,7 +780,7 @@ loadout-review churn --caller <role> --repo <owner/repo> --pr <n> [--platform ..
 loadout-review open --caller <role> --repo <owner/repo> --pr <n> [--platform ...]
                     [--repo-path <dir>]
 loadout-review queue
-loadout-review queue run [--label TEXT] [--key TEXT] -- COMMAND [ARG...]
+loadout-review queue hold [--label TEXT] [--key TEXT]
 ```
 
 `post` also takes `--clear <finding-id> <reason>` (repeatable) to clear the role's own
@@ -1114,7 +1114,7 @@ is off by default, and then `run` takes no place and writes nothing to the queue
 
 The environment variable wins over the user config (`~/.config/clagentic/loadout/config.yaml`). A
 repository cannot set any of them. A malformed number is refused with the value and its source
-named (`run` and `queue`: exit `3`). The limit is separate from the one for
+named (`run`, `queue` and `queue hold`: exit `3`). The limit is separate from the one for
 [full test runs](repo-test.md#concurrent-runs): a suite holds its slot far longer than a review, so a
 shared number would make each wait on the other.
 
@@ -1139,22 +1139,35 @@ on. A kept place at the head of the queue holds it for up to those 120 seconds.
 order (`position`, `run_id`, `repo`, `pull_request` or `label`, `seconds_waited`, `kept`). `limit`
 is the one the reading process resolves.
 
-**`loadout-review queue run -- COMMAND`** lets another program on the host use the same queue. It
-waits for a place, runs the command with its own standard input, output and error in a session of
-its own, and holds the place until the command ends. It adds no time limit. `--label` is the name
-the read-out shows (default: the command's file name); `--key` is what a kept place is found by
-(default: the current directory and the command). With the queue off or unusable the command runs at
-once. SIGTERM, SIGHUP and SIGINT end the command and every process it started before the place is
-given up; only a SIGKILL of the wrapper leaves the command running without its place.
+**`loadout-review queue hold`** lets another program on the host use the same queue. It waits for a
+place in arrival order with the review runs, prints one JSON line on standard output and holds the
+place until its standard input closes. It starts no command; the program does its own work. A
+program uses it like this:
+
+1. Start `loadout-review queue hold` with a pipe as its standard input.
+2. Wait for the line on its standard output. `{"result": "go", "held": true}` says a place is held.
+3. Do the work.
+4. Close the pipe. The call gives the place back and exits `0`.
+
+The work's own children must not inherit the pipe: while any process holds its write end open, the
+input is not closed and the place stays held until they end too. A program that is killed closes its
+pipe, so its place is given back.
+
+With the queue off, or its directory unusable, the line comes at once as `{"result": "go", "held":
+false, "reason": "..."}` and the call ends the same way, so a caller needs one code path. `--label`
+is the name the read-out shows (default: `hold`); `--key` is what a kept place is found by (default:
+the current directory and the label). The call adds no time limit of its own. When the per-call
+limit passes it prints the same `resume` object as `run`, which does not say to go on, and exits
+`10`; the same call with the same key keeps the place. SIGTERM, SIGHUP and SIGINT end a waiting or
+holding call and give the place back.
 
 | Exit code | Meaning |
 | --- | --- |
-| `120` | still queued when the call limit passed: the command was not started and the place is kept |
-| `121` | the command itself exited with a code from `120` to `124`; the code is on standard error |
-| `122` | the command could not be started (also: a malformed queue setting) |
-| `123`, `124` | reserved |
-| `1` | usage error of `queue run` itself, before anything runs |
-| any other | the command's own; `128+N` when signal `N` ended it or the wrapper |
+| `0` | the line was printed and the call ended: input closed, or a signal while holding |
+| `3` | a queue setting is malformed |
+| `10` | still queued when the call limit passed; the place is kept |
+| `1` | usage error |
+| `128+N` | signal `N` ended a call that was still waiting; no line was printed |
 
 A process in another PID namespace cannot be seen as alive, so its ticket can be dropped and it
 then waits without a place in the order; the slot itself is a kernel lock and still holds. Under a
