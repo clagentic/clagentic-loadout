@@ -7,7 +7,7 @@ listed for ever); its tree is one the origin has, which a push that rewrites the
 author still leaves; every file its commits change is the same at the default
 branch tip; or every one of its patches is on the default branch. A step of a
 line that has arrived has arrived with it. What remains is reported by the end
-of each line of work, with every name that holds a step.
+of each line of work, with every name that holds a step that has not arrived.
 
 Each rule is asked of all heads in one git process, not one process per head.
 """
@@ -210,7 +210,7 @@ def never_pushed(checkout: Checkout, remote: RemoteRefs, *, now: float) -> Part:
     open_heads = [h for h in under if h not in landed]
     inner = set().union(*(under[h] - {h} for h in open_heads))
     for end in (h for h in open_heads if h not in inner):
-        line = under[end]
+        line = under[end] - landed
         steps = sorted(h for h in line if h in branches or h in worktrees)
         newest = max(graph[c].time for c in line)
         part.entries.append(
