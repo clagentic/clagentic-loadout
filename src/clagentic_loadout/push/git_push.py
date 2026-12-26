@@ -1112,6 +1112,10 @@ def git_ls_remote_with_token(
             login=login,
         ) as (env, options):
             argv = ["git", *options, *private_repo.ls_remote_arguments(remote, ref)]
+            if ref is None:
+                # A full listing belongs to *remote* alone: an inherited GIT_DIR
+                # would put another repository's config in force.
+                env = {k: v for k, v in env.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")}
             cwd = str(git_cwd) if git_cwd is not None else None
             if timeout is None:
                 result = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=cwd)

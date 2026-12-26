@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from clagentic_loadout.git_origin import host_of, parse_origin_url
+from clagentic_loadout.merge.pre_check_env import without_git_location
 from clagentic_loadout.platform_detect import (
     DEFAULT_GITHUB_HOSTNAME,
     PLATFORM_FORGEJO,
@@ -127,7 +128,7 @@ def list_remote_refs(url: str, token: Callable[[], str | None]) -> RemoteRefs:
                 ["git", "init", "--quiet", "--bare", neutral],
                 check=True,
                 capture_output=True,
-                env=neutralize_ambient_git_env(dict(os.environ)),
+                env=neutralize_ambient_git_env(without_git_location(os.environ)),
             )
             done = git_ls_remote_with_token(
                 url, None, secret, Path(neutral), timeout=LS_REMOTE_TIMEOUT_SECONDS

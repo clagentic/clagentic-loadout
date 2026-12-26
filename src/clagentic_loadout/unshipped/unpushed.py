@@ -187,19 +187,18 @@ def never_pushed(checkout: Checkout, remote: RemoteRefs, *, now: float) -> Part:
     arrived_trees = set(_rev_list(checkout, "%T", known, []))
     arrived = {h for h in under if graph[h].tree in arrived_trees}
 
-    in_question = {c for h, commits in under.items() if h not in arrived for c in commits}
     everything = {c for commits in under.values() for c in commits}
     files, lines = _commit_changes(checkout, everything, graph)
 
     default = present.get(remote.default_tip)
+    rest = {h: commits for h, commits in under.items() if h not in arrived}
     if default is None:
         part.notes.append(
             "the default branch tip is not in the checkout, so work that is on it by content "
             "may be listed"
         )
-    elif in_question:
+    elif rest:
         default_tree = checkout.read("rev-list", "--no-walk", "--format=%T", default).split()[-1]
-        rest = {h: under[h] for h in under if h not in arrived}
         differing = _differing(checkout, {graph[h].tree for h in rest}, default_tree)
         arrived |= {
             h for h, commits in rest.items() if not set().union(*(files[c] for c in commits)) & differing[graph[h].tree]

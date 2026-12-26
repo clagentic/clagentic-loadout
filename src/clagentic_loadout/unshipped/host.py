@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from clagentic_loadout.platform_detect import PLATFORM_GITHUB
 from clagentic_loadout.transport import git_host_api
 from clagentic_loadout.transport.github_client import GITHUB_API_BASE, request_json_with_headers
@@ -39,7 +41,7 @@ def list_open_pulls(
                     token,
                     opener=opener,
                 )
-                body = git_host_api.parse_json_body(raw) if status == 200 else None
+                body = json.loads(raw) if status == 200 else None
                 link = None
         except Exception as exc:  # a transport or parse failure is one reason
             raise PullListError(f"the open pull requests could not be read: {exc}") from exc

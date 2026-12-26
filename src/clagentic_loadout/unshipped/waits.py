@@ -18,8 +18,6 @@ from clagentic_loadout.merge import ci_status, forgejo_backend, github_backend, 
 from clagentic_loadout.merge.config_binding import config_binding_for
 from clagentic_loadout.merge.errors import (
     CiStatusFailedError,
-    ModelAttestationInvalidError,
-    ModelAttestationMissingError,
     VerdictBlockingError,
     VerdictDegradedError,
     VerdictGateDisagreementError,
@@ -77,8 +75,6 @@ _REVIEW_REFUSALS = (
     VerdictNotEvaluatedError,
     VerdictPriorFindingsOpenError,
     VerdictScannerFailedError,
-    ModelAttestationMissingError,
-    ModelAttestationInvalidError,
 )
 
 _PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.promisor)$"
