@@ -2931,6 +2931,7 @@ def _run(
         identity_provider=provider_fields(attested_identity)["provider"],
         self_declared=provider_fields(attested_identity)["self_declared"],
         detached_pre_checks=detached_attestation_lines,
+        accepted_commit_subjects=accepted_lines,
     )
     verified_comment_id: "str | int | None" = None
     try:

@@ -3470,6 +3470,8 @@ them. Each accepted commit is printed with its subject and reason on stderr (and
 `--report-only`) and listed in the result's `accepted_commit_subjects` as `{sha, subject, reason}`; the
 key is absent when nothing was accepted. A name that is not a commit of the pull request, whose
 subject is valid anyway, or given when the check does not run, is said on stderr and changes nothing.
+The merge-completion attestation gains an `Accepted commit subjects` row holding each accepted commit's
+id, subject and reason; a merge that accepted none has no such row.
 A malformed value, or one id given twice, exits `1` before any call to the host.
 `--skip-commit-check` still turns the whole check off.
 

@@ -112,6 +112,7 @@ def _forgejo_opener(
     attestation_post_error: int | None = None,
     attestation_network_error: bool = False,
     merge_commit_sha: str = "e" * 40,
+    branch_commits: "list[dict] | None" = None,
 ):
     """Forgejo-shaped opener that ALSO answers the attestation transport
     (POST issues/<pr>/comments, GET /api/v1/user, GET issues/<pr>/comments
@@ -183,7 +184,8 @@ def _forgejo_opener(
             # attestation transport, not the commit-subject gate, so a no-op
             # response keeps every pre-existing fixture reaching its own
             # asserted outcome.
-            return _json_resp(200, {"commits": [], "total_commits": 0})
+            commits = branch_commits or []
+            return _json_resp(200, {"commits": commits, "total_commits": len(commits)})
         if method == "GET" and "/branches/" in url:
             return branch_tip_response(pr_info, None, 200, url)
         if method == "GET" and "/pulls/" in url:
@@ -373,6 +375,37 @@ class TestAttestationContentReflectsGateFacts:
         assert code == verb.EXIT_OK
         assert "Reviews" not in posted_comments[0]["body"]
         assert "(none required)" not in posted_comments[0]["body"]
+
+
+class TestAttestationAcceptedCommitSubjects:
+    def test_one_row_names_each_accepted_commit_with_id_subject_and_reason(self):
+        commits = [
+            {"sha": sha, "commit": {"message": f"Merge commit '{sha[:7]}' into lane"}}
+            for sha in ("1" * 40, "2" * 40)
+        ]
+        reasons = ["built on | by later work", "built on by later work"]
+        opener, posted_comments = _forgejo_opener(branch_commits=commits)
+        argv = _base_args("forgejo")
+        for commit, reason in zip(commits, reasons):
+            argv += ["--accept-commit-subject", f"{commit['sha']}={reason}"]
+
+        code = verb.main(
+            argv,
+            token_provider=_RecordingTokenProvider(),
+            authority_provider=_AllowingAuthorityProvider(),
+            opener=opener,
+        )
+
+        assert code == verb.EXIT_OK
+        rows = [
+            line for line in posted_comments[0]["body"].splitlines()
+            if line.startswith("| Accepted commit subjects |")
+        ]
+        assert len(rows) == 1
+        for commit, reason in zip(commits, reasons):
+            assert commit["sha"] in rows[0]
+            assert repr(commit["commit"]["message"]) in rows[0]
+            assert reason.replace("|", "\\|") in rows[0]
 
 
 class TestAttestationMergedShaRow:

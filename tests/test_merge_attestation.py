@@ -274,6 +274,16 @@ class TestFieldValueTableRendering:
         )
         assert "| Criterion evidence | ac-1: shown (a::b passed)<br>ac-2: not shown (c\\|d absent) |" in body
 
+    def test_the_accepted_commit_subjects_row_is_present_only_when_one_was_accepted(self):
+        common = dict(
+            gated_head_sha=_FULL_SHA, merged_sha=_FULL_SHA, ci_disposition="success", version="1.0.0"
+        )
+
+        assert build_attestation_body(**common, accepted_commit_subjects=[]) == build_attestation_body(**common)
+        assert "Accepted commit subjects" not in build_attestation_body(**common)
+        body = build_attestation_body(**common, accepted_commit_subjects=["x: a|b", "y: c\nd"])
+        assert "| Accepted commit subjects | x: a\\|b<br>y: c d |" in body
+
     def test_no_authorize_rationale_row(self):
         # Named trade-off (lr-0b77dd): sourcing a rationale line would
         # require either a new pre_checks_summary-shaped parameter
