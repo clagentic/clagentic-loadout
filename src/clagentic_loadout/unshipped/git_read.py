@@ -5,13 +5,16 @@ Only object and ref reads are made: nothing here looks at the index or the work
 tree, so no clean, smudge or process filter has a reason to run. Hooks and the
 fsmonitor helper are switched off, diffs are asked without external or textconv
 programs, no optional lock is taken and no transport is allowed, so a partial
-clone cannot fetch a missing object.
+clone cannot fetch a missing object. `protected_reads` puts the same in force for
+the git processes that code elsewhere starts on a checkout.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 from clagentic_loadout.merge.pre_check_env import without_git_location
@@ -33,7 +36,31 @@ def _read_env() -> dict[str, str]:
     env["GIT_NO_LAZY_FETCH"] = "1"
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
+    # The same settings as NO_EXECUTION_CONFIG, in the form a child process
+    # inherits; added after the entries the environment already holds.
+    given = env.get("GIT_CONFIG_COUNT", "")
+    count = int(given) if given.isdigit() else 0
+    for setting in NO_EXECUTION_CONFIG[1::2]:
+        env[f"GIT_CONFIG_KEY_{count}"], env[f"GIT_CONFIG_VALUE_{count}"] = setting.split("=", 1)
+        count += 1
+    env["GIT_CONFIG_COUNT"] = str(count)
     return env
+
+
+@contextlib.contextmanager
+def protected_reads() -> Iterator[None]:
+    """Put the protections of this module in this process's environment, so a git
+    process started by code that knows nothing of them inherits them; what was
+    there is put back. Not for use while another thread reads the environment."""
+    before = dict(os.environ)
+    protected = _read_env()
+    os.environ.clear()
+    os.environ.update(protected)
+    try:
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
 
 
 class Checkout:

@@ -3,7 +3,8 @@
 Nothing is decided here. The required reviewers, the verdicts at the head and
 the CI judgement come from the functions the merge verb uses, at the tip of the
 base branch. No fetch is made: the gate is read from the checkout when it holds
-that commit, else from the host.
+that commit, else from the host. Those functions start git in the checkout, so a
+pull request is judged under the protections of `git_read`.
 """
 
 from __future__ import annotations
@@ -50,11 +51,12 @@ from clagentic_loadout.merge.scanner_coverage import required_scanners_for
 from clagentic_loadout.merge.scanner_supply import supply_at_gate
 from clagentic_loadout.merge.tree_sync import resolve_base_branch
 from clagentic_loadout.platform_detect import PLATFORM_GITHUB
+from clagentic_loadout.push.private_repo import PARTIAL_CLONE_KEYS
 from clagentic_loadout.repo_config import TRACKED_GATE_RELATIVE_PATH
 from clagentic_loadout.review.evaluate_verb import load_evaluator_config
 from clagentic_loadout.review.policy_reader import HostPolicyReader
 from clagentic_loadout.review.ruling_provider import RulingScope
-from clagentic_loadout.unshipped.git_read import Checkout
+from clagentic_loadout.unshipped.git_read import Checkout, protected_reads
 from clagentic_loadout.unshipped.origin import Origin
 
 WAITS_DRAFT = "draft"
@@ -76,9 +78,6 @@ _REVIEW_REFUSALS = (
     VerdictPriorFindingsOpenError,
     VerdictScannerFailedError,
 )
-
-_PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.promisor)$"
-
 
 class GateUnknown(Exception):
     """The required reviews cannot be determined."""
@@ -115,19 +114,30 @@ class PullRequestWaits:
         self._ci = partial(self._host.fetch_ci_status, *lead, origin.owner, origin.name, **keywords)
 
     def judge(self, pr: dict) -> Waits:
+        with protected_reads():
+            return self._judge(pr)
+
+    def _judge(self, pr: dict) -> Waits:
         number = pr["number"]
         head = self._host.get_pr_head_sha(pr)
         waits = [WAITS_DRAFT] if pr.get("draft") else []
         unknown: dict[str, str] = {}
         reviewers: list[str] = []
-        gate, base_sha = RepoGate(), ""
+        base_sha, gate = "", None
         try:
             base_sha, gate = self._gate(pr)
-            reviewers, owed = self._reviews(pr, head, base_sha, gate)
-            if owed:
-                waits.append(WAITS_REVIEWS)
         except Exception as exc:  # said as unknown with its reason, never dropped
             unknown[WAITS_REVIEWS] = f"{type(exc).__name__}: {exc}"
+            unknown[WAITS_CHECKS] = "the required checks are not known: the gate cannot be read"
+        if gate is not None:
+            try:
+                reviewers, owed = self._reviews(pr, head, base_sha, gate)
+                if owed:
+                    waits.append(WAITS_REVIEWS)
+            except Exception as exc:  # said as unknown with its reason, never dropped
+                unknown[WAITS_REVIEWS] = f"{type(exc).__name__}: {exc}"
+        # Without the gate only a check that fails by itself can be named.
+        judged_by = gate or RepoGate()
         try:
             ci_status.check_ci_status(
                 self._ci(head),
@@ -135,8 +145,8 @@ class PullRequestWaits:
                 self._origin.owner,
                 self._origin.name,
                 head_sha=head,
-                required_checks=gate.required_ci_checks,
-                strict=gate.ci_strict,
+                required_checks=judged_by.required_ci_checks,
+                strict=judged_by.ci_strict,
             )
         except CiStatusFailedError:
             waits.append(WAITS_CHECKS)
@@ -158,7 +168,7 @@ class PullRequestWaits:
 
     def _load_gate(self, sha: str, branch: str) -> RepoGate:
         # A partial clone may lack the file's content even with the commit.
-        partial_clone = self._checkout.status("config", "--get-regexp", _PARTIAL_CLONE_KEYS) == 0
+        partial_clone = self._checkout.status("config", "--get-regexp", PARTIAL_CLONE_KEYS) == 0
         if not partial_clone and self._checkout.present_commits([sha]):
             return load_repo_gate_at_base(
                 str(self._checkout.path),

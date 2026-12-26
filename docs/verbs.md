@@ -5433,10 +5433,13 @@ What cannot be read is `unknown` with the reason; the other parts are still ther
 
 Nothing is written: no fetch, prune or checkout. The origin's refs are read with
 `git ls-remote` from an empty repository, so a checkout's ssh command, helpers or
-upload-pack program are not in force, and the reads of the checkout start no hook,
-fsmonitor helper, filter, external diff or textconv program. A commit that is only on the
-host is therefore not compared, and the part says so. The host is read with `GET` only,
-with the credential of `--caller`.
+upload-pack program are not in force; an origin that is a local path is read in place,
+without `ls-remote`, so no upload-pack is started there. Every git process that reads a
+checkout, those of the merge functions included, is allowed no transport, lazy fetch or
+optional lock and runs with hooks and fsmonitor off; the reads start no filter, external
+diff or textconv program. A commit that is only on the host is therefore not compared, and
+the part says so. When a pull request's gate cannot be read, its reviews and required
+checks are `unknown`. The host is read with `GET` only, with the credential of `--caller`.
 
 #### Configuration
 

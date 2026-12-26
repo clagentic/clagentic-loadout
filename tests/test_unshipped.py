@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import urllib.error
@@ -233,19 +234,36 @@ def test_which_local_heads_are_listed(build, listed, world, capsys) -> None:
     assert [e["head"] for e in part["entries"]] == ([head] if listed else [])
 
 
-def test_one_entry_stands_for_a_line_of_work(world: World, capsys) -> None:
+def nothing_has_arrived(world: World) -> None:
+    pass
+
+
+def earlier_step_arrived_by_content(world: World) -> None:
+    world.commit("a", "1\n", "feat: squashed")
+    world.push_main()
+
+
+@pytest.mark.parametrize(
+    "arrive, commits, branches, added",
+    [
+        pytest.param(nothing_has_arrived, 3, ["first", "third"], 4, id="nothing-arrived"),
+        pytest.param(earlier_step_arrived_by_content, 2, ["third"], 3, id="earlier-step-arrived"),
+    ],
+)
+def test_one_entry_stands_for_a_line_of_work(arrive, commits, branches, added, world: World, capsys) -> None:
     head = world.branch("third", ("a", "1\n"), ("b", "2\n2\n"), ("c", "3\n"))
     git(world.work, "branch", "first", "third~2")
     git(world.work, "worktree", "add", "--detach", str(world.root / "second"), "third~")
+    arrive(world)
 
     entries = run(world, capsys)["repositories"][0]["never_pushed"]["entries"]
 
     assert len(entries) == 1
     entry = entries[0]
-    assert (entry["head"], entry["commits"]) == (head, 3)
-    assert entry["branches"] == ["first", "third"]
+    assert (entry["head"], entry["commits"]) == (head, commits)
+    assert entry["branches"] == branches
     assert entry["worktrees"] == [str(world.root / "second")]
-    assert (entry["lines_added"], entry["lines_removed"]) == (4, 0)
+    assert (entry["lines_added"], entry["lines_removed"]) == (added, 0)
     assert 0 <= entry["age_seconds"] < 3600
 
 
@@ -296,6 +314,97 @@ def test_nothing_in_the_checkout_changes_and_no_configured_program_runs(world: W
     assert not marker.exists(), marker.read_text()
 
 
+def marking_programs(world: World, *keys: str) -> Path:
+    """Configure programs in the checkout that leave a mark when started."""
+    marker = world.root / "ran"
+    trap = executable(world.root / "trap", f'echo "$0 $*" >> {marker}; exit 1')
+    hooks = world.root / "hooks"
+    hooks.mkdir()
+    executable(hooks / "reference-transaction", f"echo hook >> {marker}")
+    for key in keys:
+        git(world.work, "config", key, trap)
+    git(world.work, "config", "core.hooksPath", str(hooks))
+    return marker
+
+
+def object_files(repo: Path) -> set[Path]:
+    return set((repo / ".git" / "objects").rglob("*"))
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        pytest.param("remote.origin.partialclonefilter", "blob:none", id="filter-only"),
+        pytest.param("remote.origin.promisor", "true", id="promisor"),
+        pytest.param("extensions.partialclone", "origin", id="extension"),
+    ],
+)
+def test_judging_a_partial_clone_starts_nothing_and_adds_nothing(key, value, world: World, capsys) -> None:
+    base = gated(world)
+    git(world.work, "remote", "set-url", "origin", "git@git.example.com:owner/repo.git")
+    blob = git(world.work, "rev-parse", f"{base}:.clagentic/loadout/gate.yaml")
+    (world.work / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    marker = marking_programs(world, "core.sshCommand", "remote.origin.uploadpack")
+    git(world.work, "config", key, value)
+    before = object_files(world.work)
+    opener = forge([pull(1, HEADS[1])], base=base, refuse="/git/trees")
+
+    part = run(world, capsys, opener=opener)["repositories"][0]["pull_requests"]
+
+    assert not marker.exists(), marker.read_text()
+    assert object_files(world.work) == before
+    assert "reviews" in part["entries"][0]["unknown"], part
+
+
+def recording_git(world: World, monkeypatch) -> Path:
+    """A `git` first on PATH that writes down what each process is allowed."""
+    real, log = shutil.which("git"), world.root / "git.log"
+    directory = world.root / "bin"
+    directory.mkdir()
+    executable(
+        directory / "git",
+        'printf "%s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n" "$(pwd -P) $*" "${GIT_ALLOW_PROTOCOL-unset}" '
+        '"$GIT_NO_LAZY_FETCH" "$GIT_OPTIONAL_LOCKS" '
+        f'"$({real} config --get core.hooksPath)" "$({real} config --get core.fsmonitor)" end >> {log}\n'
+        f'exec {real} "$@"',
+    )
+    monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ['PATH']}")
+    return log
+
+
+def test_every_git_process_on_a_checkout_is_protected(world: World, capsys, monkeypatch) -> None:
+    base = gated(world)
+    opener = forge(
+        [pull(1, HEADS[1])], base=base, comments={1: approval(1, HEADS[1])}, statuses={HEADS[1]: "success"}
+    )
+    log = recording_git(world, monkeypatch)
+    before = dict(os.environ)
+
+    run(world, capsys, opener=opener, remote_refs=lambda _url, _token: list_remote_refs(str(world.bare), None))
+
+    seen = [line.split("\t") for line in log.read_text().splitlines() if str(world.work) in line]
+    assert any("ls-tree" in row[0] for row in seen), "no process of the merge functions was seen"
+    for row in seen:
+        assert row[1:] == ["", "1", "0", os.devnull, "false", "end"], row[0]
+    assert dict(os.environ) == before
+
+
+def test_a_local_origin_is_read_without_starting_upload_pack(world: World, capsys, monkeypatch) -> None:
+    head = never_pushed_head(world)
+    marker = world.root / "ran"
+    trap = executable(world.root / "trap", f'echo "$0 $*" >> {marker}; exit 1')
+    for key in ("core.fsmonitor", "core.alternateRefsCommand", "uploadpack.packObjectsHook"):
+        git(world.bare, "config", key, trap)
+    trace = world.root / "trace"
+    monkeypatch.setenv("GIT_TRACE2", str(trace))
+
+    repo = run(world, capsys)["repositories"][0]
+
+    assert [e["head"] for e in repo["never_pushed"]["entries"]] == [head]
+    assert "upload-pack" not in trace.read_text()
+    assert not marker.exists(), marker.read_text()
+
+
 # -- not installed -----------------------------------------------------------
 
 
@@ -323,7 +432,7 @@ class NoCredential:
 
 
 def unreachable_origin(_url: str, _token):
-    return list_remote_refs("/nonexistent/origin.git", lambda: None)
+    return list_remote_refs("git://127.0.0.1:1/owner/repo.git", lambda: None)
 
 
 PARTS = ("pull_requests", "not_installed", "never_pushed")
@@ -440,16 +549,22 @@ def test_what_a_pull_request_waits_for(number, comments, ci, extra, waits, world
     assert entry["required_reviewers"] == ["reviewer"]
 
 
-def test_undeterminable_reviews_are_unknown_and_the_checks_still_named(world: World, capsys) -> None:
+@pytest.mark.parametrize(
+    "ci, waits",
+    [
+        pytest.param("failure", ["checks"], id="failing-check"),
+        pytest.param("success", [], id="no-failing-check"),
+    ],
+)
+def test_an_unreadable_gate_leaves_reviews_and_required_checks_unknown(ci, waits, world: World, capsys) -> None:
     gated(world)
-    opener = forge(
-        [pull(1, HEADS[1])], base="e" * 40, statuses={HEADS[1]: "failure"}, refuse="/git/trees"
-    )
+    opener = forge([pull(1, HEADS[1])], base="e" * 40, statuses={HEADS[1]: ci}, refuse="/git/trees")
 
     entry = run(world, capsys, opener=opener)["repositories"][0]["pull_requests"]["entries"][0]
 
-    assert entry["waits_for"] == ["checks"]
-    assert "reviews" in entry["unknown"]
+    assert entry["waits_for"] == waits
+    assert set(entry["unknown"]) == {"reviews", "checks"}
+    assert "required checks are not known" in entry["unknown"]["checks"]
 
 
 @pytest.mark.parametrize("platform", ["github", "forgejo"])

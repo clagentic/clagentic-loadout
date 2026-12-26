@@ -84,7 +84,7 @@ _CHECKOUT_TRANSPORT_KEY_RE = re.compile(
     r"^(http\.(.*\.)?(proxy|sslcainfo|sslcapath|sslverify|sslcert|sslkey)|remote\..*\.proxy)\Z",
     re.IGNORECASE,
 )
-_PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
+PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
 _HOOK_EVENT_KEYS = r"^hook\..*\.event$"
 _OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -449,7 +449,7 @@ def _common_git_dir(git_cwd: Path | None, env: dict) -> Path:
 
 
 def _refuse_partial_clone(git_cwd: Path | None, env: dict, common: Path) -> None:
-    configured = _git(["config", "--name-only", "--get-regexp", _PARTIAL_CLONE_KEYS], env=env, cwd=git_cwd)
+    configured = _git(["config", "--name-only", "--get-regexp", PARTIAL_CLONE_KEYS], env=env, cwd=git_cwd)
     if configured.stdout.strip() or any((common / "objects" / "pack").glob("*.promisor")):
         raise FixedGitEnvRefusedError(
             "this checkout is a partial clone, which the fixed git environment does not serve.",
