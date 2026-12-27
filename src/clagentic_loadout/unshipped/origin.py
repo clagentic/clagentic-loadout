@@ -28,7 +28,7 @@ from clagentic_loadout.platform_detect import (
 )
 from clagentic_loadout.push.git_hermeticity import neutralize_ambient_git_env
 from clagentic_loadout.push.git_push import git_ls_remote_with_token
-from clagentic_loadout.push.push_redaction import redact_push_secrets, redact_remote_locations
+from clagentic_loadout.push.push_redaction import redact_push_secrets
 from clagentic_loadout.transport.destination_rule import (
     DestinationRefusedError,
     require_credentialed_url,
@@ -41,7 +41,7 @@ LS_REMOTE_TIMEOUT_SECONDS = 60
 
 class OriginError(Exception):
     """The origin, its refs or its credential cannot be had; the message is the
-    reason a part reports. It never quotes the URL."""
+    reason a part reports, with the URL masked where the report is built."""
 
 
 @dataclass(frozen=True)
@@ -196,10 +196,7 @@ def list_remote_refs(url: str, token: Callable[[], str | None]) -> RemoteRefs:
                 f"ls-remote of origin did not answer in {LS_REMOTE_TIMEOUT_SECONDS} seconds{no_secret}"
             ) from exc
         except Exception as exc:  # every refusal of the hardened read is a reason
-            said = redact_push_secrets(
-                redact_remote_locations(reason_of(exc), (url,)),
-                known_secrets=(secret,) if secret else (),
-            )
+            said = redact_push_secrets(reason_of(exc), known_secrets=(secret,) if secret else ())
             raise OriginError(f"ls-remote of origin was not made: {said}{no_secret}") from exc
     if done.returncode != 0:
         explanation = getattr(done, "explanation", "")

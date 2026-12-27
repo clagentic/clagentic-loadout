@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from collections.abc import Callable
@@ -13,6 +14,7 @@ from pathlib import Path
 
 from clagentic_loadout._version import get_version
 from clagentic_loadout.platform_detect import PLATFORM_FORGEJO
+from clagentic_loadout.push.push_redaction import redact_remote_locations
 from clagentic_loadout.transport.attestation import resolve_bound_identity
 from clagentic_loadout.transport.caller_binding import bind_caller, resolve_for_binding
 from clagentic_loadout.transport.credential_provider import DEFAULT_ROLE, resolve_token
@@ -116,6 +118,21 @@ def _part(read: Callable[[], report.Part]) -> report.Part:
         return report.Part.unknown(report.reason_of(exc))
 
 
+def _mask_address(parts: dict[str, report.Part], url: str) -> None:
+    """A reason is another program's or provider's text, which may quote the
+    origin's address and the credential in it. A local path carries none."""
+    if os.path.isabs(url):
+        return
+    for part in parts.values():
+        if part.reason:
+            part.reason = redact_remote_locations(part.reason, (url,))
+        for entry in part.entries:
+            if "unknown" in entry:
+                entry["unknown"] = {
+                    what: redact_remote_locations(why, (url,)) for what, why in entry["unknown"].items()
+                }
+
+
 def _pull_requests(
     origin: Origin, checkout: Checkout, token: _Credential, *, forgejo_base: str, opener, now: float
 ) -> report.Part:
@@ -211,15 +228,13 @@ def read_repository(
             raise OriginError(refs_failure)
         return never_pushed(checkout, refs, now=now)
 
-    return report.RepositoryReport(
-        spec.name,
-        str(spec.path),
-        {
-            report.PART_PULL_REQUESTS: pulls,
-            report.PART_NOT_INSTALLED: _part(installed),
-            report.PART_NEVER_PUSHED: _part(unpushed),
-        },
-    )
+    parts = {
+        report.PART_PULL_REQUESTS: pulls,
+        report.PART_NOT_INSTALLED: _part(installed),
+        report.PART_NEVER_PUSHED: _part(unpushed),
+    }
+    _mask_address(parts, origin.url)
+    return report.RepositoryReport(spec.name, str(spec.path), parts)
 
 
 def _selected(repo_path: str | None, configured: tuple[config.RepoSpec, ...]) -> tuple[config.RepoSpec, ...]:

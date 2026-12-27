@@ -18,7 +18,9 @@ import pytest
 import yaml
 
 from clagentic_loadout.merge.verdict import build_verdict_block
+from clagentic_loadout.push import git_push
 from clagentic_loadout.push.git_push import git_ls_remote_with_token
+from clagentic_loadout.transport import destination_rule
 from clagentic_loadout.transport.attestation import SOURCE_CONFIGURED, Identity
 from clagentic_loadout.unshipped import installed, verb
 from clagentic_loadout.unshipped.exits import EXIT_CONFIG, EXIT_OK, EXIT_USAGE
@@ -499,6 +501,93 @@ def test_exactly_the_part_that_cannot_be_read_is_unknown(
     assert {p for p in PARTS if repo[p]["state"] == "unknown"} == set(unknown), repo
     for part, reason in unknown.items():
         assert reason in repo[part]["reason"]
+
+
+CLOSED = "127.0.0.1:1"
+
+
+def accept_the_closed_port(monkeypatch) -> None:
+    real = destination_rule.accepted_destinations
+    entry = destination_rule.AcceptedDestination(CLOSED, "test")
+    monkeypatch.setattr(destination_rule, "accepted_destinations", lambda root=None: (*real(root), entry))
+
+
+def refused_destination(world: World, monkeypatch, address: str) -> dict:
+    return {}
+
+
+def refused_by_the_config_check(world: World, monkeypatch, address: str) -> dict:
+    accept_the_closed_port(monkeypatch)
+
+    def hazard(*_args, places: list[str], **_kwargs):
+        places.append("credential.* in a config file")
+        return ["credential.*"]
+
+    # The read runs from an empty repository, so no checkout config reaches the check.
+    monkeypatch.setattr(git_push, "check_repo_local_config_hazards", hazard)
+    return {}
+
+
+def ls_remote_fails(world: World, monkeypatch, address: str) -> dict:
+    accept_the_closed_port(monkeypatch)
+    return {}
+
+
+def git_cannot_be_started(world: World, monkeypatch, address: str) -> dict:
+    accept_the_closed_port(monkeypatch)
+
+    def cannot_start(*_args, **_kwargs):
+        raise FileNotFoundError(2, "No such file or directory", "git")
+
+    monkeypatch.setattr(git_push, "run_to_completion", cannot_start)
+    return {}
+
+
+def provider_quotes_the_address(world: World, monkeypatch, address: str) -> dict:
+    accept_the_closed_port(monkeypatch)
+    return {"token_provider": NoCredential(f"no token for {address}")}
+
+
+@pytest.mark.parametrize(
+    "userinfo, secrets",
+    [
+        pytest.param("qzuser:qzpassword-invented", ("qzuser", "qzpassword-invented"), id="password"),
+        pytest.param("qztoken-invented-0123456789", ("qztoken-invented",), id="token-as-user"),
+    ],
+)
+@pytest.mark.parametrize(
+    "fail, said",
+    [
+        pytest.param(refused_destination, "destination rule accepts none", id="destination-refused"),
+        pytest.param(refused_by_the_config_check, "credential.*", id="config-check-refused"),
+        pytest.param(ls_remote_fails, "failed with exit 128", id="ls-remote-fails"),
+        pytest.param(git_cannot_be_started, "No such file or directory", id="git-cannot-start"),
+        pytest.param(provider_quotes_the_address, "no credential: no token for", id="provider-quotes-it"),
+    ],
+)
+def test_a_failed_read_never_shows_the_credential_in_the_address(
+    fail, said, userinfo, secrets, world: World, capfd, monkeypatch
+) -> None:
+    address = f"https://{userinfo}@{CLOSED}/owner/repo.git"
+    git(world.work, "remote", "set-url", "origin", address)
+    seed = git(world.work, "rev-parse", "HEAD")
+    version = [executable(world.root / "v", f"echo {seed}")]
+    home = config_root(world.root, {"repo": {"path": str(world.work), "version_command": version}})
+    kwargs = {"token_provider": RecordingTokenProvider(), **fail(world, monkeypatch, address)}
+
+    for extra in ([], ["--json"]):
+        code = verb.main(
+            ["--caller", "builder", "--git-host-base-url", f"https://{CLOSED}", *extra],
+            opener=forge(),
+            config_root=home,
+            identity_provider=lambda: Identity("builder", SOURCE_CONFIGURED),
+            **kwargs,
+        )
+        out, err = capfd.readouterr()
+        assert code == EXIT_OK
+        assert said in out, out
+        for secret in (*secrets, address):
+            assert secret not in out + err
 
 
 def test_a_missing_checkout_does_not_stop_the_others(world: World, capsys) -> None:

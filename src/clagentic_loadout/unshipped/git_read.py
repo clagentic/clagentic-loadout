@@ -87,7 +87,10 @@ class Checkout:
                 timeout=_TIMEOUT_SECONDS,
                 env=_read_env(),
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired as exc:
+            # Its own text is the whole command line.
+            raise GitReadError(f"git {args[0]} did not finish in {_TIMEOUT_SECONDS} seconds") from exc
+        except OSError as exc:
             raise GitReadError(f"git {args[0]} could not run: {reason_of(exc)}") from exc
 
     def _complaint(self, *args: str) -> str:
