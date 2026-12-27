@@ -209,6 +209,12 @@ def _unshipped_main(argv: list[str]) -> int:
     return unshipped_main(argv)
 
 
+def _branches_main(argv: list[str]) -> int:
+    from clagentic_loadout.merge.branches_verb import main as branches_main
+
+    return branches_main(argv)
+
+
 def _session_layer_main(argv: list[str]) -> int:
     from clagentic_loadout.session.verb import main as session_main
 
@@ -311,6 +317,10 @@ _SIMPLE_VERBS: dict[str, tuple[str, Callable[[list[str]], int]]] = {
     "unshipped": (
         "List finished work that has not reached its users (read-only).",
         _unshipped_main,
+    ),
+    "branches": (
+        "List a repository's branches and why each may go or stays; delete only with --delete.",
+        _branches_main,
     ),
     "identity": ("Show the resolved identity, or verify an assertion token (whoami, verify).", _identity_main),
     "transcript": (
