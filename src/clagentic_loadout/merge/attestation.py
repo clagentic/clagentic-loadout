@@ -67,7 +67,8 @@ every interpolated value (SHAs are structurally safe -- hex digests -- but
 are escaped too, for one uniform rule rather than a per-field carve-out)
 before it is placed inside a table cell: a pipe character is backslash-
 escaped (the standard GFM/CommonMark table-cell escape, survives as literal
-text rather than a second column boundary) and any run of CR/LF collapses
+text rather than a second column boundary), a backslash is doubled first so
+it cannot undo that escape, and any run of CR/LF collapses
 to a single space (a table cell cannot itself contain a real newline -- one
 would either break the row or terminate the table). `required_reviewer_logins`
 and `task_id` are the two fields this matters for in practice: both are
@@ -118,10 +119,11 @@ def _escape_table_cell(value: str) -> str:
     breaks the row (or the table) outright. Applied uniformly to every
     interpolated value below -- SHAs are hex digests and structurally safe,
     but escaping them too keeps this a single rule rather than a per-field
-    trust judgment call.
+    trust judgment call. A backslash is escaped first: left alone before a
+    pipe it would escape the pipe's own backslash and reopen the cell.
     """
     collapsed = " ".join(value.splitlines())
-    return collapsed.replace("|", "\\|")
+    return collapsed.replace("\\", "\\\\").replace("|", "\\|")
 
 
 def build_attestation_body(

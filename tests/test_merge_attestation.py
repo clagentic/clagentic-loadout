@@ -326,6 +326,15 @@ class TestTableCellEscaping:
         reviews_lines = [line for line in body.splitlines() if line.startswith("| Reviews")]
         assert len(reviews_lines) == 1
 
+    def test_backslash_before_a_pipe_does_not_reopen_the_cell(self):
+        body = build_attestation_body(
+            gated_head_sha=_FULL_SHA,
+            merged_sha=_FULL_SHA,
+            ci_disposition="a\\|b",
+            version="1.0.0",
+        )
+        assert "| CI status | a\\\\\\|b |" in body
+
     def test_newline_in_reviewer_login_collapses_to_a_single_row(self):
         body = build_attestation_body(
             gated_head_sha=_FULL_SHA,
