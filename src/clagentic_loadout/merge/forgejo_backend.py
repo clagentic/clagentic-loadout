@@ -66,7 +66,12 @@ from clagentic_loadout.merge.errors import (
 )
 from clagentic_loadout.platform_detect import PLATFORM_FORGEJO, PLATFORM_GITHUB
 from clagentic_loadout.sha import InvalidShaError, validate_sha
-from clagentic_loadout.transport import changed_file_paging, comment_paging, git_host_api
+from clagentic_loadout.transport import (
+    changed_file_paging,
+    comment_paging,
+    git_host_api,
+    list_paging,
+)
 
 
 def assert_platform_is_forgejo(owner: str, repo: str, *, explicit_platform: str) -> None:
@@ -755,6 +760,69 @@ def delete_branch(
         ) from exc
 
 
+def list_branches(
+    api_base: str,
+    owner: str,
+    repo: str,
+    *,
+    token: str,
+    opener=None,
+) -> list[tuple[str, str, bool]]:
+    """Every branch as (name, tip commit id, protected), all pages. Raises
+    transport.list_paging.ListIncompleteError when the list is not whole."""
+    fetch = list_paging.page_fetcher(
+        PLATFORM_FORGEJO,
+        f"/repos/{owner}/{repo}/branches",
+        "",
+        token=token,
+        forgejo_base=api_base,
+        opener=opener,
+    )
+    return list_paging.branch_rows(fetch, sha_key="id")
+
+
+def get_pull_head_ref_sha(
+    api_base: str,
+    owner: str,
+    repo: str,
+    pr_number: int,
+    *,
+    token: str,
+    opener=None,
+) -> str:
+    """The commit refs/pull/{n}/head names. Forgejo stops moving that ref when
+    the pull request is merged or closed, while the pull request record may
+    name the branch's tip of now. Raises merge.errors.GateFactUnavailableError
+    when the ref cannot be read."""
+    wanted = f"refs/pull/{pr_number}/head"
+    try:
+        status, raw = git_host_api.request(
+            api_base,
+            "GET",
+            f"/api/v1/repos/{owner}/{repo}/git/refs/pull/{pr_number}/head",
+            token,
+            opener=opener,
+        )
+    except git_host_api.GitHostApiError as exc:
+        raise GateFactUnavailableError(
+            f"cannot read {wanted} of {owner}/{repo}"
+        ) from exc
+    if status != 200:
+        raise GateFactUnavailableError(f"reading {wanted} of {owner}/{repo} failed with HTTP {status}")
+    try:
+        body = git_host_api.decode_json_body(raw)
+    except ValueError as exc:
+        raise GateFactUnavailableError(f"reading {wanted} of {owner}/{repo} failed: not JSON") from exc
+    # One match comes back as an object, several as a list.
+    for ref in body if isinstance(body, list) else [body]:
+        if isinstance(ref, dict) and ref.get("ref") == wanted:
+            target = ref.get("object")
+            sha = target.get("sha") if isinstance(target, dict) else None
+            if isinstance(sha, str) and sha:
+                return sha
+    raise GateFactUnavailableError(f"the host returned no commit for {wanted} of {owner}/{repo}")
+
+
 def _extract_http_status(git_host_api_error_message: str) -> int | None:
     """Best-effort extraction of the HTTP status code from a
     transport.git_host_api.GitHostApiError message of the shape
@@ -780,5 +848,7 @@ __all__ = [
     "get_pr_head_sha",
     "get_pr_info",
     "get_pr_title",
+    "get_pull_head_ref_sha",
+    "list_branches",
     "merge_pr",
 ]

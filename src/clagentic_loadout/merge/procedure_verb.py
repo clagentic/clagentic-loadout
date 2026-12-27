@@ -253,7 +253,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--delete-branch",
         action="store_true",
         default=False,
-        help="Print --delete-branch on the close line.",
+        help="Print --delete-branch on the merge and close lines.",
     )
     parser.add_argument(
         "--rulings",
@@ -344,7 +344,10 @@ def build_lines(plan: Plan) -> list[dict[str, str]]:
         "--repo-path", plan.repo_path, *base,
     ]
     close = ["loadout-close-pr", *common, *authorized]
+    # merge_check deletes nothing, so it never carries the flag.
+    merge_check = [*merge, "--report-only"]
     if plan.delete_branch:
+        merge.append("--delete-branch")
         close.append("--delete-branch")
     close += base
     post_merge = [
@@ -352,7 +355,7 @@ def build_lines(plan: Plan) -> list[dict[str, str]]:
     ]
     lines = [
         (STEP_HEAD, _head_line(plan)),
-        (STEP_MERGE_CHECK, command_line(*merge, "--report-only")),
+        (STEP_MERGE_CHECK, command_line(*merge_check)),
         (STEP_MERGE, command_line(*merge)),
         (STEP_POST_MERGE, command_line(*post_merge)),
         (STEP_RESTORE, command_line(*post_merge, "--restore")),

@@ -617,7 +617,10 @@ from clagentic_loadout.merge.post_merge_config import (
     resolve_post_merge_step_timeout_seconds,
     resolve_require_model_attestation,
     resolve_sync_tree_after_merge,
+    DeleteBranchSettingError,
+    resolve_delete_branch_after_merge,
 )
+from clagentic_loadout.merge.branch_cleanup import delete_head_branch, host_branch_ops
 from clagentic_loadout.merge.detached_pre_check import (
     OUTCOME_FAILED as _DETACHED_FAILED,
     OUTCOME_PENDING as _DETACHED_PENDING,
@@ -945,6 +948,12 @@ class _ForgejoMergeBackend:
             token=self._token, opener=self._opener,
         )
 
+    def branch_ops(self, owner: str, repo: str) -> dict:
+        return host_branch_ops(
+            PLATFORM_FORGEJO, owner, repo, token=self._token,
+            git_host_base=self._git_host_base, opener=self._opener,
+        )
+
     def merge_pr(
         self, owner: str, repo: str, pr_number: int, *,
         merge_message: str, merge_title: str, merge_method: str,
@@ -1012,6 +1021,12 @@ class _GithubMergeBackend:
     ) -> list[tuple[str, str]]:
         return github_backend.fetch_branch_commit_subjects(
             owner, repo, base_branch, head_sha, token=self._token, opener=self._opener,
+        )
+
+    def branch_ops(self, owner: str, repo: str) -> dict:
+        return host_branch_ops(
+            PLATFORM_GITHUB, owner, repo, token=self._token,
+            git_host_base="", opener=self._opener,
         )
 
     def merge_pr(
@@ -1541,6 +1556,19 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "under --report-only.",
     )
     parser.add_argument(
+        "--delete-branch",
+        action="store_true",
+        default=False,
+        dest="delete_branch",
+        help="After the merge is confirmed by readback, delete the PR's head "
+        "branch (also asked for by merge.delete_branch_after_merge: true). "
+        "Deletes only a same-repository branch that is not the base or "
+        "default branch, is not the base or head of an open pull request, is "
+        "not protected, and whose tip is still the merged head; otherwise the "
+        "branch is kept and the reason is reported under 'branch_deletion'. "
+        "The branch outcome never changes the merge result or exit code.",
+    )
+    parser.add_argument(
         "--report-only",
         action="store_true",
         default=False,
@@ -1841,6 +1869,15 @@ def _run(
     # read from it or merged, rather than degrading to an empty gate.
     if args.repo_path:
         require_resolvable_config_root(args.repo_path)
+
+    delete_branch = args.delete_branch
+    try:
+        delete_branch = resolve_delete_branch_after_merge(args.repo_path) or delete_branch
+    except DeleteBranchSettingError as exc:
+        raise MergeUsageError(str(exc)) from exc
+    except PostMergeConfigError:
+        # An unreadable file is reported by the readers below, as it always is.
+        pass
 
     # The repo's gate is read from the PR's BASE commit (merge.repo_gate_runtime),
     # which is why it can only be loaded now that the PR payload is in hand. Its
@@ -2964,8 +3001,23 @@ def _run(
             file=sys.stderr,
         )
 
+    # Reached only after the readback confirmed the merge. The outcome is
+    # reported beside the merge result and never alters it. The expected head
+    # is the one the gates judged, so a push since then keeps the branch.
+    branch_deletion = None
+    if delete_branch:
+        branch_deletion = delete_head_branch(
+            owner,
+            repo,
+            expected_head_sha=current_head_sha,
+            get_pr_info=lambda: backend.get_pr_info(owner, repo, args.pr_number),
+            **backend.branch_ops(owner, repo),
+        )
+        print(f"merge: {branch_deletion.describe(owner, repo)}", file=sys.stderr)
+
     print(json.dumps({
         "pr_number": args.pr_number, "owner": owner, "repo": repo,
+        **({"branch_deletion": branch_deletion.to_dict()} if branch_deletion else {}),
         READBACK_ENVELOPE_KEY: merge_readback.to_dict(),
         "ci_source": ci_source,
         **(

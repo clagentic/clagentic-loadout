@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-import json
-
-from clagentic_loadout.platform_detect import PLATFORM_GITHUB
-from clagentic_loadout.transport import git_host_api
-from clagentic_loadout.transport.github_client import GITHUB_API_BASE, request_json_with_headers
+from clagentic_loadout.transport.list_paging import ListIncompleteError, list_pulls
 from clagentic_loadout.unshipped.report import DOCTOR, Reason
 
 #: A list still going after this many pages is refused, never cut short.
 MAX_PAGES = 100
-_PAGE_SIZE = 100
 
 
 def list_open_pulls(
@@ -19,41 +14,16 @@ def list_open_pulls(
 ) -> list[dict]:
     """Raises Reason when the list cannot be read completely; what the request
     itself raises is passed on."""
-    found: dict[int, dict] = {}
-    for page in range(1, MAX_PAGES + 1):
-        if platform == PLATFORM_GITHUB:
-            status, body, headers = request_json_with_headers(
-                "GET",
-                f"{GITHUB_API_BASE}/repos/{owner}/{repo}/pulls"
-                f"?state=open&per_page={_PAGE_SIZE}&page={page}",
-                token,
-                opener=opener,
-            )
-            link = headers.get("link")
-        else:
-            status, raw = git_host_api.request(
-                forgejo_base,
-                "GET",
-                f"/api/v1/repos/{owner}/{repo}/pulls?state=open&limit={_PAGE_SIZE}&page={page}",
-                token,
-                opener=opener,
-            )
-            body = json.loads(raw) if status == 200 else None
-            link = None
-        if status != 200:
-            raise Reason(f"reading the open pull requests failed with HTTP {status}; {DOCTOR}")
-        if not isinstance(body, list) or not all(
-            isinstance(p, dict) and isinstance(p.get("number"), int) for p in body
-        ):
-            raise Reason("the host returned something that is not a list of pull requests")
-        fresh = [p for p in body if p["number"] not in found]
-        if not fresh:
-            # Forgejo may cap a page below the size asked, so only an empty
-            # page ends its list.
-            if body:
-                raise Reason(f"the pull request list stopped advancing at page {page}")
-            return list(found.values())
-        found.update((p["number"], p) for p in fresh)
-        if link is not None and 'rel="next"' not in link:
-            return list(found.values())
-    raise Reason(f"more than {MAX_PAGES} pages of open pull requests")
+    try:
+        return list_pulls(
+            platform,
+            owner,
+            repo,
+            state="open",
+            token=token,
+            forgejo_base=forgejo_base,
+            opener=opener,
+            max_pages=MAX_PAGES,
+        )
+    except ListIncompleteError as exc:
+        raise Reason(f"{exc}; {DOCTOR}" if exc.status is not None else str(exc)) from exc

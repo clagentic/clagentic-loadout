@@ -139,6 +139,13 @@ merge:
   # exactly where the caller last checked it out.
   # sync_tree_after_merge: true
 
+  # delete_branch_after_merge: whether loadout-merge deletes the pull
+  # request's head branch after a confirmed merge (the same as passing
+  # --delete-branch). Defaults to false. A branch that is the default, a
+  # base, protected, used by an open pull request, from a fork or moved since
+  # the merged head is kept.
+  # delete_branch_after_merge: false
+
 # ---------------------------------------------------------------------------
 # push: -- push-verb declarations (docs/verbs.md "loadout-push"). Shares this
 # one top-level key with the (also optional) scratch_patterns cleanliness

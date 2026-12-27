@@ -49,7 +49,8 @@ this package's own AGENT.md contract reserves to a merge-authority role):
 OPT-IN BRANCH CLEANUP: with --delete-branch, after the close readback
 confirms, merge.branch_cleanup deletes the PR's head branch under the same
 credential, subject to its guard chain (same-repo head, not base/default, not
-protected, tip still equal to the PR head SHA). Its outcome is reported under
+used by an open pull request, not protected, tip still equal to the PR head
+SHA). Its outcome is reported under
 a separate 'branch_deletion' key and never changes the close exit code.
 Without the flag the verb's behaviour and output are unchanged.
 
@@ -196,10 +197,9 @@ def _resolve_backend(
     backend already provides for merge.verb's gate chain (no second PR-read
     endpoint added).
 
-    `branch_ops` is a dict of the callables merge.branch_cleanup.
-    delete_head_branch needs (get_default_branch, get_branch_state,
-    delete_branch), bound to the same backend and the same token as the
-    close; nothing is called unless --delete-branch is set.
+    `branch_ops` is merge.branch_cleanup.host_branch_ops' dict of the host
+    calls the guard needs, bound to the same platform and token as the close;
+    nothing is called unless --delete-branch is set.
 
     Raises CloseVerbError(code=EXIT_USAGE) for an unrecognized --platform
     value, PlatformMismatchError for a recognized-but-wrong platform (the
@@ -238,18 +238,6 @@ def _resolve_backend(
 
         def _get_pr_info(pr_number: int) -> dict:
             return github_backend.get_pr_info(owner, repo, pr_number, token=token, opener=opener)
-
-        branch_ops = {
-            "get_default_branch": lambda: github_backend.get_default_branch(
-                owner, repo, token=token, opener=opener
-            ),
-            "get_branch_state": lambda branch: github_backend.get_branch_state(
-                owner, repo, branch, token=token, opener=opener
-            ),
-            "delete_branch": lambda branch: github_backend.delete_branch(
-                owner, repo, branch, token=token, opener=opener
-            ),
-        }
     else:
         def _close(pr_number: int) -> None:
             forgejo_backend.close_pr(
@@ -261,17 +249,9 @@ def _resolve_backend(
                 git_host_base, owner, repo, pr_number, token=token, opener=opener
             )
 
-        branch_ops = {
-            "get_default_branch": lambda: forgejo_backend.get_default_branch(
-                git_host_base, owner, repo, token=token, opener=opener
-            ),
-            "get_branch_state": lambda branch: forgejo_backend.get_branch_state(
-                git_host_base, owner, repo, branch, token=token, opener=opener
-            ),
-            "delete_branch": lambda branch: forgejo_backend.delete_branch(
-                git_host_base, owner, repo, branch, token=token, opener=opener
-            ),
-        }
+    branch_ops = branch_cleanup.host_branch_ops(
+        platform, owner, repo, token=token, git_host_base=git_host_base, opener=opener
+    )
     return _close, _get_pr_info, branch_ops
 
 
@@ -361,7 +341,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         dest="delete_branch",
         help="After the close is confirmed, delete the PR's head branch. "
         "Deletes only a same-repository branch that is not the base or "
-        "default branch, is not protected, and whose tip still equals the "
+        "default branch, is not the base or head of an open pull request, "
+        "is not protected, and whose tip still equals the "
         "PR head SHA; otherwise the branch is kept and the reason is "
         "reported under 'branch_deletion'. The branch outcome never changes "
         "the close result or exit code.",
