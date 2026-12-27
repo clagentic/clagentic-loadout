@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
 from collections.abc import Callable
@@ -14,7 +13,6 @@ from pathlib import Path
 
 from clagentic_loadout._version import get_version
 from clagentic_loadout.platform_detect import PLATFORM_FORGEJO
-from clagentic_loadout.push.push_redaction import redact_remote_locations
 from clagentic_loadout.transport.attestation import resolve_bound_identity
 from clagentic_loadout.transport.caller_binding import bind_caller, resolve_for_binding
 from clagentic_loadout.transport.credential_provider import DEFAULT_ROLE, resolve_token
@@ -23,7 +21,7 @@ from clagentic_loadout.transport.git_host_api import resolve_git_host_base
 from clagentic_loadout.transport.provider_config import resolve_platform_provider
 from clagentic_loadout.unshipped import config, report
 from clagentic_loadout.unshipped.exits import EXIT_CONFIG, EXIT_OK, EXIT_USAGE
-from clagentic_loadout.unshipped.git_read import Checkout, GitReadError
+from clagentic_loadout.unshipped.git_read import Checkout
 from clagentic_loadout.unshipped.host import list_open_pulls
 from clagentic_loadout.unshipped.installed import not_installed
 from clagentic_loadout.unshipped.origin import (
@@ -89,7 +87,8 @@ class _Credential:
             try:
                 self._result = (self._resolve(), "")
             except Exception as exc:  # every way of having no credential is a reason
-                self._result = (None, f"no credential: {report.reason_of(exc)}")
+                why = report.reason_for("resolving the credential", exc, report.DOCTOR)
+                self._result = (None, f"no credential: {why}")
         token, reason = self._result
         if token is None:
             raise OriginError(reason)
@@ -108,29 +107,12 @@ def _token_for(origin: Origin, args: argparse.Namespace, *, token_provider, iden
     return resolve_token(role, provider, repo=origin.slug)
 
 
-def _part(read: Callable[[], report.Part]) -> report.Part:
+def _part(step: str, see: str, read: Callable[[], report.Part]) -> report.Part:
     """One part's failure is that part's reason, never another's."""
     try:
         return read()
-    except (OriginError, GitReadError) as exc:
-        return report.Part.unknown(str(exc))
     except Exception as exc:  # said as unknown with its reason, never dropped
-        return report.Part.unknown(report.reason_of(exc))
-
-
-def _mask_address(parts: dict[str, report.Part], url: str) -> None:
-    """A reason is another program's or provider's text, which may quote the
-    origin's address and the credential in it. A local path carries none."""
-    if os.path.isabs(url):
-        return
-    for part in parts.values():
-        if part.reason:
-            part.reason = redact_remote_locations(part.reason, (url,))
-        for entry in part.entries:
-            if "unknown" in entry:
-                entry["unknown"] = {
-                    what: redact_remote_locations(why, (url,)) for what, why in entry["unknown"].items()
-                }
+        return report.Part.unknown(report.reason_for(step, exc, see))
 
 
 def _pull_requests(
@@ -184,39 +166,36 @@ def read_repository(
     spec: config.RepoSpec,
     args: argparse.Namespace,
     *,
-    forgejo_base: str,
     opener,
     token_provider,
     identity_provider,
     remote_refs: Callable[[str, Callable[[], str | None]], RemoteRefs],
     now: float,
-) -> report.RepositoryReport:
-    def all_unknown(reason: str) -> report.RepositoryReport:
-        return report.RepositoryReport(
-            spec.name, str(spec.path), {p: report.Part.unknown(reason) for p in report.PARTS}
-        )
-
-    try:
-        checkout = Checkout(spec.path)
-        origin = read_origin(checkout, forgejo_base=forgejo_base)
-    except (GitReadError, OriginError) as exc:
-        return all_unknown(str(exc))
-
+) -> dict[str, report.Part]:
+    """The parts of one repository. What fails before any part can be read is
+    raised."""
+    forgejo_base = resolve_git_host_base(args.git_host_base_url)
+    checkout = Checkout(spec.path)
+    origin = read_origin(checkout, forgejo_base=forgejo_base)
     token = _Credential(
         lambda: _token_for(
             origin, args, token_provider=token_provider, identity_provider=identity_provider
         )
     )
     pulls = _part(
+        "reading the open pull requests",
+        report.DOCTOR,
         lambda: _pull_requests(
             origin, checkout, token, forgejo_base=forgejo_base, opener=opener, now=now
-        )
+        ),
     )
     refs, refs_failure = None, ""
+    see = report.git_shows(spec.path, "ls-remote", "origin")
     try:
         refs = remote_refs(origin.url, token if origin.platform else lambda: None)
-    except OriginError as exc:
-        refs_failure = str(exc)
+    except Exception as exc:  # said as the reason of the parts that need the refs
+        refs_failure = report.reason_for("reading the origin's refs", exc)
+        refs_failure = f"{refs_failure}; {see}"
 
     def installed() -> report.Part:
         if refs is None and spec.version_command:
@@ -228,12 +207,21 @@ def read_repository(
             raise OriginError(refs_failure)
         return never_pushed(checkout, refs, now=now)
 
-    parts = {
+    checkout_see = report.git_shows(spec.path)
+    return {
         report.PART_PULL_REQUESTS: pulls,
-        report.PART_NOT_INSTALLED: _part(installed),
-        report.PART_NEVER_PUSHED: _part(unpushed),
+        report.PART_NOT_INSTALLED: _part("reading the installed version", checkout_see, installed),
+        report.PART_NEVER_PUSHED: _part("reading the local branches", checkout_see, unpushed),
     }
-    _mask_address(parts, origin.url)
+
+
+def _report(spec: config.RepoSpec, args: argparse.Namespace, **kwargs) -> report.RepositoryReport:
+    """*spec*'s parts; a failure before them is the reason of all three."""
+    try:
+        parts = read_repository(spec, args, **kwargs)
+    except Exception as exc:  # one repository's failure never stops the others
+        why = report.reason_for("reading the repository", exc, report.git_shows(spec.path))
+        parts = {p: report.Part.unknown(why) for p in report.PARTS}
     return report.RepositoryReport(spec.name, str(spec.path), parts)
 
 
@@ -268,7 +256,12 @@ def main(
     try:
         configured = config.load_repos(config_root)
     except config.ConfigInvalidError as exc:
+        # The config reader's own message: it gives positions and key names only.
         print(f"{_PROG}: {exc}", file=sys.stderr)
+        return EXIT_CONFIG
+    except Exception as exc:
+        why = report.reason_for("reading the user-level config file", exc)
+        print(f"{_PROG}: {why}", file=sys.stderr)
         return EXIT_CONFIG
     specs = _selected(args.repo_path, configured)
     if not specs:
@@ -278,13 +271,11 @@ def main(
             file=sys.stderr,
         )
         return EXIT_USAGE
-    forgejo_base = resolve_git_host_base(args.git_host_base_url)
     moment = time.time() if now is None else now
     reports = [
-        read_repository(
+        _report(
             spec,
             args,
-            forgejo_base=forgejo_base,
             opener=opener,
             token_provider=token_provider,
             identity_provider=identity_provider,

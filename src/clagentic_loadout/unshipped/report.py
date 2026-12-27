@@ -3,6 +3,7 @@ renderings. The text holds the same entries as the JSON."""
 
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass, field
 
 #: Version of the JSON object's shape. Raised when a field is removed or changes
@@ -18,9 +19,25 @@ PART_NEVER_PUSHED = "never_pushed"
 PARTS = (PART_PULL_REQUESTS, PART_NOT_INSTALLED, PART_NEVER_PUSHED)
 
 
-def reason_of(exc: BaseException) -> str:
-    """What *exc* says; its class name only when it says nothing."""
-    return str(exc) or type(exc).__name__
+#: The commands that show what a reason does not say.
+DOCTOR = "`loadout-doctor --caller <role>` checks the credential and the host"
+
+
+def git_shows(path: object, *args: str) -> str:
+    command = shlex.join(["git", "-C", str(path), *(args or ("status",))])
+    return f"`{command}` shows what git says"
+
+
+class Reason(Exception):
+    """Why something is unknown, as a sentence written in this package. Its text
+    is the only error text that is ever printed: the text of another module's or
+    program's error can hold a credential."""
+
+
+def reason_for(step: str, exc: BaseException, see: str = "") -> str:
+    if isinstance(exc, Reason):
+        return str(exc)
+    return f"{step} failed with {type(exc).__name__}" + (f"; {see}" if see else "")
 
 
 @dataclass

@@ -19,14 +19,14 @@ from pathlib import Path
 
 from clagentic_loadout.merge.pre_check_env import without_git_location
 from clagentic_loadout.push.git_hermeticity import NO_EXECUTION_CONFIG
-from clagentic_loadout.unshipped.report import reason_of
+from clagentic_loadout.unshipped.report import Reason, git_shows
 
 _TIMEOUT_SECONDS = 120
 
 _OPTIONS = ("--no-optional-locks", *NO_EXECUTION_CONFIG, "-c", "log.showSignature=false")
 
 
-class GitReadError(Exception):
+class GitReadError(Reason):
     """A checkout could not be read."""
 
 
@@ -71,8 +71,7 @@ class Checkout:
             raise GitReadError(f"the checkout {str(self.path)!r} is missing")
         if self.status("rev-parse", "--git-dir") != 0:
             raise GitReadError(
-                f"{str(self.path)!r} is not a git checkout git will read: "
-                f"{self._complaint('rev-parse', '--git-dir')}"
+                f"{str(self.path)!r} is not a git checkout git will read; {git_shows(self.path)}"
             )
 
     def _run(self, args: tuple[str, ...], stdin: str | None) -> subprocess.CompletedProcess:
@@ -88,14 +87,7 @@ class Checkout:
                 env=_read_env(),
             )
         except subprocess.TimeoutExpired as exc:
-            # Its own text is the whole command line.
             raise GitReadError(f"git {args[0]} did not finish in {_TIMEOUT_SECONDS} seconds") from exc
-        except OSError as exc:
-            raise GitReadError(f"git {args[0]} could not run: {reason_of(exc)}") from exc
-
-    def _complaint(self, *args: str) -> str:
-        lines = self._run(args, None).stderr.strip().splitlines()
-        return lines[0] if lines else "no message"
 
     def status(self, *args: str) -> int:
         return self._run(args, None).returncode
@@ -104,10 +96,8 @@ class Checkout:
         """The command's stdout; GitReadError when it exits non-zero."""
         done = self._run(args, stdin)
         if done.returncode != 0:
-            lines = done.stderr.strip().splitlines()
             raise GitReadError(
-                f"git {args[0]} failed with exit {done.returncode}: "
-                f"{lines[0] if lines else 'no message'}"
+                f"git {args[0]} failed with exit {done.returncode}; {git_shows(self.path)}"
             )
         return done.stdout
 

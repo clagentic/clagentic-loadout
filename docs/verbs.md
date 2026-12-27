@@ -5431,6 +5431,15 @@ lists three things, oldest first, each with its age, and ends with the oldest of
 
 What cannot be read is `unknown` with the reason; the other parts are still there.
 
+A reason is a sentence of this command. It never holds the text of another module's or
+program's error, because such text can hold a credential: it names the step that failed and
+the class of the error, an exit code, an HTTP status or a count, and names, paths and commit
+ids the command prints anyway. Where another command shows what went wrong, the reason names
+it: `git -C <path> status` or `git -C <path> ls-remote origin` for the checkout and its
+origin, `loadout-doctor --caller <role>` for the credential and the host,
+`loadout-merge ... --report-only` for a pull request's gate, reviews and checks. The one
+error that keeps its own text is a malformed user-level config file, on standard error.
+
 Nothing is written: no fetch, prune or checkout. The origin's refs are read with
 `git ls-remote` from an empty repository, so a checkout's ssh command, helpers or
 upload-pack program are not in force; an origin that is a local path is read in place,

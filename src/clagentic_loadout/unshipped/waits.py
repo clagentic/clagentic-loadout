@@ -58,7 +58,7 @@ from clagentic_loadout.review.policy_reader import HostPolicyReader
 from clagentic_loadout.review.ruling_provider import RulingScope
 from clagentic_loadout.unshipped.git_read import Checkout, protected_reads
 from clagentic_loadout.unshipped.origin import Origin
-from clagentic_loadout.unshipped.report import reason_of
+from clagentic_loadout.unshipped.report import Reason, reason_for
 
 WAITS_DRAFT = "draft"
 WAITS_REVIEWS = "reviews"
@@ -79,10 +79,6 @@ _REVIEW_REFUSALS = (
     VerdictPriorFindingsOpenError,
     VerdictScannerFailedError,
 )
-
-class GateUnknown(Exception):
-    """The required reviews cannot be determined."""
-
 
 @dataclass(frozen=True)
 class Waits:
@@ -125,10 +121,14 @@ class PullRequestWaits:
         unknown: dict[str, str] = {}
         reviewers: list[str] = []
         base_sha, gate = "", None
+        see = (
+            f"`loadout-merge --platform {self._origin.platform} --repo {self._origin.slug} "
+            f"--pr {number} --report-only` shows it"
+        )
         try:
             base_sha, gate = self._gate(pr)
         except Exception as exc:  # said as unknown with its reason, never dropped
-            unknown[WAITS_REVIEWS] = reason_of(exc)
+            unknown[WAITS_REVIEWS] = reason_for("reading the repository's gate", exc, see)
             unknown[WAITS_CHECKS] = "the required checks are not known: the gate cannot be read"
         if gate is not None:
             try:
@@ -136,7 +136,7 @@ class PullRequestWaits:
                 if owed:
                     waits.append(WAITS_REVIEWS)
             except Exception as exc:  # said as unknown with its reason, never dropped
-                unknown[WAITS_REVIEWS] = reason_of(exc)
+                unknown[WAITS_REVIEWS] = reason_for("judging the reviews", exc, see)
         # Without the gate only a check that fails by itself can be named.
         judged_by = gate or RepoGate()
         try:
@@ -152,7 +152,7 @@ class PullRequestWaits:
         except CiStatusFailedError:
             waits.append(WAITS_CHECKS)
         except Exception as exc:  # said as unknown with its reason, never dropped
-            unknown[WAITS_CHECKS] = reason_of(exc)
+            unknown[WAITS_CHECKS] = reason_for("judging the checks", exc, see)
         if not waits and not unknown:
             waits.append(WAITS_MERGE)
         return Waits(waits, unknown, reviewers)
@@ -163,7 +163,7 @@ class PullRequestWaits:
             sha = resolve_live_base_tip(self._tip, pr)
             gate = self._load_gate(sha, branch)
             if gate.source == GATE_SOURCE_UNREADABLE:
-                raise GateUnknown("; ".join(gate.warnings) or "the repository's gate cannot be read")
+                raise Reason(f"the repository's gate cannot be read at the base branch tip {sha}")
             self._gates[branch] = (sha, gate)
         return self._gates[branch]
 
@@ -180,7 +180,7 @@ class PullRequestWaits:
                 ),
             )
         if TRACKED_GATE_RELATIVE_PATH not in self._policy.list_paths(sha):
-            raise GateUnknown(
+            raise Reason(
                 f"the base branch tip {sha} cannot be read from the checkout and has no "
                 f"{TRACKED_GATE_RELATIVE_PATH}; no fetch is made"
             )

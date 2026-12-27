@@ -15,21 +15,18 @@ from clagentic_loadout.bounded_capture import join_capture, start_tail_capture
 from clagentic_loadout.process_tree import end_process_tree
 from clagentic_loadout.unshipped.git_read import Checkout
 from clagentic_loadout.unshipped.origin import RemoteRefs
-from clagentic_loadout.unshipped.report import Part
+from clagentic_loadout.unshipped.report import Part, Reason, reason_for
 
 VERSION_TIMEOUT_SECONDS = 20
 _OUTPUT_LIMIT = 1024 * 1024
 _COMMIT_ID_RE = re.compile(rb"(?<![0-9A-Za-z])[0-9a-fA-F]{40}(?![0-9A-Za-z])")
 
 
-class VersionUnknown(Exception):
-    """The installed version cannot be had. The message names the command's
-    executable only: an argument can carry a secret."""
-
-
 def installed_commit(command: tuple[str, ...]) -> str:
+    """Raises Reason, which names the command's executable only: an argument can
+    carry a secret."""
     if not command:
-        raise VersionUnknown("no version_command is configured for this repository")
+        raise Reason("no version_command is configured for this repository")
     name = command[0]
     with tempfile.TemporaryDirectory(prefix="loadout-unshipped-") as neutral:
         try:
@@ -42,30 +39,27 @@ def installed_commit(command: tuple[str, ...]) -> str:
                 start_new_session=True,
             )
         except OSError as exc:
-            raise VersionUnknown(f"the version command {name!r} could not start: {exc.strerror}") from exc
+            raise Reason(reason_for(f"starting the version command {name!r}", exc)) from exc
         with proc:
             out, _err, readers = start_tail_capture(proc, _OUTPUT_LIMIT)
             try:
                 code = proc.wait(VERSION_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired as exc:
                 end_process_tree(proc.pid)
-                raise VersionUnknown(
+                raise Reason(
                     f"the version command {name!r} did not finish in {VERSION_TIMEOUT_SECONDS} seconds"
                 ) from exc
             join_capture(readers, 5)
     if code != 0:
-        raise VersionUnknown(f"the version command {name!r} exited {code}")
+        raise Reason(f"the version command {name!r} exited {code}")
     found = _COMMIT_ID_RE.search(out.value())
     if found is None:
-        raise VersionUnknown(f"the version command {name!r} printed no full commit id")
+        raise Reason(f"the version command {name!r} printed no full commit id")
     return found.group().decode("ascii").lower()
 
 
 def not_installed(checkout: Checkout, refs: RemoteRefs, command: tuple[str, ...], *, now: float) -> Part:
-    try:
-        installed = installed_commit(command)
-    except VersionUnknown as exc:
-        return Part.unknown(str(exc))
+    installed = installed_commit(command)
     if not refs.default_tip:
         return Part.unknown("the origin names no default branch")
     present = checkout.present_commits([installed, refs.default_tip])

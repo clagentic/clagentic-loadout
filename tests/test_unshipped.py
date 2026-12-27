@@ -4,8 +4,12 @@ One table for each part."""
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import importlib
+import inspect
 import json
+import pkgutil
 import os
 import shutil
 import stat
@@ -17,11 +21,14 @@ from pathlib import Path
 import pytest
 import yaml
 
+from clagentic_loadout import unshipped
+from clagentic_loadout.merge.repo_gate_runtime import GATE_SOURCE_UNREADABLE, RepoGate
 from clagentic_loadout.merge.verdict import build_verdict_block
 from clagentic_loadout.push import git_push
 from clagentic_loadout.push.git_push import git_ls_remote_with_token
 from clagentic_loadout.transport import destination_rule
 from clagentic_loadout.transport.attestation import SOURCE_CONFIGURED, Identity
+from clagentic_loadout.transport.credential_provider import CommandTokenProvider
 from clagentic_loadout.unshipped import installed, verb
 from clagentic_loadout.unshipped.exits import EXIT_CONFIG, EXIT_OK, EXIT_USAGE
 from clagentic_loadout.unshipped.host import list_open_pulls
@@ -446,13 +453,13 @@ def test_the_commits_after_the_installed_one_are_listed_oldest_first(world: Worl
 
 
 class NoCredential:
-    def __init__(self, *text: str) -> None:
+    def __init__(self, text: str) -> None:
         self.text = text
 
     def resolve_token(self, role: str) -> str:
         from clagentic_loadout.transport.credential_provider import CredentialProviderError
 
-        raise CredentialProviderError(*self.text)
+        raise CredentialProviderError(self.text)
 
 
 def unreachable_origin(_url: str, _token):
@@ -470,16 +477,13 @@ PARTS = ("pull_requests", "not_installed", "never_pushed")
         pytest.param("sleep 30", {}, {"not_installed": "did not finish"}, id="version-command-times-out"),
         pytest.param("echo abc123", {}, {"not_installed": "no full commit id"}, id="no-full-commit-id"),
         pytest.param(
-            "SEED", {"opener": forge(refuse="/pulls")}, {"pull_requests": "could not be read"},
+            "SEED", {"opener": forge(refuse="/pulls")}, {"pull_requests": "failed with GitHostApiError"},
             id="refusing-host",
         ),
         pytest.param(
             "SEED", {"token_provider": NoCredential("no token for this role")},
-            {"pull_requests": "no credential: no token for this role"}, id="no-credential",
-        ),
-        pytest.param(
-            "SEED", {"token_provider": NoCredential()},
-            {"pull_requests": "no credential: CredentialProviderError"}, id="no-credential-and-no-text",
+            {"pull_requests": "no credential: resolving the credential failed with CredentialProviderError"},
+            id="no-credential",
         ),
         pytest.param(
             "SEED", {"remote_refs": unreachable_origin},
@@ -548,6 +552,13 @@ def provider_quotes_the_address(world: World, monkeypatch, address: str) -> dict
     return {"token_provider": NoCredential(f"no token for {address}")}
 
 
+def token_with_a_line_break(world: World, monkeypatch, address: str) -> dict:
+    """The host is asked with the real HTTP client, which refuses the header."""
+    accept_the_closed_port(monkeypatch)
+    helper = executable(world.root / "helper", "printf 'qzfirst-invented\\nqzsecond-invented\\n'")
+    return {"token_provider": CommandTokenProvider([helper]), "opener": None}
+
+
 @pytest.mark.parametrize(
     "userinfo, secrets",
     [
@@ -559,10 +570,11 @@ def provider_quotes_the_address(world: World, monkeypatch, address: str) -> dict
     "fail, said",
     [
         pytest.param(refused_destination, "destination rule accepts none", id="destination-refused"),
-        pytest.param(refused_by_the_config_check, "credential.*", id="config-check-refused"),
+        pytest.param(refused_by_the_config_check, "failed with RepoLocalConfigHazardError", id="config-check-refused"),
         pytest.param(ls_remote_fails, "failed with exit 128", id="ls-remote-fails"),
-        pytest.param(git_cannot_be_started, "No such file or directory", id="git-cannot-start"),
-        pytest.param(provider_quotes_the_address, "no credential: no token for", id="provider-quotes-it"),
+        pytest.param(git_cannot_be_started, "failed with FileNotFoundError", id="git-cannot-start"),
+        pytest.param(provider_quotes_the_address, "failed with CredentialProviderError", id="provider-quotes-it"),
+        pytest.param(token_with_a_line_break, "failed with ValueError", id="token-with-a-line-break"),
     ],
 )
 def test_a_failed_read_never_shows_the_credential_in_the_address(
@@ -573,12 +585,11 @@ def test_a_failed_read_never_shows_the_credential_in_the_address(
     seed = git(world.work, "rev-parse", "HEAD")
     version = [executable(world.root / "v", f"echo {seed}")]
     home = config_root(world.root, {"repo": {"path": str(world.work), "version_command": version}})
-    kwargs = {"token_provider": RecordingTokenProvider(), **fail(world, monkeypatch, address)}
+    kwargs = {"token_provider": RecordingTokenProvider(), "opener": forge(), **fail(world, monkeypatch, address)}
 
     for extra in ([], ["--json"]):
         code = verb.main(
             ["--caller", "builder", "--git-host-base-url", f"https://{CLOSED}", *extra],
-            opener=forge(),
             config_root=home,
             identity_provider=lambda: Identity("builder", SOURCE_CONFIGURED),
             **kwargs,
@@ -586,7 +597,7 @@ def test_a_failed_read_never_shows_the_credential_in_the_address(
         out, err = capfd.readouterr()
         assert code == EXIT_OK
         assert said in out, out
-        for secret in (*secrets, address):
+        for secret in (*secrets, address, "qzfirst", "qzsecond"):
             assert secret not in out + err
 
 
@@ -750,3 +761,246 @@ def test_exit_codes(content, argv, code, tmp_path, capsys) -> None:
 
     assert verb.main(argv, config_root=tmp_path) == code
     assert capsys.readouterr().err
+
+
+# -- text of other code is never printed -------------------------------------
+
+MARKER = "qzforeign-text-invented"
+
+
+class MarkerError(Exception):
+    pass
+
+
+def foreign_calls() -> list[tuple[str, str]]:
+    """``(module, name)`` of everything the package calls that is not its own,
+    read from its source: every function and class imported from elsewhere in
+    this distribution, every function used of an imported module (subprocess
+    included), and every method used of an imported class. A call added later
+    is found here without this table being touched. Calls of other standard
+    library functions are not walked."""
+    found: set[tuple[str, str]] = set()
+    for info in pkgutil.iter_modules(unshipped.__path__):
+        module = importlib.import_module(f"{unshipped.__name__}.{info.name}")
+        tree = ast.parse(inspect.getsource(module))
+        annotations: set[int] = set()
+        for node in ast.walk(tree):
+            for hint in (getattr(node, "annotation", None), getattr(node, "returns", None)):
+                if hint is not None:
+                    annotations.update(id(sub) for sub in ast.walk(hint))
+        used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and id(n) not in annotations}
+        attributes = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and id(n) not in annotations}
+        imported = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported += [a.asname or a.name for a in node.names if a.name == "subprocess"]
+            elif isinstance(node, ast.ImportFrom) and node.module.startswith("clagentic_loadout"):
+                imported += [a.asname or a.name for a in node.names]
+        for name in imported:
+            value = getattr(module, name)
+            source = getattr(value, "__module__", None) or getattr(value, "__name__", "")
+            # The package's own names, and the version string of the distribution.
+            if source.startswith((unshipped.__name__, "clagentic_loadout._version")):
+                continue
+            if inspect.ismodule(value):
+                members = [(a, getattr(value, a, None)) for a in attributes]
+                found |= {(info.name, f"{name}.{a}") for a, m in members if _callable_not_error(m)}
+            elif name in used and _callable_not_error(value):
+                found.add((info.name, name))
+                if inspect.isclass(value):
+                    found |= {
+                        (info.name, f"{name}.{a}")
+                        for a in attributes
+                        if inspect.isfunction(vars(value).get(a))
+                    }
+    return sorted(found)
+
+
+def _callable_not_error(value) -> bool:
+    return callable(value) and not (inspect.isclass(value) and issubclass(value, BaseException))
+
+
+class Shim:
+    def __init__(self, real, name: str, value) -> None:
+        self._real = real
+        setattr(self, name, value)
+
+    def __getattr__(self, name: str):
+        return getattr(self._real, name)
+
+
+def replace(monkeypatch, module_name: str, name: str, value) -> None:
+    module = importlib.import_module(f"{unshipped.__name__}.{module_name}")
+    head, _, attribute = name.partition(".")
+    target = getattr(module, head)
+    if not attribute:
+        monkeypatch.setattr(module, head, value)
+    elif inspect.isclass(target):
+        monkeypatch.setattr(target, attribute, value)
+    else:
+        monkeypatch.setattr(module, head, Shim(target, attribute, value))
+
+
+def host_repository(world: World, url: str) -> dict:
+    base = gated(world)
+    never_pushed_head(world)
+    git(world.work, "remote", "set-url", "origin", url)
+    return {
+        "opener": forge(
+            [pull(1, HEADS[1])], base=base, comments={1: approval(1, HEADS[1])}, statuses={HEADS[1]: "success"}
+        )
+    }
+
+
+def on_the_configured_host(world: World, monkeypatch) -> dict:
+    return host_repository(world, f"{FORGE}/owner/repo.git")
+
+
+def github(base: str):
+    """The host answers in the shapes GitHub uses."""
+    answers = {
+        "/branches/main": {"name": "main", "commit": {"sha": base}},
+        "/status": {"state": "success", "statuses": [{"state": "success", "context": "ci"}]},
+        "/check-runs": {"total_count": 0, "check_runs": []},
+    }
+    rest = forge([pull(1, HEADS[1])], comments={1: approval(1, HEADS[1])})
+
+    def opener(req, timeout=15):
+        path = req.full_url.split("?")[0]
+        answer = next((body for end, body in answers.items() if path.endswith(end)), None)
+        return rest(req, timeout) if answer is None else json_resp(200, answer)
+
+    return opener
+
+
+def on_github(world: World, monkeypatch) -> dict:
+    host_repository(world, "https://github.com/owner/repo.git")
+    # No reviewer login is configured here, so the roles are named as on the other host.
+    waits = importlib.import_module(f"{unshipped.__name__}.waits")
+    resolve = waits.resolve_required_reviewers
+    replace(monkeypatch, "waits", "resolve_required_reviewers", lambda g, _p, f: resolve(g, "forgejo", f))
+    return {"opener": github(git(world.work, "rev-parse", "main"))}
+
+
+def gate_read_from_the_host(world: World, monkeypatch) -> dict:
+    kwargs = host_repository(world, f"{FORGE}/owner/repo.git")
+    git(world.work, "config", "remote.origin.promisor", "true")
+    gate = (world.work / ".clagentic" / "loadout" / "gate.yaml").read_text()
+    replace(monkeypatch, "waits", "HostPolicyReader.list_paths", lambda *_: [".clagentic/loadout/gate.yaml"])
+    replace(monkeypatch, "waits", "HostPolicyReader.read_text", lambda *_: gate)
+    return kwargs
+
+
+def slow_version_command(world: World, monkeypatch) -> dict:
+    kwargs = host_repository(world, f"{FORGE}/owner/repo.git")
+    monkeypatch.setattr(installed, "VERSION_TIMEOUT_SECONDS", 0.05)
+    executable(world.root / "slow", "exec sleep 2")
+    return kwargs
+
+
+def model_attestation_required(world: World, monkeypatch) -> dict:
+    kwargs = host_repository(world, f"{FORGE}/owner/repo.git")
+    replace(monkeypatch, "waits", "resolve_require_model_attestation", lambda _path: True)
+    return kwargs
+
+
+def scanner_result_recomputed(world: World, monkeypatch) -> dict:
+    kwargs = host_repository(world, f"{FORGE}/owner/repo.git")
+    replace(monkeypatch, "waits", "supply_at_gate", lambda fences, **kw: kw["recompute"]())
+    return kwargs
+
+
+def gate_cannot_be_read(world: World, monkeypatch) -> dict:
+    host_repository(world, f"{FORGE}/owner/repo.git")
+    return {"opener": forge([pull(1, HEADS[1])], base="e" * 40, refuse="/git/trees")}
+
+
+SCENARIOS = (
+    on_the_configured_host,
+    on_github,
+    gate_read_from_the_host,
+    slow_version_command,
+    model_attestation_required,
+    scanner_result_recomputed,
+    gate_cannot_be_read,
+)
+
+
+def run_scenario(scenario, tmp_path: Path, module: str, name: str, capfd, failing) -> None:
+    """One run as text and one with --json, with *name* replaced by *failing*."""
+    with pytest.MonkeyPatch.context() as patch:
+        root = tmp_path / scenario.__name__
+        root.mkdir()
+        world = World(root)
+        replace(patch, "verb", "resolve_bound_identity", lambda *a, **k: Identity("builder", SOURCE_CONFIGURED))
+        replace(patch, "verb", "resolve_platform_provider", lambda *a, **k: RecordingTokenProvider())
+        replace(
+            patch, "origin", "git_ls_remote_with_token",
+            lambda _url, ref, _token, cwd, **kw: git_ls_remote_with_token(str(world.bare), ref, None, cwd),
+        )
+        kwargs = scenario(world, patch)
+        slow = world.root / "slow"
+        version = [str(slow) if slow.exists() else executable(root / "v", "echo " + git(world.work, "rev-parse", "HEAD"))]
+        home = config_root(root, {"repo": {"path": str(world.work), "version_command": version}})
+        replace(patch, module, name, failing)
+        for extra in ([], ["--json"]):
+            code = verb.main(
+                ["--caller", "builder", "--git-host-base-url", FORGE, *extra], config_root=home, **kwargs
+            )
+            out, err = capfd.readouterr()
+            yield code, out, err, extra
+
+
+@pytest.mark.parametrize("module, name", foreign_calls(), ids=lambda value: value)
+def test_the_text_of_a_failing_call_is_never_printed(module, name, tmp_path, capfd) -> None:
+    reached = []
+
+    def failing(*args, **kwargs):
+        reached.append(True)
+        raise MarkerError(MARKER)
+
+    for scenario in SCENARIOS:
+        for code, out, err, extra in run_scenario(scenario, tmp_path, module, name, capfd, failing):
+            if not reached:
+                continue
+            assert MARKER not in out + err, out + err
+            assert code == (EXIT_CONFIG if module == "config" else EXIT_OK), err
+            assert "MarkerError" in out + err, out + err
+            if extra and module != "config":
+                repository = json.loads(out)["repositories"][0]
+                assert set(PARTS) <= set(repository)
+        if reached:
+            return
+    pytest.fail(f"no scenario calls {module}.{name}: add one, so that its failure is judged")
+
+
+def git_complains(*args, **kwargs):
+    return subprocess.CompletedProcess(args, 128, "", f"fatal: {MARKER}\n")
+
+
+def gate_has_warnings(*args, **kwargs):
+    return RepoGate(source=GATE_SOURCE_UNREADABLE, warnings=(MARKER,))
+
+
+def host_refuses_with_a_body(*args, **kwargs):
+    return 500, {"message": MARKER}, {}
+
+
+@pytest.mark.parametrize(
+    "scenario, module, name, returned",
+    [
+        pytest.param(on_the_configured_host, "git_read", "subprocess.run", git_complains, id="git-stderr"),
+        pytest.param(
+            on_the_configured_host, "origin", "git_ls_remote_with_token", git_complains, id="ls-remote-stderr"
+        ),
+        pytest.param(
+            on_the_configured_host, "waits", "load_repo_gate_at_base", gate_has_warnings, id="gate-warnings"
+        ),
+        pytest.param(on_github, "host", "request_json_with_headers", host_refuses_with_a_body, id="host-body"),
+    ],
+)
+def test_text_another_program_returns_is_never_printed(scenario, module, name, returned, tmp_path, capfd) -> None:
+    for code, out, err, _extra in run_scenario(scenario, tmp_path, module, name, capfd, returned):
+        assert code == EXIT_OK, err
+        assert MARKER not in out + err, out + err
+        assert "unknown" in out, out

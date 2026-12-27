@@ -28,20 +28,18 @@ from clagentic_loadout.platform_detect import (
 )
 from clagentic_loadout.push.git_hermeticity import neutralize_ambient_git_env
 from clagentic_loadout.push.git_push import git_ls_remote_with_token
-from clagentic_loadout.push.push_redaction import redact_push_secrets
 from clagentic_loadout.transport.destination_rule import (
     DestinationRefusedError,
     require_credentialed_url,
 )
 from clagentic_loadout.unshipped.git_read import Checkout, GitReadError
-from clagentic_loadout.unshipped.report import reason_of
+from clagentic_loadout.unshipped.report import Reason, reason_for
 
 LS_REMOTE_TIMEOUT_SECONDS = 60
 
 
-class OriginError(Exception):
-    """The origin, its refs or its credential cannot be had; the message is the
-    reason a part reports, with the URL masked where the report is built."""
+class OriginError(Reason):
+    """The origin, its refs or its credential cannot be had."""
 
 
 @dataclass(frozen=True)
@@ -141,7 +139,6 @@ def _read_local_refs(path: str) -> RemoteRefs:
                 named = repository.read("symbolic-ref", "--quiet", "HEAD").strip()
                 default = named.removeprefix("refs/heads/")
     except GitReadError as exc:
-        # The reader's own message quotes the path, which is the origin's URL.
         raise OriginError(unreadable) from exc
     return RemoteRefs(refs, default)
 
@@ -196,8 +193,7 @@ def list_remote_refs(url: str, token: Callable[[], str | None]) -> RemoteRefs:
                 f"ls-remote of origin did not answer in {LS_REMOTE_TIMEOUT_SECONDS} seconds{no_secret}"
             ) from exc
         except Exception as exc:  # every refusal of the hardened read is a reason
-            said = redact_push_secrets(reason_of(exc), known_secrets=(secret,) if secret else ())
-            raise OriginError(f"ls-remote of origin was not made: {said}{no_secret}") from exc
+            raise OriginError(reason_for("ls-remote of origin", exc) + no_secret) from exc
     if done.returncode != 0:
         explanation = getattr(done, "explanation", "")
         raise OriginError(
