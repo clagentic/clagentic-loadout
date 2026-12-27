@@ -35,6 +35,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import sys
 import urllib.error
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -43,7 +44,7 @@ import pytest
 
 from clagentic_loadout.transport import git_host_api
 from clagentic_loadout.transport import provider_config
-from clagentic_loadout.transport.credential_provider import CredentialProviderError
+from clagentic_loadout.transport.credential_provider import CommandTokenProvider, CredentialProviderError
 
 
 @pytest.fixture(autouse=True)
@@ -804,6 +805,22 @@ class TestMainGet:
             ["/api/v1/repos/o/r/pulls/1.diff"], token_provider=_FailingProvider(),
         )
         assert rc == git_host_api.EXIT_TOKEN_FETCH_FAILED
+
+    def test_token_with_a_line_break_is_refused_unprinted_before_any_request(self, capsys):
+        def refusing_opener(req, timeout=15):
+            raise AssertionError("no request may be made")
+
+        code = "import sys; sys.stdout.write('HEADpart' + chr(10) + 'TAILpart')"
+        rc = git_host_api.main(
+            ["/api/v1/repos/o/r/pulls/1.diff"],
+            token_provider=CommandTokenProvider([sys.executable, "-c", code]),
+            opener=refusing_opener,
+        )
+        assert rc == git_host_api.EXIT_TOKEN_FETCH_FAILED
+        printed = capsys.readouterr()
+        assert "a line break" in printed.err
+        assert "HEADpart" not in printed.out + printed.err
+        assert "TAILpart" not in printed.out + printed.err
 
     def test_network_failure_is_curl_failed(self):
         def fake_opener(req, timeout=15):

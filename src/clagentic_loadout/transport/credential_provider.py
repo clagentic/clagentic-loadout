@@ -171,13 +171,14 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from clagentic_loadout.push.push_redaction import redact_then_bound
+from clagentic_loadout.push.push_redaction import redact_push_secrets, redact_then_bound
 from clagentic_loadout.release.secrets_config import (
     DEFAULT_ROLE,
     SecretEnvError,
@@ -437,6 +438,45 @@ def _stderr_tail(raw: bytes | str | None) -> str:
     return "".join(ch if ch.isprintable() else " " for ch in bounded).strip()
 
 
+def is_assignment_word(word: str) -> bool:
+    """True for a `NAME=value` word of a command: it is no executable, and its
+    value may be a secret. A path that holds '=' after a directory separator is
+    not one."""
+    name, equals, _value = word.partition("=")
+    return bool(equals) and os.sep not in name
+
+
+def command_label(argv: Sequence[str]) -> str:
+    """The only form in which a configured token command appears in a message:
+    its executable, masked by the shared push redaction, and how many arguments
+    it has. Arguments and leading `NAME=value` words may hold a secret and are
+    never shown."""
+    words = list(argv)
+    while words and is_assignment_word(words[0]):
+        words.pop(0)
+    if not words:
+        return "(no executable)"
+    executable = redact_push_secrets(words[0])
+    hidden = len(words) - 1
+    if not hidden:
+        return executable
+    return f"{executable} ({hidden} argument{'' if hidden == 1 else 's'} not shown)"
+
+
+def _character_kind(token: str) -> str | None:
+    """What makes *token* unfit for an HTTP header, or None when every
+    character is printable ASCII. The answer never holds a character of the
+    token."""
+    for char in token:
+        if char in "\r\n":
+            return "a line break"
+        if char < " " or char == "\x7f":
+            return "a control character"
+        if char > "~":
+            return "a character that is not ASCII"
+    return None
+
+
 class CommandTokenProvider:
     """TokenProvider that execs a deployment-configured argv and reads a
     git-host token from its stdout — the git-credential-helper pattern.
@@ -476,7 +516,7 @@ class CommandTokenProvider:
     deployment opted into. Conversely, a command that DOES contain "{repo}"
     but is invoked with no repo context (the call site passed none) is a
     FAIL-CLOSED misconfiguration: resolve_token raises
-    CredentialProviderError naming the configured command shape and role
+    CredentialProviderError naming the command (see command_label) and role
     (never inventing or substituting a placeholder value) rather than
     exec'ing the command with a literal unsubstituted "{repo}" string, which
     would silently mint a token against the wrong scope (or a minting
@@ -494,11 +534,10 @@ class CommandTokenProvider:
         not as "the token plus some noise to strip."
       - Fail-closed on: nonzero exit, empty stdout (after strip), or stdout
         exceeding the size cap. Every failure raises CredentialProviderError
-        with the CONFIGURED COMMAND SHAPE and role (never the token) —
-        stderr, if any, is included as a diagnostic (a minting command's own
-        stderr is expected to be non-secret operational text; a deployment
-        whose command shape logs a token to stderr is instructed to fix that
-        contract, not something this provider can inspect for).
+        with the command as command_label names it and the role (never the
+        arguments or the token). The tail of stderr, if any, is included as a
+        diagnostic, masked by known secret patterns only: a command must not
+        print a token there.
       - The token never appears in this process's own argv beyond what the
         deployment configured (the configured command line + the resolved
         role/placeholder substitution), never in a log line this provider
@@ -529,7 +568,7 @@ class CommandTokenProvider:
     instead of a bare string. Fail-closed on: invalid JSON, a non-object top
     level, a missing/non-string/empty `"token"` key, or a present-but-
     non-string `"app_slug"` key — each raises CredentialProviderError naming
-    the configured command shape and role, never inventing a value. A
+    the command (see command_label) and role, never inventing a value. A
     present `"app_slug"` that is an empty string is normalized to `None`
     (the same "empty means not configured" contract
     `transport.github_app_config` already applies to its own slug values) —
@@ -597,7 +636,8 @@ class CommandTokenProvider:
             if repo is None:
                 raise CredentialProviderError(
                     f"command token provider REFUSED — configured command "
-                    f"{self._argv!r} contains the {COMMAND_REPO_PLACEHOLDER!r} "
+                    f"{command_label(self._argv)} contains the "
+                    f"{COMMAND_REPO_PLACEHOLDER!r} "
                     f"placeholder for role {role!r}, but no repo context was "
                     f"supplied by the call site. A repo-scoped minting "
                     f"command cannot resolve a correctly-scoped token "
@@ -635,10 +675,11 @@ class CommandTokenProvider:
 
     def resolve_token(self, role: str, *, repo: str | None = None) -> str | ResolvedToken:
         argv = self._build_argv(role, repo=repo)
-        # Resolved-values error reporting below names the CONFIGURED COMMAND
-        # SHAPE and role for diagnosis -- never the token, which is only
-        # ever read from stdout and never echoed back into any exception
-        # message or log line this provider emits.
+        label = command_label(self._argv)
+        # A refusal is raised after the except block, so the caught exception is
+        # neither its cause nor its context: TimeoutExpired holds the whole
+        # command in its text, and an OSError holds argv[0].
+        failure: str | None = None
         try:
             proc = subprocess.run(
                 argv,
@@ -648,31 +689,32 @@ class CommandTokenProvider:
                 env=self._child_env,
             )
         except FileNotFoundError as exc:
-            raise CredentialProviderError(
-                f"command token provider REFUSED — configured command "
-                f"{self._argv!r} not found for role {role!r}: {exc}."
-            ) from exc
+            failure = (
+                f"not found for role {role!r}: {type(exc).__name__}: "
+                f"{exc.strerror or 'no reason given'}."
+            )
         except subprocess.TimeoutExpired as exc:
             # Only the child's partial stderr is surfaced; exc.stdout is
             # where the token arrives and is never read here.
             stderr_diag = _stderr_tail(exc.stderr)
-            raise CredentialProviderError(
-                f"command token provider REFUSED — configured command "
-                f"{self._argv!r} timed out after {self._timeout}s for role "
-                f"{role!r}."
-                + (f" stderr (tail): {stderr_diag!r}" if stderr_diag else "")
-            ) from exc
+            failure = f"timed out after {self._timeout}s for role {role!r}." + (
+                f" stderr (tail): {stderr_diag!r}" if stderr_diag else ""
+            )
         except OSError as exc:
+            failure = (
+                f"failed to start for role {role!r}: {type(exc).__name__}: "
+                f"{exc.strerror or 'no reason given'}."
+            )
+        if failure is not None:
             raise CredentialProviderError(
-                f"command token provider REFUSED — configured command "
-                f"{self._argv!r} failed to start for role {role!r}: {exc}."
-            ) from exc
+                f"command token provider REFUSED — configured command {label} {failure}"
+            )
 
         if proc.returncode != 0:
             stderr_diag = _stderr_tail(proc.stderr)
             raise CredentialProviderError(
                 f"command token provider REFUSED — configured command "
-                f"{self._argv!r} exited {proc.returncode} for role "
+                f"{label} exited {proc.returncode} for role "
                 f"{role!r}."
                 + (f" stderr (tail): {stderr_diag!r}" if stderr_diag else "")
             )
@@ -680,7 +722,7 @@ class CommandTokenProvider:
         if len(proc.stdout) > COMMAND_PROVIDER_MAX_OUTPUT_BYTES:
             raise CredentialProviderError(
                 f"command token provider REFUSED — configured command "
-                f"{self._argv!r} produced {len(proc.stdout)} bytes of "
+                f"{label} produced {len(proc.stdout)} bytes of "
                 f"stdout for role {role!r}, exceeding the "
                 f"{COMMAND_PROVIDER_MAX_OUTPUT_BYTES}-byte cap. A token is "
                 f"never this large; this is treated as a misconfigured or "
@@ -691,7 +733,7 @@ class CommandTokenProvider:
         if not raw_stdout:
             raise CredentialProviderError(
                 f"command token provider REFUSED — configured command "
-                f"{self._argv!r} exited 0 but produced empty stdout for "
+                f"{label} exited 0 but produced empty stdout for "
                 f"role {role!r}."
             )
 
@@ -706,19 +748,26 @@ class CommandTokenProvider:
         own docstring, "STRUCTURED OUTPUT, OPT-IN ONLY", for the full
         contract and why this is never attempted unless the deployment
         opted in via the constructor flag."""
+        label = command_label(self._argv)
+        bad_position: tuple[int, int] | None = None
         try:
             parsed = json.loads(raw_stdout)
         except json.JSONDecodeError as exc:
+            bad_position = (exc.lineno, exc.colno)
+        if bad_position is not None:
+            # Raised outside the except block: the decode error holds all of stdout.
+            line, column = bad_position
             raise CredentialProviderError(
                 f"command token provider REFUSED — configured command "
-                f"{self._argv!r} was configured with emit_structured_output=True "
-                f"for role {role!r}, but its stdout is not valid JSON: {exc}."
-            ) from exc
+                f"{label} was configured with emit_structured_output=True "
+                f"for role {role!r}, but its stdout is not valid JSON "
+                f"(line {line}, column {column})."
+            )
 
         if not isinstance(parsed, dict):
             raise CredentialProviderError(
                 f"command token provider REFUSED — configured command "
-                f"{self._argv!r} (emit_structured_output=True) produced a "
+                f"{label} (emit_structured_output=True) produced a "
                 f"JSON {type(parsed).__name__}, not an object, for role "
                 f"{role!r}. Expected an object with a "
                 f"{STRUCTURED_OUTPUT_TOKEN_KEY!r} key."
@@ -728,7 +777,7 @@ class CommandTokenProvider:
         if not isinstance(token_value, str) or not token_value:
             raise CredentialProviderError(
                 f"command token provider REFUSED — configured command "
-                f"{self._argv!r} (emit_structured_output=True) produced no "
+                f"{label} (emit_structured_output=True) produced no "
                 f"non-empty {STRUCTURED_OUTPUT_TOKEN_KEY!r} string for role "
                 f"{role!r}."
             )
@@ -737,9 +786,9 @@ class CommandTokenProvider:
         if app_slug_value is not None and not isinstance(app_slug_value, str):
             raise CredentialProviderError(
                 f"command token provider REFUSED — configured command "
-                f"{self._argv!r} (emit_structured_output=True) produced a "
+                f"{label} (emit_structured_output=True) produced a "
                 f"non-string {STRUCTURED_OUTPUT_APP_SLUG_KEY!r} value for "
-                f"role {role!r}: {app_slug_value!r}."
+                f"role {role!r}: it is a {type(app_slug_value).__name__}."
             )
         # Empty string normalized to None (lr-43c8d7): the reference minting
         # provider returns an empty app_slug for a role with no App-slug
@@ -808,8 +857,9 @@ def resolve_token_result(
     see that function's own docstring for the full `_provider_accepts_repo_kwarg`
     rationale; this function shares the exact same forwarding logic.
 
-    Raises CredentialProviderError when the provider raises, or when the
-    resolved token (either shape) is empty.
+    Raises CredentialProviderError when the provider raises, when the
+    resolved token (either shape) is empty, or when it holds a character
+    outside printable ASCII, which cannot stand in an HTTP header.
     """
     active_provider = provider if provider is not None else StaticTokenProvider()
     raw_result = (
@@ -824,8 +874,17 @@ def resolve_token_result(
     )
     if not result.token:
         raise CredentialProviderError(
-            f"token provider {active_provider!r} returned an empty token for "
-            f"role {role!r}."
+            f"token provider {type(active_provider).__name__} returned an empty "
+            f"token for role {role!r}."
+        )
+    # Refused here, for every provider: the HTTP client would quote the whole
+    # header, token included, in its own refusal.
+    kind = _character_kind(result.token)
+    if kind is not None:
+        raise CredentialProviderError(
+            f"token provider {type(active_provider).__name__} returned a token "
+            f"holding {kind} for role {role!r}; a token must be printable ASCII "
+            f"to stand in an HTTP header."
         )
     return result
 
@@ -883,6 +942,8 @@ __all__ = [
     "ResolvedToken",
     "StaticTokenProvider",
     "TokenProvider",
+    "command_label",
+    "is_assignment_word",
     "resolve_token",
     "resolve_token_result",
 ]

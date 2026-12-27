@@ -592,16 +592,20 @@ def resolve_platform_provider(
         )
     try:
         argv = shlex.split(command_str)
-    except ValueError as exc:
+    except ValueError:
+        argv = None
+    # The string is never quoted: its arguments may hold a secret. Raised
+    # outside the except block so the parser's exception is not chained.
+    if argv is None:
         raise InvalidProviderConfigError(
-            f"platform {platform!r}: configured command string "
-            f"{command_str!r} could not be parsed as a shell-quoted argv: "
-            f"{exc}."
-        ) from exc
+            f"platform {platform!r}: the configured command string could not be "
+            f"parsed as a shell-quoted argv (an unbalanced quote or a trailing "
+            f"backslash)."
+        )
     if not argv:
         raise InvalidProviderConfigError(
-            f"platform {platform!r}: configured command string "
-            f"{command_str!r} parsed to an empty argv."
+            f"platform {platform!r}: the configured command string parsed to an "
+            f"empty argv."
         )
     emits_json = _resolve_command_emits_json(
         platform, env=active_env, config_section=config_section

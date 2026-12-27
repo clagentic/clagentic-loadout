@@ -21,6 +21,7 @@ Coverage:
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -407,3 +408,82 @@ class TestCommandTokenProviderRefusalDiagnostics:
         assert len(tail) <= 500 + len(TRUNCATION_MARKER) + 2
         # an unsanitised control byte would show as an escape in the quoted tail
         assert "\\x1b" not in tail
+
+
+def _resolve_static(token, tmp_path, monkeypatch, resolve):
+    # A line break cannot be written into a .env value, so the file read is
+    # replaced; the provider and the resolver are the real ones.
+    from clagentic_loadout.transport import credential_provider
+
+    monkeypatch.setattr(
+        credential_provider, "read_role_env_file", lambda *a, **kw: {GIT_HOST_TOKEN_ENV_KEY: token}
+    )
+    return resolve("some-role", StaticTokenProvider(config_root=tmp_path))
+
+
+def _resolve_command(token, tmp_path, monkeypatch, resolve):
+    # JSON carries every character, NUL included, through a real child process.
+    payload = json.dumps({"token": token})
+    code = f"import sys; sys.stdout.write({payload!r})"
+    return resolve("some-role", CommandTokenProvider([_PY, "-c", code], emit_structured_output=True))
+
+
+def _resolve_custom(token, tmp_path, monkeypatch, resolve):
+    class _CustomProvider:
+        def resolve_token(self, role: str) -> str:
+            return token
+
+    return resolve("some-role", _CustomProvider())
+
+
+_PROVIDER_KINDS = [_resolve_static, _resolve_command, _resolve_custom]
+_PROVIDER_IDS = ["static", "command", "custom"]
+
+
+@pytest.mark.parametrize("resolve", [resolve_token, resolve_token_result], ids=["token", "result"])
+@pytest.mark.parametrize("provide", _PROVIDER_KINDS, ids=_PROVIDER_IDS)
+@pytest.mark.parametrize(
+    ("bad", "kind"),
+    [
+        ("\n", "a line break"),
+        ("\r", "a line break"),
+        ("\x00", "a control character"),
+        ("\x7f", "a control character"),
+        ("é", "a character that is not ASCII"),
+    ],
+    ids=["line-feed", "carriage-return", "nul", "del", "not-ascii"],
+)
+def test_token_unfit_for_a_header_is_refused_unquoted(tmp_path, monkeypatch, provide, resolve, bad, kind):
+    with pytest.raises(CredentialProviderError) as excinfo:
+        provide(f"HEADpart{bad}TAILpart", tmp_path, monkeypatch, resolve)
+    message = str(excinfo.value)
+    assert f"holding {kind} for role 'some-role'" in message
+    assert "HEADpart" not in message and "TAILpart" not in message
+
+
+@pytest.mark.parametrize(
+    ("printed", "expected"),
+    [("tok-~ !", "tok-~ !"), ("tok\n", "tok"), ("tok\r\n", "tok"), (" tok ", " tok ")],
+    ids=["no-line-end", "line-feed", "crlf", "blanks"],
+)
+def test_token_fit_for_a_header_is_returned_unchanged(printed, expected):
+    code = f"import sys; sys.stdout.buffer.write({printed.encode()!r})"
+    assert resolve_token("some-role", CommandTokenProvider([_PY, "-c", code])) == expected
+
+
+@pytest.mark.parametrize(
+    ("slug", "type_name"),
+    [(["SLUG-content"], "list"), ({"k": "SLUG-content"}, "dict")],
+    ids=["list", "object"],
+)
+def test_refused_app_slug_is_named_by_its_type(slug, type_name):
+    payload = json.dumps({"token": "tok", "app_slug": slug})
+    code = f"import sys; sys.stdout.write({payload!r})"
+    provider = CommandTokenProvider([_PY, "-c", code], emit_structured_output=True)
+    with pytest.raises(CredentialProviderError) as excinfo:
+        resolve_token("some-role", provider)
+    message = str(excinfo.value)
+    assert "'app_slug' value for role 'some-role'" in message
+    assert f"it is a {type_name}." in message
+    assert "SLUG-content" not in message
+
