@@ -9,6 +9,7 @@ probe execution is injected via `probe_runner` rather than exec'd for real.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 
@@ -1548,3 +1549,57 @@ class TestCheckCredentialValidity:
         for result in results:
             assert "super-secret-value-never-logged" not in result.summary
             assert "super-secret-value-never-logged" not in str(result.resolved)
+
+
+_COMMAND_MARKER = "MARKER-argument-secret"
+
+#: id -> (helper text or None, mode, command template, failure mode)
+_HELPER_STATES = {
+    "not-found": (None, 0o755, "{helper} {marker}", "not-found"),
+    "assignment-first": (None, 0o755, "TOKEN=x/{marker} {helper}", "not-found"),
+    "unsplittable": (None, 0o755, '{helper} "{marker}', "not-found"),
+    "not-executable": ("#!/bin/sh\n", 0o644, "{helper} {marker}", "not-executable"),
+    "probe-timeout": ("#!/bin/sh\nexec sleep 30\n", 0o755, "{helper} {marker}", "probe-timeout"),
+    "cannot-start": ("#!/nonexistent/interpreter\n", 0o755, "{helper} {marker}", "probe-exec-failed"),
+    "ok": ("#!/bin/sh\necho token\n", 0o755, "{helper} {marker}", "ok"),
+    "no-arguments": ("#!/bin/sh\necho token\n", 0o755, "{helper}", "ok"),
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "mode", "template", "failure_mode"), _HELPER_STATES.values(), ids=_HELPER_STATES.keys()
+)
+def test_doctor_shows_no_argument_of_the_token_command(
+    tmp_path, monkeypatch, capsys, text, mode, template, failure_mode
+):
+    from clagentic_loadout.doctor import checks, cli
+
+    helper = tmp_path / "helper"
+    if text is not None:
+        helper.write_text(text)
+        helper.chmod(mode)
+    command = template.format(helper=helper, marker=_COMMAND_MARKER)
+    _write_provider_config(
+        tmp_path,
+        {CONFIG_SECTION_CREDENTIALS: {
+            CONFIG_KEY_PROVIDER_FORGEJO: "command", CONFIG_KEY_COMMAND_FORGEJO: command,
+        }},
+    )
+    monkeypatch.setattr(checks, "PROBE_TIMEOUT_SECONDS", 0.5)
+
+    result = next(
+        r for r in check_credentials(config_root=tmp_path, env={})
+        if r.resolved["platform"] == PLATFORM_FORGEJO
+    )
+    assert result.resolved["failure_mode"] == failure_mode
+    assert _COMMAND_MARKER not in json.dumps(result.resolved) + result.summary
+    if template == "{helper}":
+        assert result.resolved["configured_command"] == str(helper)
+    elif template == "{helper} {marker}":
+        assert result.resolved["configured_command"] == f"{helper} (1 argument not shown)"
+
+    cli.main(["--config-root", str(tmp_path)])
+    printed = capsys.readouterr()
+    assert "credentials:forgejo" in printed.out
+    assert _COMMAND_MARKER not in printed.out + printed.err
+

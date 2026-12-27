@@ -156,6 +156,7 @@ from clagentic_loadout.merge.reviewer_login import (
 )
 from clagentic_loadout.platform_detect import detect_platform_from_url
 from clagentic_loadout.push.git_coords import read_remote_url_best_effort
+from clagentic_loadout.push.push_redaction import redact_push_secrets
 from clagentic_loadout.merge.post_merge import PostMergeConfigError
 from clagentic_loadout.merge.pre_checks_config import CONFIG_KEY_PRE_CHECKS_ENV_PASSTHROUGH
 from clagentic_loadout.merge.pre_checks_sandbox import (
@@ -206,6 +207,8 @@ from clagentic_loadout.transport.attestation import (
 from clagentic_loadout.transport.credential_provider import (
     CredentialProviderError,
     TokenProvider,
+    command_label,
+    is_assignment_word,
     resolve_token,
 )
 from clagentic_loadout.transport.destination_rule import (
@@ -288,7 +291,7 @@ def _classify_command_path(command_str: str) -> tuple[str, str | None]:
     except ValueError:
         return "not-found", None
     first_token = tokens[0] if tokens else ""
-    if not first_token:
+    if not first_token or is_assignment_word(first_token):
         return "not-found", None
 
     resolved_path = first_token if os.sep in first_token else shutil.which(first_token)
@@ -307,6 +310,18 @@ def _classify_command_path(command_str: str) -> tuple[str, str | None]:
         return "world-writable", resolved_path
 
     return "ok", resolved_path
+
+
+def _configured_command_label(command_str: str | None) -> str | None:
+    """command_label of a configured command string. A string that cannot be
+    split into words is not shown at all."""
+    if not command_str:
+        return None
+    try:
+        words = shlex.split(command_str)
+    except ValueError:
+        return "(command cannot be split into words)"
+    return command_label(words)
 
 
 def check_credentials(
@@ -391,10 +406,13 @@ def check_credentials(
             continue
 
         path_state, resolved_path = _classify_command_path(command_str or "")
+        if resolved_path is not None:
+            resolved_path = redact_push_secrets(resolved_path)
+        label = _configured_command_label(command_str)
         resolved = {
             "platform": platform,
             "provider_kind": kind,
-            "configured_command": command_str,
+            "configured_command": label,
             "resolved_path": resolved_path,
         }
 
@@ -405,7 +423,7 @@ def check_credentials(
                     ok=False,
                     summary=(
                         f"{platform}: token_command helper {path_state} "
-                        f"(configured_command={command_str!r}, "
+                        f"(configured_command={label!r}, "
                         f"resolved_path={resolved_path!r})"
                     ),
                     resolved={**resolved, "failure_mode": path_state},
@@ -431,7 +449,7 @@ def check_credentials(
                 CheckResult(
                     name=f"credentials:{platform}",
                     ok=False,
-                    summary=f"{platform}: probe call to {command_str!r} timed out after {PROBE_TIMEOUT_SECONDS}s",
+                    summary=f"{platform}: probe call to {label!r} timed out after {PROBE_TIMEOUT_SECONDS}s",
                     resolved={**resolved, "failure_mode": "probe-timeout"},
                 )
             )
@@ -441,7 +459,10 @@ def check_credentials(
                 CheckResult(
                     name=f"credentials:{platform}",
                     ok=False,
-                    summary=f"{platform}: probe call to {command_str!r} failed to start -- {exc}",
+                    summary=(
+                        f"{platform}: probe call to {label!r} failed to start -- "
+                        f"{type(exc).__name__}: {exc.strerror or 'no reason given'}"
+                    ),
                     resolved={**resolved, "failure_mode": "probe-exec-failed"},
                 )
             )

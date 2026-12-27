@@ -129,10 +129,36 @@ The command runs under a per-platform timeout, default 15 seconds. Set
 `token_command_timeout_forgejo` / `token_command_timeout_github` (user-level
 `credentials:` section) to a positive number of seconds; a non-numeric, zero,
 negative or non-finite value is rejected at provider construction, naming the key and
-the value. When the command times out or exits non-zero, the refusal names the
-timeout (or exit code) and carries the last 500 characters of the child's stderr, with
-token-shaped secrets masked before the cut and control characters replaced by spaces, so a child that logs its phase shows where it
-stalled. The child's stdout, where the token arrives, never appears in a message.
+the value.
+
+### What a refusal shows
+
+Where a refusal or `loadout-doctor` names the command, it shows the executable and the
+number of its arguments, for example `/path/to/helper (2 arguments not shown)`. The
+arguments are not shown. A command that begins with a `NAME=value` word shows no word at
+all, only a fixed text that says so. The executable passes through the same masks as
+standard error below, and every unprintable character left in it becomes a blank. A
+command string that cannot be split into words is not quoted.
+
+When the command times out or exits non-zero, the refusal names the timeout (or exit
+code) and carries the last 500 characters of the child's standard error, so a child that
+logs its phase shows where it stalled. Before the cut, only known patterns are masked:
+the password in an `http` or `https` URL, the value of an `Authorization:` or
+`Credential:` header, and a value of eight or more token characters after `Bearer` or
+`token=`. A bare token is not recognised, and neither is an
+argument the command echoes back, so **a token command must not print its token, or a
+secret it was given, to standard error**. Most control characters are removed; the rest
+of the non-printable characters, such as line breaks, become spaces.
+
+The child's standard output, where the token arrives, is not quoted. With structured
+output, a refused value is named by its type, and text that is not JSON by the line and
+column only.
+
+A token holding any character outside printable ASCII (a line break, another control
+character, a character that is not ASCII) is refused where it is resolved, for every kind
+of provider, because it cannot stand in an HTTP header. The refusal does not quote it.
+The line end a command prints after its token is removed first. Blanks are printable, so
+a command's leading or trailing blanks are passed on unchanged.
 
 Example (today's typical split: Forgejo self-fetches, GitHub goes through a minting
 command):

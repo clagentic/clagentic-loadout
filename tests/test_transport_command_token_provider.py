@@ -31,8 +31,10 @@ Coverage:
 
 from __future__ import annotations
 
+import ast
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -42,9 +44,13 @@ from clagentic_loadout.transport.credential_provider import (
     COMMAND_ROLE_PLACEHOLDER,
     CommandTokenProvider,
     CredentialProviderError,
+    resolve_token,
 )
 
 _PY = sys.executable
+_SRC = Path(__file__).resolve().parent.parent / "src" / "clagentic_loadout"
+#: Stands for a secret a deployment gives its token command as an argument.
+_MARKER = "MARKER-argument-secret"
 
 
 def _echo_argv(token: str, *, trailing_newline: bool = True) -> list[str]:
@@ -117,16 +123,6 @@ class TestCommandTokenProviderShellSafety:
 
 
 class TestCommandTokenProviderFailureModes:
-    def test_nonzero_exit_raises_with_resolved_command_and_role(self):
-        code = "import sys; sys.exit(3)"
-        provider = CommandTokenProvider([_PY, "-c", code])
-        with pytest.raises(CredentialProviderError) as exc_info:
-            provider.resolve_token("some-role")
-        message = str(exc_info.value)
-        assert "exited 3" in message
-        assert "some-role" in message
-        assert _PY in message
-
     def test_stderr_surfaced_as_diagnostic_on_nonzero_exit(self):
         code = "import sys; sys.stderr.write('minting backend unreachable'); sys.exit(1)"
         provider = CommandTokenProvider([_PY, "-c", code])
@@ -251,18 +247,6 @@ class TestCommandTokenProviderRepoContext:
         provider_role = CommandTokenProvider([_PY, "-c", code_role, COMMAND_ROLE_PLACEHOLDER])
         assert provider_role.resolve_token("merger", repo="some-owner/some-repo") == "tok-for-merger"
         assert provider_role.resolve_token("merger") == "tok-for-merger"
-
-    def test_repo_placeholder_with_no_repo_supplied_fails_closed(self):
-        code = "import sys; sys.stdout.write('should-not-run\\n')"
-        provider = CommandTokenProvider(
-            [_PY, "-c", code, "--repo", COMMAND_REPO_PLACEHOLDER]
-        )
-        with pytest.raises(CredentialProviderError) as exc_info:
-            provider.resolve_token("some-role")
-        message = str(exc_info.value)
-        assert COMMAND_REPO_PLACEHOLDER in message
-        assert "some-role" in message
-        assert "no repo context" in message
 
     def test_repo_placeholder_with_explicit_none_repo_fails_closed(self):
         code = "import sys; sys.stdout.write('should-not-run\\n')"
@@ -534,3 +518,82 @@ class TestSafeRoleAndRepoRegexTrailingNewlineAnchoring:
         provider = CommandTokenProvider([_PY, "-c", code, COMMAND_REPO_PLACEHOLDER])
         for repo in ("clagentic/.github", "owner/repo", "o-w/r.e_p-o"):
             assert provider.resolve_token("some-role", repo=repo) == repo
+
+
+def _script(code: str, *extra: str) -> list[str]:
+    return [_PY, "-c", code, _MARKER, *extra]
+
+
+def _print(text: str) -> str:
+    return f"import sys; sys.stdout.write({text!r})"
+
+
+def _chain_text(exc: BaseException | None) -> str:
+    """The text of *exc* and of every exception it carries as cause or context."""
+    if exc is None:
+        return ""
+    return f"{exc!s}{exc!r}" + _chain_text(exc.__cause__) + _chain_text(exc.__context__)
+
+
+#: id -> (argv, provider options, how many arguments are hidden, needle)
+_REFUSALS = {
+    "not-found": (["/nonexistent/helper", _MARKER], {}, 1, "not found"),
+    "cannot-start": ([os.sep, _MARKER], {}, 1, "failed to start"),
+    "timeout": (_script("import time; time.sleep(30)"), {"timeout": 0.3}, 3, "timed out"),
+    "nonzero-exit": (_script("import sys; sys.exit(3)"), {}, 3, "exited 3"),
+    "empty-stdout": (_script(""), {}, 3, "empty stdout"),
+    "oversize-stdout": (_script(f"print('a' * {COMMAND_PROVIDER_MAX_OUTPUT_BYTES + 1})"), {}, 3, "exceeding the"),
+    "not-json": (_script(_print("x")), {"emit_structured_output": True}, 3, "not valid JSON (line 1, column 1)"),
+    "not-an-object": (_script(_print("[1]")), {"emit_structured_output": True}, 3, "not an object"),
+    "no-token-key": (_script(_print("{}")), {"emit_structured_output": True}, 3, "no non-empty 'token'"),
+    "app-slug-type": (
+        _script(_print('{"token": "t", "app_slug": 7}')), {"emit_structured_output": True}, 3, "it is a int"),
+    "no-repo-context": (_script("", COMMAND_REPO_PLACEHOLDER), {}, 4, "no repo context"),
+    "one-argument": (["/nonexistent/helper", _MARKER], {}, 1, "not found"),
+    "no-arguments": (["/nonexistent/helper"], {}, 0, "not found"),
+    "leading-assignment": ([f"TOKEN={_MARKER}", _MARKER], {}, 0, "not found"),
+    "line-feed-in-name": (["/nonexistent/hel\nper"], {}, 0, "not found"),
+}
+
+
+@pytest.mark.parametrize(("argv", "options", "hidden", "needle"), _REFUSALS.values(), ids=_REFUSALS.keys())
+def test_refusal_names_the_executable_and_hides_the_arguments(argv, options, hidden, needle):
+    with pytest.raises(CredentialProviderError) as exc_info:
+        resolve_token("some-role", CommandTokenProvider(argv, **options))
+    message = str(exc_info.value)
+    counted = {0: "", 1: " (1 argument not shown)"}.get(hidden, f" ({hidden} arguments not shown)")
+    label = argv[0].replace("\n", " ") + counted
+    if "=" in argv[0]:
+        label = "(not shown: the command begins with a NAME=value word)"
+    assert f"configured command {label}" in message
+    assert needle in message
+    assert "some-role" in message
+    assert _MARKER not in _chain_text(exc_info.value)
+
+
+#: Names that hold a configured command, and so its arguments.
+_COMMAND_NAMES = frozenset({"argv", "_argv", "command_str", "tokens", "words"})
+
+
+def _unlabelled_commands(node: ast.AST):
+    if isinstance(node, ast.Call) and getattr(node.func, "id", "") in ("command_label", "len"):
+        return
+    name = getattr(node, "attr", getattr(node, "id", None))
+    if name in _COMMAND_NAMES:
+        yield name
+    for child in ast.iter_child_nodes(node):
+        yield from _unlabelled_commands(child)
+
+
+@pytest.mark.parametrize(
+    "relpath",
+    ["transport/credential_provider.py", "transport/provider_config.py", "doctor/checks.py"],
+)
+def test_a_configured_command_is_formatted_only_through_its_label(relpath):
+    tree = ast.parse((_SRC / relpath).read_text(encoding="utf-8"))
+    found = [
+        f"line {part.lineno}: {ast.unparse(part.value)}"
+        for part in ast.walk(tree)
+        if isinstance(part, ast.FormattedValue) and list(_unlabelled_commands(part.value))
+    ]
+    assert found == []
