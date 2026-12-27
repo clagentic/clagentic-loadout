@@ -85,12 +85,14 @@ _HOST_ERRORS = (
 class BranchDeletion:
     """Result of one head-branch deletion attempt. `outcome` is one of
     deleted | kept | error; `reason` is a stable token for kept and a
-    human-readable message for error; `detail` carries resolved values."""
+    human-readable message for error; `detail` carries resolved values and
+    `commit` the commit id of a deleted branch."""
 
     outcome: str
     branch: str
     reason: str = ""
     detail: str = ""
+    commit: str = ""
 
     def to_dict(self) -> dict[str, str]:
         out = {"outcome": self.outcome, "branch": self.branch}
@@ -98,6 +100,8 @@ class BranchDeletion:
             out["reason"] = self.reason
         if self.detail:
             out["detail"] = self.detail
+        if self.commit:
+            out["commit"] = self.commit
         return out
 
     def describe(self, owner: str, repo: str) -> str:
@@ -247,7 +251,9 @@ def delete_if_unchanged(
             f"branch tip {tip} differs from PR head {expected_sha}",
         )
     delete_branch(branch)
-    return BranchDeletion(OUTCOME_DELETED, branch, detail=f"head {expected_sha}")
+    return BranchDeletion(
+        OUTCOME_DELETED, branch, detail=f"head {expected_sha}", commit=expected_sha
+    )
 
 
 def delete_listed_branch(

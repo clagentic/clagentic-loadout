@@ -428,7 +428,7 @@ def test_merge_with_the_option_only_adds_the_deletion(platform, capsys):
     assert (plain_code, code) == (0, 0)
     assert not _branch_routes(plain) and "branch deletion" not in plain_err
     assert payload.pop("branch_deletion") == {
-        "outcome": "deleted", "branch": _BRANCH, "detail": f"head {_PR_SHA}",
+        "outcome": "deleted", "branch": _BRANCH, "detail": f"head {_PR_SHA}", "commit": _PR_SHA,
     }
     assert payload == plain_payload
     added = [line for line in err.splitlines() if line.startswith("merge: branch deletion")]

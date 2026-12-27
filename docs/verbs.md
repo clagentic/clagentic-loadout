@@ -4442,7 +4442,7 @@ once the merge is confirmed by readback. Without either, no added host call is m
 unchanged. A refused, failed or unconfirmed merge and `--report-only` delete nothing. The expected
 head is the one the gates judged, so a commit pushed since keeps the branch. The result is the
 `branch_deletion` object in the JSON (`outcome` `deleted` | `kept` | `error`, `branch`, `reason`,
-`detail`, which names the commit id of a deleted branch) and one line on stderr; it is not part of
+`detail`, and `commit`, the commit id of a deleted branch) and one line on stderr; it is not part of
 the merge comment, and it never changes the merge result, the later steps or the exit code.
 
 <a id="branch-guard"></a>
