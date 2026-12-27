@@ -5404,6 +5404,94 @@ checks and falls back to the built-in reference role mapping for slugs
 coverage. The deployment-tier identity check (item 4 above) always runs,
 with or without `--repo-root`.
 
+### `clagentic-loadout unshipped` — finished work that has not reached its users
+
+```sh
+clagentic-loadout unshipped [--repo-path <checkout>] [--json] [--caller <role>] \
+    [--git-host-base-url <url>]
+```
+
+Read-only. For one checkout, or for every repository the user-level config names, it
+lists three things, oldest first, each with its age, and ends with the oldest of all:
+
+1. **Open pull requests** and what each waits for: `draft`, `reviews`, `checks`, or
+   `merge` when nothing else is missing. Required reviewers, their verdicts at the head
+   and the CI status are judged by the same functions `loadout-merge` uses, at the tip of
+   the base branch. When the required reviews cannot be determined, that is `unknown` and
+   the checks are still named. Reviewers that a merger adds with `--required-reviewer`
+   are not known to this command.
+2. **Commits on the default branch that the installed version does not have**, on the
+   first-parent line, oldest first. Age is the time since the commit's committer date.
+3. **Commits in worktrees and local branches that were never pushed.** A head is left out
+   when it is on or under any ref of the origin (pull request refs included), has the same
+   tree as a commit there, changes only files that are the same at the default branch tip,
+   or has every patch on the default branch. One entry stands for each line of work: its
+   last head, every branch and worktree that holds a step of it, the number of commits not
+   on the origin, the age of the newest and the lines added and removed.
+
+What cannot be read is `unknown` with the reason; the other parts are still there.
+
+A reason is a sentence of this command. It never holds the text of another module's or
+program's error, because such text can hold a credential: it names the step that failed and
+the class of the error, an exit code, an HTTP status or a count, and names, paths and commit
+ids the command prints anyway. Where another command shows what went wrong, the reason names
+it: `git -C <path> status` or `git -C <path> ls-remote origin` for the checkout and its
+origin, `loadout-doctor --caller <role>` for the credential and the host,
+`loadout-merge ... --report-only` for a pull request's gate, reviews and checks. The one
+error that keeps its own text is a malformed user-level config file, on standard error.
+
+Nothing is written: no fetch, prune or checkout. The origin's refs are read with
+`git ls-remote` from an empty repository, so a checkout's ssh command, helpers or
+upload-pack program are not in force; an origin that is a local path is read in place,
+without `ls-remote`, so no upload-pack is started there. Every git process that reads a
+checkout, those of the merge functions included, is allowed no transport, lazy fetch or
+optional lock and runs with hooks and fsmonitor off; the reads start no filter, external
+diff or textconv program. A commit that is only on the host is therefore not compared, and
+the part says so. When a pull request's gate cannot be read, its reviews and required
+checks are `unknown`. The host is read with `GET` only, with the credential of `--caller`.
+
+#### Configuration
+
+In the user-level config file (`~/.config/clagentic/loadout/config.yaml`), never in a
+repository:
+
+```yaml
+unshipped:
+  repos:
+    my-tool:
+      path: ~/src/my-tool
+      version_command: [my-tool, --source-commit]   # optional
+```
+
+`version_command` is run without a shell, outside any checkout, for at most 20 seconds.
+The installed version is the first full 40-hex commit id on its standard output. Without
+it, part 2 is `unknown`. `--repo-path` naming a configured checkout uses that entry.
+
+#### JSON
+
+`--json` prints one object. `schema_version` rises when a field is removed or changes its
+meaning.
+
+```text
+{ "schema_version": 1,
+  "repositories": [ { "name", "path",
+                      "pull_requests": part, "not_installed": part, "never_pushed": part } ],
+  "oldest": { "repository", "part", "label", "age_seconds" } | null }
+
+part: { "state": "ok" | "unknown", "reason": string | null, "notes": [string], "entries": [] }
+
+pull_requests entry: number, title, url, head, draft, waits_for, unknown ({what: reason}),
+                     required_reviewers, age_seconds
+not_installed entry: commit, subject, age_seconds
+never_pushed entry:  head, branches, worktrees, commits, lines_added, lines_removed,
+                     age_seconds
+```
+
+#### Exit codes
+
+`0` it answered, unknown parts included; `1` usage, or no repository to read; `3` the
+user-level config file is malformed. Nothing is signalled by exit code for being old.
+
 ## `loadout-spec`: the standard spec
 
 ```

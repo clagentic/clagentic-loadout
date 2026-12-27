@@ -203,6 +203,12 @@ def _rules_main(argv: list[str]) -> int:
     return rules_main(argv)
 
 
+def _unshipped_main(argv: list[str]) -> int:
+    from clagentic_loadout.unshipped.verb import main as unshipped_main
+
+    return unshipped_main(argv)
+
+
 def _session_layer_main(argv: list[str]) -> int:
     from clagentic_loadout.session.verb import main as session_main
 
@@ -301,6 +307,10 @@ _SIMPLE_VERBS: dict[str, tuple[str, Callable[[list[str]], int]]] = {
     "update": (
         "Install a release built from a source checkout via the verified venv switch.",
         _update_main,
+    ),
+    "unshipped": (
+        "List finished work that has not reached its users (read-only).",
+        _unshipped_main,
     ),
     "identity": ("Show the resolved identity, or verify an assertion token (whoami, verify).", _identity_main),
     "transcript": (

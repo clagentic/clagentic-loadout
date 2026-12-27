@@ -84,7 +84,7 @@ _CHECKOUT_TRANSPORT_KEY_RE = re.compile(
     r"^(http\.(.*\.)?(proxy|sslcainfo|sslcapath|sslverify|sslcert|sslkey)|remote\..*\.proxy)\Z",
     re.IGNORECASE,
 )
-_PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
+PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
 _HOOK_EVENT_KEYS = r"^hook\..*\.event$"
 _OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
@@ -247,6 +247,14 @@ def _tracking_ref(refspecs: list[str], ref: str) -> str | None:
     return None
 
 
+def ls_remote_arguments(remote: str, ref: str | None) -> list[str]:
+    """The `ls-remote` that reads branch *ref* of *remote*, or with None every
+    ref and what HEAD names."""
+    if ref is None:
+        return ["ls-remote", "--symref", "--", remote]
+    return ["ls-remote", "--exit-code", "--", remote, f"refs/heads/{ref}"]
+
+
 class PrivateRepository:
     """One private bare repository. Built by `open_private_repository`;
     unusable after it closes."""
@@ -264,8 +272,8 @@ class PrivateRepository:
             cwd=self.path,
         )
 
-    def ls_remote(self, env: dict, url: str, ref: str) -> subprocess.CompletedProcess:
-        return self._network(env, ["ls-remote", "--exit-code", "--", url, f"refs/heads/{ref}"])
+    def ls_remote(self, env: dict, url: str, ref: str | None) -> subprocess.CompletedProcess:
+        return self._network(env, ls_remote_arguments(url, ref))
 
     def fetch(self, env: dict, url: str, source: str) -> subprocess.CompletedProcess:
         if _OBJECT_ID_RE.fullmatch(source):
@@ -441,7 +449,7 @@ def _common_git_dir(git_cwd: Path | None, env: dict) -> Path:
 
 
 def _refuse_partial_clone(git_cwd: Path | None, env: dict, common: Path) -> None:
-    configured = _git(["config", "--name-only", "--get-regexp", _PARTIAL_CLONE_KEYS], env=env, cwd=git_cwd)
+    configured = _git(["config", "--name-only", "--get-regexp", PARTIAL_CLONE_KEYS], env=env, cwd=git_cwd)
     if configured.stdout.strip() or any((common / "objects" / "pack").glob("*.promisor")):
         raise FixedGitEnvRefusedError(
             "this checkout is a partial clone, which the fixed git environment does not serve.",

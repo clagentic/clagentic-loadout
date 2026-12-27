@@ -74,6 +74,10 @@ Landed today (see [docs/verbs.md](docs/verbs.md) for the full description of eac
   allowlist in the profile at the base revision; review takes a lighter, audited path for a
   docs-only change whose spec states why. See
   [docs/verbs.md](docs/verbs.md#docs-only-review).
+- **`unshipped`** — a read-only list of finished work that has not reached its users:
+  open pull requests and what each waits for, commits on the default branch that the
+  installed version does not have, and commits that were never pushed. See
+  [docs/verbs.md](docs/verbs.md#clagentic-loadout-unshipped--finished-work-that-has-not-reached-its-users).
 - **`doctor`** — the deployment-conformance check suite: a read-only, safe-to-repeat verb
   (including in CI) that verifies credentials, attestation-source, builder-identity, and
   repo-schema configuration are actually wired up correctly. This is the integrator's

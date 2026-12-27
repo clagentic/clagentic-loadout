@@ -39,6 +39,7 @@ OWNER_MODULES: tuple[str, ...] = (
     "transport.github_app_config",
     "transport.provider_config",
     "transport.read_host_guard",
+    "unshipped.config",
     "update.channel",
     "verdict_record.review_evidence",
     "verdict_record.review_record",

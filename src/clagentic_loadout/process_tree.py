@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import os
 import signal
+import subprocess
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -146,6 +147,34 @@ def end_process_tree(leader_pid: int, *, settle_seconds: float = DEFAULT_SETTLE_
         time.sleep(_ROUND_PAUSE)
 
 
+def run_to_completion(
+    argv: list[str], *, timeout: float, env: dict[str, str] | None = None, cwd: str | None = None
+) -> subprocess.CompletedProcess:
+    """`subprocess.run` with captured text output whose *timeout* ends the
+    command's whole tree. Killing the command alone leaves a helper holding the
+    pipes, and the read then waits for it past the bound. The command gets a
+    session of its own, so it has no controlling terminal to prompt on.
+
+    Raises subprocess.TimeoutExpired."""
+    with subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        env=env,
+        cwd=cwd,
+        start_new_session=True,
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except BaseException:
+            end_process_tree(proc.pid)
+            raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 @contextlib.contextmanager
 def raise_on_termination() -> Iterator[None]:
     """For the duration of the block, a catchable termination signal (SIGTERM, SIGHUP)
@@ -174,4 +203,4 @@ def raise_on_termination() -> Iterator[None]:
             signal.signal(number, signal.SIG_DFL if old is None else old)  # type: ignore[arg-type]
 
 
-__all__ = ["DEFAULT_SETTLE_SECONDS", "end_process_tree", "raise_on_termination"]
+__all__ = ["DEFAULT_SETTLE_SECONDS", "end_process_tree", "raise_on_termination", "run_to_completion"]
