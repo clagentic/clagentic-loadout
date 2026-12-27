@@ -20,6 +20,8 @@ from clagentic_loadout.transport.github_client import GITHUB_API_BASE, request_j
 
 PAGE_SIZE = 100
 MAX_PAGES = 1000
+#: Reads of a list of open pull requests before a deletion gives up on it.
+MAX_PASSES = 4
 
 #: One page: (HTTP status, parsed body, Link header or None).
 Page = tuple[int, Any, str | None]
@@ -123,7 +125,66 @@ def list_pulls(
     max_pages: int = MAX_PAGES,
 ) -> list[dict]:
     """The pull requests of *owner*/*repo* in *state* (open, closed or all)."""
-    fetch = page_fetcher(
+    fetch = _pull_fetcher(
+        platform, owner, repo, state=state, token=token,
+        forgejo_base=forgejo_base, opener=opener,
+    )
+    return _read_pulls(fetch, state=state, max_pages=max_pages)
+
+
+def list_open_pulls_for_deletion(
+    platform: str,
+    owner: str,
+    repo: str,
+    *,
+    token: str,
+    forgejo_base: str,
+    opener=None,
+) -> list[dict]:
+    """The open pull requests, for deciding a deletion. Pages are read by
+    offset, so one that closes between two pages can hide one that is still
+    open: a list that spans more than one page is read again until two passes
+    in a row name the same pull requests, and ListIncompleteError after
+    MAX_PASSES passes. A list of one page is read once."""
+    fetch = _pull_fetcher(
+        platform, owner, repo, state="open", token=token,
+        forgejo_base=forgejo_base, opener=opener,
+    )
+    spans_pages = False
+
+    def watched(page: int) -> Page:
+        nonlocal spans_pages
+        status, body, link = fetch(page)
+        # Never judged by the size of page 1: Forgejo caps a page below the
+        # size asked. A further page with items, or one the host announces, is.
+        if (page > 1 and body) or (link is not None and 'rel="next"' in link):
+            spans_pages = True
+        return status, body, link
+
+    previous: set[int] | None = None
+    for _ in range(MAX_PASSES):
+        pulls = _read_pulls(watched, state="open", max_pages=MAX_PAGES)
+        numbers = {pr["number"] for pr in pulls}
+        if not spans_pages or numbers == previous:
+            return pulls
+        previous = numbers
+    raise ListIncompleteError(
+        f"the open pull requests changed while they were read: no two of {MAX_PASSES} "
+        "reads in a row named the same ones"
+    )
+
+
+def _pull_fetcher(
+    platform: str,
+    owner: str,
+    repo: str,
+    *,
+    state: str,
+    token: str,
+    forgejo_base: str,
+    opener,
+) -> Callable[[int], Page]:
+    return page_fetcher(
         platform,
         f"/repos/{owner}/{repo}/pulls",
         f"state={state}&",
@@ -131,6 +192,9 @@ def list_pulls(
         forgejo_base=forgejo_base,
         opener=opener,
     )
+
+
+def _read_pulls(fetch: Callable[[int], Page], *, state: str, max_pages: int) -> list[dict]:
     return read_all(
         fetch,
         key="number",

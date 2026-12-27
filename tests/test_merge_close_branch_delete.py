@@ -81,6 +81,8 @@ class _StubHost:
         self.advance_on_close = False
         self.fail_pr_reads = 0
         self.open_pulls: list[dict] = []
+        # The first open pull request closes once the first page was served.
+        self.first_open_closes = False
         # None: the one head branch / pull request #42 built from the fields
         # above. A listing test sets both.
         self.branches: dict[str, tuple[str, bool]] | None = None
@@ -193,9 +195,12 @@ class _StubHost:
             else:
                 items = self.pulls if self.pulls is not None else [
                     {**self._pr(), "number": 42, "merged_at": "2026-01-01T00:00:00Z"},
-                    *self.open_pulls,
                 ]
-            return _Resp(200, json.dumps(self._page(items, query)).encode())
+            served = self._page(items, query)
+            if route == "pull-list" and arg == "open" and self.first_open_closes:
+                self.first_open_closes = False
+                self.open_pulls = self.open_pulls[1:]
+            return _Resp(200, json.dumps(served).encode())
         if route == "pull-ref":
             sha = self.pull_refs.get(int(arg), self.pr_sha)
             body = {"ref": f"refs/pull/{arg}/head", "object": {"sha": sha}}
@@ -371,6 +376,21 @@ _CASES = {
     "head of another open pull request": (
         {"open_pulls": [_open_pull(7, head=_BRANCH)]}, "open-pr-head",
     ),
+    "its own pull request still listed as open": (
+        {"open_pulls": [_open_pull(42, head=_BRANCH)]}, "open-pr-head",
+    ),
+    "an open one that a single paged read misses": (
+        {
+            "open_pulls": [
+                _open_pull(8, head="one"),
+                _open_pull(7, head="other", base=_BRANCH),
+                _open_pull(9, head="two"),
+            ],
+            "page_cap": 1,
+            "first_open_closes": True,
+        },
+        "open-pr-base",
+    ),
     "a fork's open pull request of the same name": (
         {"open_pulls": [_open_pull(7, head=_BRANCH, repo="someone-else/fork")]}, None,
     ),
@@ -410,7 +430,7 @@ def test_one_guard_decides_in_every_way(way, case, platform, capsys):
         return
     assert (got["outcome"], got["reason"], host.deleted) == ("kept", reason, [])
     if reason.startswith("open-pr-"):
-        assert "#7" in got["detail"]
+        assert f"#{42 if case.startswith('its own') else 7} " in got["detail"]
 
 
 # -- loadout-merge -----------------------------------------------------------

@@ -4454,7 +4454,7 @@ through one guard, on both platforms. These are its reasons, stable words:
 | `default-branch` | it is the repository's default branch |
 | `base-branch` | it is the base of its own pull request |
 | `open-pr-base` | an open pull request has it as base (also where the host would re-target) |
-| `open-pr-head` | another open pull request has it as head |
+| `open-pr-head` | an open pull request has it as head (also its own, when the host lists it as open) |
 | `open-prs-unreadable` | the list of open pull requests could not be read completely |
 | `protected` | the host protects it |
 | `head-advanced` | its tip is not the head the pull request had when it was merged or closed |
@@ -4466,6 +4466,10 @@ through one guard, on both platforms. These are its reasons, stable words:
 | `no-pull-request` | (`branches`) no pull request has it as head |
 | `closed-not-merged` | (`branches --delete`) its pull request was closed without a merge |
 | `delete-failed` | (`branches --delete`, outcome `error`) a host call of the deletion failed |
+
+Before a deletion, a list of open pull requests that spans more than one page is read again until
+two reads in a row name the same pull requests, and after four reads without that it counts as not
+readable.
 
 Neither host offers a deletion conditional on a commit: the tip is read immediately before the
 deletion, and a push landing in that one round trip is lost.
@@ -5554,7 +5558,7 @@ requests are sent.
 
 Every page of the branch and pull request lists is read. A list that stops advancing, passes the
 page limit or fails on a page ends the call with exit `145` and nothing deleted. The open pull
-requests are read once, at the start of the call: one opened on a branch after that is not seen.
+requests are read at the start of the call: one opened on a branch after that is not seen.
 
 `--json` prints one object. `schema_version` rises when a field is removed or changes its meaning.
 

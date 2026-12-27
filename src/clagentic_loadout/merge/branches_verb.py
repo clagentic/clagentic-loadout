@@ -7,8 +7,8 @@ its pull requests had when it ended. Every keep reason and every deletion go
 through merge.branch_cleanup, the guard loadout-merge and loadout-close-pr use.
 
 With --delete the same namespace and merge-authority checks as loadout-close-pr
-run first. The open pull requests are read once, at the start of the call; each
-branch is read again right before its deletion.
+run first. The open pull requests are read at the start of the call; each branch
+is read again right before its deletion.
 
 No error text of another module or program is printed: a failure is named by
 this verb's own sentence, an error's class and an HTTP status.
@@ -258,20 +258,20 @@ def _judge_all(
             branches = forgejo_backend.list_branches(
                 git_host_base, owner, repo, token=token, opener=opener
             )
-        pulls = list_pulls(
-            platform, owner, repo, state="all", token=token,
+        # The open ones are read last, nearest to the deletions.
+        closed_pulls = list_pulls(
+            platform, owner, repo, state="closed", token=token,
             forgejo_base=git_host_base, opener=opener,
         )
+        open_pulls = ops["list_open_pulls"]()
     except (GateFactUnavailableError, *LIST_READ_ERRORS) as exc:
         raise _Refused(
             f"{_failed(f'reading {owner}/{repo}', exc)}; nothing was deleted", EXIT_LIST_FAILED
         ) from exc
 
-    open_pulls = [p for p in pulls if p.get("state") == "open"]
     ended: dict[str, list[dict]] = {}
-    for pr in pulls:
-        if pr.get("state") != "open":
-            ended.setdefault(_head_ref(pr), []).append(pr)
+    for pr in closed_pulls:
+        ended.setdefault(_head_ref(pr), []).append(pr)
 
     if names:
         wanted = dict.fromkeys(names)

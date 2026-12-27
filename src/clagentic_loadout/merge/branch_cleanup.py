@@ -26,7 +26,7 @@ The tip is read immediately before the delete call, so a push landing in the
 window between that read and the delete is still lost. The window is one HTTP
 round trip; it cannot be closed from the client side. A pull request opened on
 the branch after the open ones were listed is not seen either:
-`branches --delete` lists them once for the whole call.
+`branches --delete` lists them at the start, for the whole call.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ from clagentic_loadout.transport import git_host_api
 from clagentic_loadout.transport.list_paging import (
     LIST_READ_ERRORS,
     ListIncompleteError,
-    list_pulls,
+    list_open_pulls_for_deletion,
 )
 
 OUTCOME_DELETED = "deleted"
@@ -128,8 +128,6 @@ def open_pull_use(
     open_pulls: list[dict],
     owner: str,
     repo: str,
-    *,
-    own_number: int | None = None,
 ) -> tuple[str, str, int] | None:
     """(reason, detail, pull request number) when an open pull request uses
     *branch*, else None. A head in another repository is not this branch; a
@@ -141,11 +139,7 @@ def open_pull_use(
         if _dict(pr.get("base")).get("ref") == branch:
             return REASON_BASE_OF_OPEN_PULL, f"pull request #{number} is open with this base", number
         head = _dict(pr.get("head"))
-        if (
-            number != own_number
-            and head.get("ref") == branch
-            and (_full_name(head.get("repo")) or slug) == slug
-        ):
+        if head.get("ref") == branch and (_full_name(head.get("repo")) or slug) == slug:
             return REASON_HEAD_OF_OPEN_PULL, f"pull request #{number} is open from it", number
     return None
 
@@ -340,7 +334,7 @@ def delete_head_branch(
                 str(exc) if isinstance(exc, ListIncompleteError)
                 else _failure_text("reading the open pull requests", exc),
             )
-        use = open_pull_use(branch, open_pulls, owner, repo, own_number=pr.get("number"))
+        use = open_pull_use(branch, open_pulls, owner, repo)
         if use:
             return BranchDeletion(OUTCOME_KEPT, branch, use[0], use[1])
 
@@ -376,8 +370,8 @@ def host_branch_ops(
         "get_default_branch": lambda: backend.get_default_branch(*at, **auth),
         "get_branch_state": lambda branch: backend.get_branch_state(*at, branch, **auth),
         "delete_branch": lambda branch: backend.delete_branch(*at, branch, **auth),
-        "list_open_pulls": lambda: list_pulls(
-            platform, owner, repo, state="open", token=token,
+        "list_open_pulls": lambda: list_open_pulls_for_deletion(
+            platform, owner, repo, token=token,
             forgejo_base=git_host_base, opener=opener,
         ),
     }
