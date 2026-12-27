@@ -508,7 +508,16 @@ sourced from outside the merge that just happened:
 | Gated HEAD SHA | `<sha>` |
 | Merged SHA | `<sha>` |
 | Reviews | `<login>, <login>` |
+| Repo gate | the repository's reviewer roles and scanners were ignored via `--ignore-repo-gate` |
+| Accepted commit subjects | one line per commit accepted by name |
 | Verdicts | `<role>: fence <outcome>, gate <outcome>[; disposition applied: ...]` |
+| Docs-only waivers | one line per waived review |
+| Interface notices | one line per declared-interface notice |
+| Removed behaviour | one line per removed behaviour and its disposition |
+| Criterion evidence | one line per acceptance criterion's evidence |
+| Unproven drops | one line per dropped finding without proof |
+| Settled withheld candidates | one line per withheld candidate settled at the gate |
+| Detached pre_checks | one line per recorded pre-check run |
 | CI status | `<disposition>` |
 | Identity provider | `<provider>` (`legacy` when `identity.provider` is unset) |
 | Self-declared | `true` or `false` |
@@ -519,10 +528,8 @@ sourced from outside the merge that just happened:
   line above the table, the package version the merge actually ran under.
 - **Gated HEAD SHA** — the commit SHA every gate above evaluated
   (`--expected-head-sha` / the PR's live head at gate time).
-- **Merged SHA** — the SHA that actually landed. Kept as a separate field
-  from the gated SHA (even though today they are the same value) so a
-  future backend response that reports a distinct merge-commit SHA can be
-  wired in without a signature change here.
+- **Merged SHA** — the commit the merge produced, as the post-merge readback
+  reports it. It differs from the gated SHA for a merge or squash commit.
 - **Reviews** — the resolved git-host **logins** (never agent names) of the
   reviewers whose clean verdicts gated this merge, rendered as a
   `Reviews` row listing `<login>, <login>`. Omitted entirely (not
@@ -544,8 +551,8 @@ body is a markdown table, an unescaped `|` or newline inside a value stops
 being cosmetic and becomes structural — either can split a cell into extra
 columns or break the row entirely. `build_attestation_body` runs every
 interpolated value (SHAs, reviewer logins, `task_id`, CI disposition)
-through the same escape before placing it in a cell: `|` becomes `\|`, and
-any run of `\r`/`\n` collapses to a single space. `required_reviewer_logins`
+through the same escape before placing it in a cell: a backslash is doubled,
+then `|` becomes `\|`, and any run of `\r`/`\n` collapses to a single space. `required_reviewer_logins`
 and `task_id` are the two fields this matters for in practice — both are
 merger-role-trusted CLI input today, not attacker-reachable through this
 call path, so this is hardening against a future/looser caller rather than

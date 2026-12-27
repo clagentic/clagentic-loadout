@@ -830,7 +830,9 @@ class Shim:
 
 
 def replace(monkeypatch, module_name: str, name: str, value) -> None:
-    module = importlib.import_module(f"{unshipped.__name__}.{module_name}")
+    # The pull request reader is shared with other verbs and lives outside this package.
+    package = "clagentic_loadout" if module_name.startswith("transport.") else unshipped.__name__
+    module = importlib.import_module(f"{package}.{module_name}")
     head, _, attribute = name.partition(".")
     target = getattr(module, head)
     if not attribute:
@@ -996,7 +998,7 @@ def host_refuses_with_a_body(*args, **kwargs):
         pytest.param(
             on_the_configured_host, "waits", "load_repo_gate_at_base", gate_has_warnings, id="gate-warnings"
         ),
-        pytest.param(on_github, "host", "request_json_with_headers", host_refuses_with_a_body, id="host-body"),
+        pytest.param(on_github, "transport.list_paging", "request_json_with_headers", host_refuses_with_a_body, id="host-body"),
     ],
 )
 def test_text_another_program_returns_is_never_printed(scenario, module, name, returned, tmp_path, capfd) -> None:

@@ -76,7 +76,7 @@ from clagentic_loadout.merge.errors import (
 )
 from clagentic_loadout.platform_detect import PLATFORM_FORGEJO, PLATFORM_GITHUB
 from clagentic_loadout.sha import InvalidShaError, validate_sha
-from clagentic_loadout.transport import changed_file_paging, comment_paging
+from clagentic_loadout.transport import changed_file_paging, comment_paging, list_paging
 from clagentic_loadout.transport.github_client import (
     GITHUB_API_BASE,
     request_json,
@@ -807,6 +807,26 @@ def delete_branch(
     )
 
 
+def list_branches(
+    owner: str,
+    repo: str,
+    *,
+    token: str,
+    opener=None,
+) -> list[tuple[str, str, bool]]:
+    """Every branch as (name, tip commit SHA, protected), all pages. Raises
+    transport.list_paging.ListIncompleteError when the list is not whole."""
+    fetch = list_paging.page_fetcher(
+        PLATFORM_GITHUB,
+        f"/repos/{owner}/{repo}/branches",
+        "",
+        token=token,
+        forgejo_base="",
+        opener=opener,
+    )
+    return list_paging.branch_rows(fetch, sha_key="sha")
+
+
 __all__ = [
     "DEFAULT_MERGE_METHOD",
     "GITHUB_API_BASE",
@@ -822,5 +842,6 @@ __all__ = [
     "get_pr_head_sha",
     "get_pr_info",
     "get_pr_title",
+    "list_branches",
     "merge_pr",
 ]

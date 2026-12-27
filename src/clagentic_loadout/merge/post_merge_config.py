@@ -263,6 +263,10 @@ CONFIG_KEY_SYNC_TREE_AFTER_MERGE = "sync_tree_after_merge"
 #: default, per-repo opt-out).
 DEFAULT_SYNC_TREE_AFTER_MERGE = True
 
+#: Optional boolean of the `merge:` section, default False: delete the head
+#: branch after a confirmed merge (merge.branch_cleanup's guard applies).
+CONFIG_KEY_DELETE_BRANCH_AFTER_MERGE = "delete_branch_after_merge"
+
 #: Key within the `merge:` section giving `run_post_merge_steps` a repo-wide
 #: fallback `timeout_seconds` for any ORDINARY (non-detached) step that does
 #: not set its own (lr-d6e52b -- see module docstring,
@@ -1192,6 +1196,38 @@ def resolve_sync_tree_after_merge(
     return value
 
 
+class DeleteBranchSettingError(PostMergeConfigError):
+    """merge.delete_branch_after_merge holds something that is not a boolean."""
+
+
+def resolve_delete_branch_after_merge(
+    repo_root: str | Path | None,
+    *,
+    config_relative_path: str = DEFAULT_CONFIG_RELATIVE_PATH,
+) -> bool:
+    """Whether the repository asks for the head branch to be deleted after a
+    confirmed merge: the optional `delete_branch_after_merge` boolean of the
+    `merge:` section, False when *repo_root* is None or the key is absent.
+
+    Raises DeleteBranchSettingError for a value that is not a boolean, and
+    PostMergeConfigError when the file or section cannot be read.
+    """
+    if repo_root is None:
+        return False
+    config_path = resolve_merge_config_path(
+        repo_root, config_relative_path=config_relative_path
+    )
+    value = read_repo_merge_section(config_path).get(CONFIG_KEY_DELETE_BRANCH_AFTER_MERGE)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise DeleteBranchSettingError(
+            f"{config_path}: merge.{CONFIG_KEY_DELETE_BRANCH_AFTER_MERGE} must be a "
+            f"bool, got {type(value).__name__}."
+        )
+    return value
+
+
 def resolve_enforce_merge_shape(
     repo_root: str | Path | None,
     *,
@@ -1519,6 +1555,7 @@ __all__ = [
     "CONFIG_KEY_POST_MERGE_STEPS",
     "CONFIG_KEY_REQUIRE_MODEL_ATTESTATION",
     "CONFIG_KEY_RESTORE_STEPS",
+    "CONFIG_KEY_DELETE_BRANCH_AFTER_MERGE",
     "CONFIG_KEY_SYNC_TREE_AFTER_MERGE",
     "CONFIG_SECTION_MERGE",
     "CONFIG_SECTION_POST_MERGE_ENV",
@@ -1544,5 +1581,7 @@ __all__ = [
     "resolve_model_attestation_denylist",
     "resolve_post_merge_step_timeout_seconds",
     "resolve_require_model_attestation",
+    "DeleteBranchSettingError",
+    "resolve_delete_branch_after_merge",
     "resolve_sync_tree_after_merge",
 ]

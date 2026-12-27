@@ -560,12 +560,13 @@ def test_the_ruling_lines_follow_the_file_and_carry_the_required_roles_and_the_h
     assert value(rulings[1], "--reference") == "ITEM-1"
 
 
-def test_close_carries_delete_branch_only_when_the_procedure_was_given_it(world, capsys):
+def test_merge_and_close_carry_delete_branch_only_when_the_procedure_was_given_it(world, capsys):
     _, plain, _ = world.procedure(capsys)
     _, deleting, _ = world.procedure(capsys, "--delete-branch")
-    assert "--delete-branch" not in tokens_of(plain)["close"]
-    assert tokens_of(deleting)["close"].count("--delete-branch") == 1
-    assert tokens_of(deleting)["post_merge"] == tokens_of(plain)["post_merge"]
+    for step, line in tokens_of(deleting).items():
+        expected = 1 if step in ("merge", "close") else 0
+        assert line.count("--delete-branch") == expected, step
+        assert [t for t in line if t != "--delete-branch"] == tokens_of(plain)[step]
 
 
 def test_the_base_url_is_carried_by_a_forgejo_procedure_only_and_the_head_read_follows_the_platform(
