@@ -58,6 +58,7 @@ from clagentic_loadout.review.policy_reader import HostPolicyReader
 from clagentic_loadout.review.ruling_provider import RulingScope
 from clagentic_loadout.unshipped.git_read import Checkout, protected_reads
 from clagentic_loadout.unshipped.origin import Origin
+from clagentic_loadout.unshipped.report import reason_of
 
 WAITS_DRAFT = "draft"
 WAITS_REVIEWS = "reviews"
@@ -127,7 +128,7 @@ class PullRequestWaits:
         try:
             base_sha, gate = self._gate(pr)
         except Exception as exc:  # said as unknown with its reason, never dropped
-            unknown[WAITS_REVIEWS] = f"{type(exc).__name__}: {exc}"
+            unknown[WAITS_REVIEWS] = reason_of(exc)
             unknown[WAITS_CHECKS] = "the required checks are not known: the gate cannot be read"
         if gate is not None:
             try:
@@ -135,7 +136,7 @@ class PullRequestWaits:
                 if owed:
                     waits.append(WAITS_REVIEWS)
             except Exception as exc:  # said as unknown with its reason, never dropped
-                unknown[WAITS_REVIEWS] = f"{type(exc).__name__}: {exc}"
+                unknown[WAITS_REVIEWS] = reason_of(exc)
         # Without the gate only a check that fails by itself can be named.
         judged_by = gate or RepoGate()
         try:
@@ -151,7 +152,7 @@ class PullRequestWaits:
         except CiStatusFailedError:
             waits.append(WAITS_CHECKS)
         except Exception as exc:  # said as unknown with its reason, never dropped
-            unknown[WAITS_CHECKS] = f"{type(exc).__name__}: {exc}"
+            unknown[WAITS_CHECKS] = reason_of(exc)
         if not waits and not unknown:
             waits.append(WAITS_MERGE)
         return Waits(waits, unknown, reviewers)

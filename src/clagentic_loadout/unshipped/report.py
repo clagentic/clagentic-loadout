@@ -18,6 +18,11 @@ PART_NEVER_PUSHED = "never_pushed"
 PARTS = (PART_PULL_REQUESTS, PART_NOT_INSTALLED, PART_NEVER_PUSHED)
 
 
+def reason_of(exc: BaseException) -> str:
+    """What *exc* says; its class name only when it says nothing."""
+    return str(exc) or type(exc).__name__
+
+
 @dataclass
 class Part:
     """Every entry carries ``age_seconds``; entries are kept oldest first."""

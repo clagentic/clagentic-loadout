@@ -7,6 +7,7 @@ import json
 from clagentic_loadout.platform_detect import PLATFORM_GITHUB
 from clagentic_loadout.transport import git_host_api
 from clagentic_loadout.transport.github_client import GITHUB_API_BASE, request_json_with_headers
+from clagentic_loadout.unshipped.report import reason_of
 
 #: A list still going after this many pages is refused, never cut short.
 MAX_PAGES = 100
@@ -44,7 +45,7 @@ def list_open_pulls(
                 body = json.loads(raw) if status == 200 else None
                 link = None
         except Exception as exc:  # a transport or parse failure is one reason
-            raise PullListError(f"the open pull requests could not be read: {exc}") from exc
+            raise PullListError(f"the open pull requests could not be read: {reason_of(exc)}") from exc
         if status != 200:
             raise PullListError(f"the open pull requests could not be read: HTTP {status}")
         if not isinstance(body, list) or not all(

@@ -418,6 +418,10 @@ def test_a_local_origin_reads_the_refs_that_ls_remote_lists(world: World) -> Non
     assert {"HEAD", "refs/heads/side", "refs/pull/7/head", "refs/tags/v1^{}"} <= set(listed.refs)
     assert listed.default_branch == "main"
     assert list_remote_refs(str(world.bare), lambda: None) == listed
+    spaced = world.root / "with space.git"
+    shutil.copytree(world.bare, spaced)
+    assert "%20" in spaced.as_uri()
+    assert list_remote_refs(spaced.as_uri(), lambda: None) == listed
 
 
 # -- not installed -----------------------------------------------------------
@@ -440,10 +444,13 @@ def test_the_commits_after_the_installed_one_are_listed_oldest_first(world: Worl
 
 
 class NoCredential:
+    def __init__(self, *text: str) -> None:
+        self.text = text
+
     def resolve_token(self, role: str) -> str:
         from clagentic_loadout.transport.credential_provider import CredentialProviderError
 
-        raise CredentialProviderError("no token for this role")
+        raise CredentialProviderError(*self.text)
 
 
 def unreachable_origin(_url: str, _token):
@@ -465,8 +472,12 @@ PARTS = ("pull_requests", "not_installed", "never_pushed")
             id="refusing-host",
         ),
         pytest.param(
-            "SEED", {"token_provider": NoCredential()}, {"pull_requests": "no credential"},
-            id="no-credential",
+            "SEED", {"token_provider": NoCredential("no token for this role")},
+            {"pull_requests": "no credential: no token for this role"}, id="no-credential",
+        ),
+        pytest.param(
+            "SEED", {"token_provider": NoCredential()},
+            {"pull_requests": "no credential: CredentialProviderError"}, id="no-credential-and-no-text",
         ),
         pytest.param(
             "SEED", {"remote_refs": unreachable_origin},

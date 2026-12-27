@@ -17,6 +17,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
 
 from clagentic_loadout.git_origin import host_of, parse_origin_url
 from clagentic_loadout.merge.pre_check_env import without_git_location
@@ -27,11 +28,13 @@ from clagentic_loadout.platform_detect import (
 )
 from clagentic_loadout.push.git_hermeticity import neutralize_ambient_git_env
 from clagentic_loadout.push.git_push import git_ls_remote_with_token
+from clagentic_loadout.push.push_redaction import redact_push_secrets, redact_remote_locations
 from clagentic_loadout.transport.destination_rule import (
     DestinationRefusedError,
     require_credentialed_url,
 )
 from clagentic_loadout.unshipped.git_read import Checkout, GitReadError
+from clagentic_loadout.unshipped.report import reason_of
 
 LS_REMOTE_TIMEOUT_SECONDS = 60
 
@@ -108,7 +111,7 @@ def _local_path(url: str) -> str | None:
     """The path on this machine *url* names, or None."""
     if _scheme(url) == "file":
         rest = url[len("file://") :]
-        return rest[rest.find("/") :] if "/" in rest else None
+        return unquote(rest[rest.find("/") :]) if "/" in rest else None
     return url if os.path.isabs(url) else None
 
 
@@ -193,7 +196,11 @@ def list_remote_refs(url: str, token: Callable[[], str | None]) -> RemoteRefs:
                 f"ls-remote of origin did not answer in {LS_REMOTE_TIMEOUT_SECONDS} seconds{no_secret}"
             ) from exc
         except Exception as exc:  # every refusal of the hardened read is a reason
-            raise OriginError(f"ls-remote of origin was not made: {type(exc).__name__}{no_secret}") from exc
+            said = redact_push_secrets(
+                redact_remote_locations(reason_of(exc), (url,)),
+                known_secrets=(secret,) if secret else (),
+            )
+            raise OriginError(f"ls-remote of origin was not made: {said}{no_secret}") from exc
     if done.returncode != 0:
         explanation = getattr(done, "explanation", "")
         raise OriginError(

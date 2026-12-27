@@ -19,6 +19,7 @@ from pathlib import Path
 
 from clagentic_loadout.merge.pre_check_env import without_git_location
 from clagentic_loadout.push.git_hermeticity import NO_EXECUTION_CONFIG
+from clagentic_loadout.unshipped.report import reason_of
 
 _TIMEOUT_SECONDS = 120
 
@@ -87,7 +88,7 @@ class Checkout:
                 env=_read_env(),
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            raise GitReadError(f"git {args[0]} could not run: {type(exc).__name__}") from exc
+            raise GitReadError(f"git {args[0]} could not run: {reason_of(exc)}") from exc
 
     def _complaint(self, *args: str) -> str:
         lines = self._run(args, None).stderr.strip().splitlines()

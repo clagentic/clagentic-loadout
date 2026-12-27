@@ -87,7 +87,7 @@ class _Credential:
             try:
                 self._result = (self._resolve(), "")
             except Exception as exc:  # every way of having no credential is a reason
-                self._result = (None, f"no credential: {type(exc).__name__}: {exc}")
+                self._result = (None, f"no credential: {report.reason_of(exc)}")
         token, reason = self._result
         if token is None:
             raise OriginError(reason)
@@ -113,7 +113,7 @@ def _part(read: Callable[[], report.Part]) -> report.Part:
     except (OriginError, GitReadError) as exc:
         return report.Part.unknown(str(exc))
     except Exception as exc:  # said as unknown with its reason, never dropped
-        return report.Part.unknown(f"{type(exc).__name__}: {exc}")
+        return report.Part.unknown(report.reason_of(exc))
 
 
 def _pull_requests(
