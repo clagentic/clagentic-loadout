@@ -135,9 +135,10 @@ the value.
 
 Where a refusal or `loadout-doctor` names the command, it shows the executable and the
 number of its arguments, for example `/path/to/helper (2 arguments not shown)`. The
-arguments are not shown, and neither is a leading `NAME=value` word. The executable
-passes through the same masks as standard error below. A command string that cannot be
-split into words is not quoted.
+arguments are not shown. A command that begins with a `NAME=value` word shows no word at
+all, only a fixed text that says so. The executable passes through the same masks as
+standard error below, and every unprintable character left in it becomes a blank. A
+command string that cannot be split into words is not quoted.
 
 When the command times out or exits non-zero, the refusal names the timeout (or exit
 code) and carries the last 500 characters of the child's standard error, so a child that

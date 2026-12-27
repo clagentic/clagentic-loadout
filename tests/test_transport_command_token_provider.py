@@ -551,7 +551,8 @@ _REFUSALS = {
     "no-repo-context": (_script("", COMMAND_REPO_PLACEHOLDER), {}, 4, "no repo context"),
     "one-argument": (["/nonexistent/helper", _MARKER], {}, 1, "not found"),
     "no-arguments": (["/nonexistent/helper"], {}, 0, "not found"),
-    "leading-assignment": ([f"TOKEN={_MARKER}", "/nonexistent/helper"], {}, 0, "not found"),
+    "leading-assignment": ([f"TOKEN={_MARKER}", _MARKER], {}, 0, "not found"),
+    "line-feed-in-name": (["/nonexistent/hel\nper"], {}, 0, "not found"),
 }
 
 
@@ -560,9 +561,11 @@ def test_refusal_names_the_executable_and_hides_the_arguments(argv, options, hid
     with pytest.raises(CredentialProviderError) as exc_info:
         resolve_token("some-role", CommandTokenProvider(argv, **options))
     message = str(exc_info.value)
-    executable = next(word for word in argv if "=" not in word)
     counted = {0: "", 1: " (1 argument not shown)"}.get(hidden, f" ({hidden} arguments not shown)")
-    assert f"configured command {executable}{counted}" in message
+    label = argv[0].replace("\n", " ") + counted
+    if "=" in argv[0]:
+        label = "(not shown: the command begins with a NAME=value word)"
+    assert f"configured command {label}" in message
     assert needle in message
     assert "some-role" in message
     assert _MARKER not in _chain_text(exc_info.value)

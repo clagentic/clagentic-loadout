@@ -574,7 +574,7 @@ def token_with_a_line_break(world: World, monkeypatch, address: str) -> dict:
         pytest.param(ls_remote_fails, "failed with exit 128", id="ls-remote-fails"),
         pytest.param(git_cannot_be_started, "failed with FileNotFoundError", id="git-cannot-start"),
         pytest.param(provider_quotes_the_address, "failed with CredentialProviderError", id="provider-quotes-it"),
-        pytest.param(token_with_a_line_break, "no credential", id="token-with-a-line-break"),
+        pytest.param(token_with_a_line_break, "failed with CredentialProviderError", id="token-with-a-line-break"),
     ],
 )
 def test_a_failed_read_never_shows_the_credential_in_the_address(

@@ -420,13 +420,18 @@ _SAFE_REPO_RE = re.compile(
 COMMAND_PROVIDER_STDERR_TAIL_CHARS = 500
 
 
+def _blank_unprintable(text: str) -> str:
+    """*text* with every unprintable character replaced by a blank, so it cannot
+    inject terminal escapes or forge extra lines in a message."""
+    return "".join(ch if ch.isprintable() else " " for ch in text)
+
+
 def _stderr_tail(raw: bytes | str | None) -> str:
     """Bounded, sanitised tail of a command provider child's stderr.
 
     The TAIL is kept (the last line a stalled or failing child wrote names
     the phase it was in). Secrets are masked by the shared push redaction primitive
-    (redact_then_bound) before the cut. Control characters become spaces so a child cannot
-    inject terminal escapes or forge extra log lines through the message.
+    (redact_then_bound) before the cut. Unprintable characters left after that become blanks.
     Shared by the timeout and the non-zero-exit refusal paths; stdout is
     never passed here.
     """
@@ -435,7 +440,7 @@ def _stderr_tail(raw: bytes | str | None) -> str:
     text = raw if isinstance(raw, str) else raw.decode("utf-8", errors="replace")
     # Redact before the cut so a secret straddling it leaves no fragment.
     bounded = redact_then_bound(text, max_chars=COMMAND_PROVIDER_STDERR_TAIL_CHARS)
-    return "".join(ch if ch.isprintable() else " " for ch in bounded).strip()
+    return _blank_unprintable(bounded).strip()
 
 
 def is_assignment_word(word: str) -> bool:
@@ -448,16 +453,17 @@ def is_assignment_word(word: str) -> bool:
 
 def command_label(argv: Sequence[str]) -> str:
     """The only form in which a configured token command appears in a message:
-    its executable, masked by the shared push redaction, and how many arguments
-    it has. Arguments and leading `NAME=value` words may hold a secret and are
-    never shown."""
-    words = list(argv)
-    while words and is_assignment_word(words[0]):
-        words.pop(0)
-    if not words:
+    its executable, masked by the shared push redaction and with unprintable
+    characters blanked, and how many arguments it has. Arguments may hold a
+    secret and are never shown. A command that begins with a `NAME=value` word
+    shows no word at all: it runs without a shell, so the words after it are
+    arguments."""
+    if not argv:
         return "(no executable)"
-    executable = redact_push_secrets(words[0])
-    hidden = len(words) - 1
+    if is_assignment_word(argv[0]):
+        return "(not shown: the command begins with a NAME=value word)"
+    executable = _blank_unprintable(redact_push_secrets(argv[0]))
+    hidden = len(argv) - 1
     if not hidden:
         return executable
     return f"{executable} ({hidden} argument{'' if hidden == 1 else 's'} not shown)"
