@@ -4435,6 +4435,41 @@ merge: no gate declared
 A gate that could not be read prints `merge: gate could not be read (see the warnings and errors
 reported with it)` instead. `<sha12>` is the first 12 characters of the base commit.
 
+**Deleting the head branch.** `--delete-branch`, or `merge.delete_branch_after_merge: true` in the
+repository's config under `--repo-path` (default `false`; a value that is not a boolean refuses
+before the merge with exit `1`, naming the file and the key), deletes the pull request's head branch
+once the merge is confirmed by readback. Without either, no added host call is made and the output is
+unchanged. A refused, failed or unconfirmed merge and `--report-only` delete nothing. The expected
+head is the one the gates judged, so a commit pushed since keeps the branch. The result is the
+`branch_deletion` object in the JSON (`outcome` `deleted` | `kept` | `error`, `branch`, `reason`,
+`detail`, which names the commit id of a deleted branch) and one line on stderr; it is not part of
+the merge comment, and it never changes the merge result, the later steps or the exit code.
+
+<a id="branch-guard"></a>
+**The branch guard.** `loadout-merge`, `loadout-close-pr` and `clagentic-loadout branches` delete
+through one guard, on both platforms. These are its reasons, stable words:
+
+| `reason` | The branch is kept because |
+| --- | --- |
+| `default-branch` | it is the repository's default branch |
+| `base-branch` | it is the base of its own pull request |
+| `open-pr-base` | an open pull request has it as base (also where the host would re-target) |
+| `open-pr-head` | another open pull request has it as head |
+| `open-prs-unreadable` | the list of open pull requests could not be read completely |
+| `protected` | the host protects it |
+| `head-advanced` | its tip is not the head the pull request had when it was merged or closed |
+| `head-unknown` | that head could not be read before the merge or close |
+| `head-unreadable` | (`branches`) that head could not be read back from the host |
+| `fork-head` | the head is in another repository |
+| `head-repo-unavailable` | the pull request names no head repository |
+| `branch-absent` | it is already gone |
+| `no-pull-request` | (`branches`) no pull request has it as head |
+| `closed-not-merged` | (`branches --delete`) its pull request was closed without a merge |
+| `delete-failed` | (`branches --delete`, outcome `error`) a host call of the deletion failed |
+
+Neither host offers a deletion conditional on a commit: the tip is read immediately before the
+deletion, and a push landing in that one round trip is lost.
+
 ### `loadout-close-pr` — close a PR WITHOUT merging it
 
 `clagentic_loadout.merge.close_verb`. Abandons a superseded/dead PR: issues
@@ -4469,7 +4504,9 @@ authorization posture a landing action does — both are PR-terminal actions:
    GitHub) — `MergeExecutionError` on any non-2xx response or network
    failure, never a silent partial success.
 
-**Flags:** `--platform` (`forgejo` | `github`, required), `--repo`
+**Flags:** `--delete-branch` (after the close is confirmed, delete the head branch through
+[the branch guard](#branch-guard); the outcome is `branch_deletion` in the JSON and never changes
+the exit code), `--platform` (`forgejo` | `github`, required), `--repo`
 (`owner/repo`, required), `--pr` (PR number, required), `--role` (whose
 authority is checked and whose token is resolved; defaults to the
 credential-provider's default role), `--authorized-role` (repeatable — a
@@ -4722,8 +4759,8 @@ and `lines`, an ordered list of `{step, line}`:
 | `step` | Line |
 | --- | --- |
 | `head` | `loadout-git-host-api --caller <role> GET <the pull request's API path>`: the re-read of the head just before the lines below run (on GitHub the absolute API URL, on Forgejo the path, with `--git-host-base-url` when given) |
-| `merge_check` | `loadout-merge ... --report-only`: the merge line, run through the whole gate without merging |
-| `merge` | `loadout-merge --role --platform --repo --pr --expected-head-sha <head_sha>`, one `--required-reviewer` per role, one `--authorized-role` per role, `--merge-method`, one `--merge-message=<line>` per line of the message when given, `--max-changed-files <n>` only when this verb was given it, `--repo-path` |
+| `merge_check` | `loadout-merge ... --report-only`: the merge line without `--delete-branch`, run through the whole gate without merging |
+| `merge` | `loadout-merge --role --platform --repo --pr --expected-head-sha <head_sha>`, one `--required-reviewer` per role, one `--authorized-role` per role, `--merge-method`, one `--merge-message=<line>` per line of the message when given, `--max-changed-files <n>` only when this verb was given it, `--repo-path`, `--delete-branch` only when this verb was given it |
 | `post_merge` | `loadout-post-merge --role --platform --repo --pr`, each `--authorized-role`, `--repo-path` |
 | `restore` | the `post_merge` line with `--restore`: run only to return to what was live before this merge |
 | `close` | `loadout-close-pr --role --platform --repo --pr`, each `--authorized-role`, `--delete-branch` only when this verb was given it |
@@ -5491,6 +5528,48 @@ never_pushed entry:  head, branches, worktrees, commits, lines_added, lines_remo
 
 `0` it answered, unknown parts included; `1` usage, or no repository to read; `3` the
 user-level config file is malformed. Nothing is signalled by exit code for being old.
+
+### `clagentic-loadout branches` — the branches of merged or closed pull requests
+
+```sh
+clagentic-loadout branches --platform <p> --repo <owner/name> --role <role> \
+    [--git-host-base-url <url>] [--json] [--branch <name>]... \
+    [--delete [--include-closed] [--authorized-role <role>]... [--allowed-namespace <owner>]...]
+```
+
+Lists every branch of one repository exactly once, as `merged`, `closed` (not merged, said beside
+the branch with the pull request's number: its work may exist nowhere else) or `kept` with a reason
+of [the branch guard](#branch-guard). A branch is `merged` or `closed` only when no open pull request
+uses it and its tip is the head one of its pull requests had when it ended. On Forgejo that head is
+read from `refs/pull/<n>/head`, not from the pull request record. Without `--delete` only `GET`
+requests are sent.
+
+- `--delete` deletes the `merged` branches; with `--include-closed` also the `closed` ones. It first
+  runs the namespace and merge-authority checks of `loadout-close-pr`, reads each branch again right
+  before deleting it, goes on after a failure, and reports each branch as `deleted` (with its commit
+  id), `kept` or `error`.
+- `--branch <name>` (repeatable) limits the call to those branches; a name that does not exist is
+  reported as `branch-absent`.
+- `--role` is required.
+
+Every page of the branch and pull request lists is read. A list that stops advancing, passes the
+page limit or fails on a page ends the call with exit `145` and nothing deleted. The open pull
+requests are read once, at the start of the call: one opened on a branch after that is not seen.
+
+`--json` prints one object. `schema_version` rises when a field is removed or changes its meaning.
+
+```text
+{ "schema_version": 1, "platform", "repo", "delete", "include_closed",
+  "branches": [ { "branch", "commit", "status": "merged" | "closed" | "kept",
+                  "pull_request", "reason", "detail",
+                  "outcome": "deleted" | "kept" | "error" } ] }
+```
+
+`commit` is absent for a name that does not exist; `outcome` only with `--delete`.
+
+Exit codes: `0` answered; `1` usage, or no `--role`; `140` no credential; `141` `--role` is not the
+attested identity; `142` git host refused; `143` namespace denied; `144` authority denied; `145` a
+list could not be read completely; `146` at least one deletion ended in `error`.
 
 ## `loadout-spec`: the standard spec
 
