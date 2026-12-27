@@ -379,13 +379,9 @@ _CASES = {
     "its own pull request still listed as open": (
         {"open_pulls": [_open_pull(42, head=_BRANCH)]}, "open-pr-head",
     ),
-    "an open one that a single paged read misses": (
+    "an open one behind an empty second page": (
         {
-            "open_pulls": [
-                _open_pull(8, head="one"),
-                _open_pull(7, head="other", base=_BRANCH),
-                _open_pull(9, head="two"),
-            ],
+            "open_pulls": [_open_pull(8, head="one"), _open_pull(7, head="other", base=_BRANCH)],
             "page_cap": 1,
             "first_open_closes": True,
         },

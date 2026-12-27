@@ -4467,9 +4467,8 @@ through one guard, on both platforms. These are its reasons, stable words:
 | `closed-not-merged` | (`branches --delete`) its pull request was closed without a merge |
 | `delete-failed` | (`branches --delete`, outcome `error`) a host call of the deletion failed |
 
-Before a deletion, a list of open pull requests that spans more than one page is read again until
-two reads in a row name the same pull requests, and after four reads without that it counts as not
-readable.
+Before a deletion, the list of open pull requests is read until two reads in a row name the same
+pull requests, and after four reads without that it counts as not readable.
 
 Neither host offers a deletion conditional on a commit: the tip is read immediately before the
 deletion, and a push landing in that one round trip is lost.
