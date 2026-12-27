@@ -61,21 +61,21 @@ def installed_commit(command: tuple[str, ...]) -> str:
     return found.group().decode("ascii").lower()
 
 
-def not_installed(checkout: Checkout, remote: RemoteRefs, command: tuple[str, ...], *, now: float) -> Part:
+def not_installed(checkout: Checkout, refs: RemoteRefs, command: tuple[str, ...], *, now: float) -> Part:
     try:
         installed = installed_commit(command)
     except VersionUnknown as exc:
         return Part.unknown(str(exc))
-    if not remote.default_tip:
+    if not refs.default_tip:
         return Part.unknown("the origin names no default branch")
-    present = checkout.present_commits([installed, remote.default_tip])
-    if remote.default_tip not in present:
+    present = checkout.present_commits([installed, refs.default_tip])
+    if refs.default_tip not in present:
         return Part.unknown(
-            f"the default branch tip {remote.default_tip} is not in the checkout; no fetch is made"
+            f"the default branch tip {refs.default_tip} is not in the checkout; no fetch is made"
         )
     if installed not in present:
         return Part.unknown(f"the installed commit {installed} is not in the checkout")
-    default = present[remote.default_tip]
+    default = present[refs.default_tip]
     part = Part()
     if checkout.status("merge-base", "--is-ancestor", installed, default) != 0:
         part.notes.append(f"the installed commit {installed} is not an ancestor of the default branch")

@@ -162,11 +162,11 @@ def _on_default_by_patch(
     }
 
 
-def never_pushed(checkout: Checkout, remote: RemoteRefs, *, now: float) -> Part:
+def never_pushed(checkout: Checkout, refs: RemoteRefs, *, now: float) -> Part:
     branches, worktrees = _local_heads(checkout)
     heads = sorted({*branches, *worktrees})
     part = Part()
-    wanted = sorted(set(remote.refs.values()))
+    wanted = sorted(set(refs.refs.values()))
     present = checkout.present_commits(wanted)
     missing = len(wanted) - len(present)
     if missing:
@@ -190,7 +190,7 @@ def never_pushed(checkout: Checkout, remote: RemoteRefs, *, now: float) -> Part:
     everything = {c for commits in under.values() for c in commits}
     files, lines = _commit_changes(checkout, everything, graph)
 
-    default = present.get(remote.default_tip)
+    default = present.get(refs.default_tip)
     rest = {h: commits for h, commits in under.items() if h not in arrived}
     if default is None:
         part.notes.append(
