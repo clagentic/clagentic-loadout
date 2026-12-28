@@ -65,6 +65,7 @@ from clagentic_loadout.update import verb as update_verb
 from clagentic_loadout.transport import stage_body_verb
 from clagentic_loadout.verdict_record import verb as record_verb
 from clagentic_loadout.wait import cli as wait_cli
+from clagentic_loadout.workflow import verb as workflow_verb
 
 _PACKAGE_VERSION = get_version()
 
@@ -107,6 +108,7 @@ _ARGPARSE_VERBS = [
     ("transcript", transcript_verb.main, "--version"),
     ("unshipped", unshipped_verb.main, "--version"),
     ("branches", branches_verb.main, "--version"),
+    ("workflow-dispatch", workflow_verb.main, "--version"),
     ("config", config_show_verb.main, "--version"),
     ("config-show", lambda argv: config_show_verb.main(["show", *argv]), "--version"),
     ("config-set", lambda argv: config_show_verb.main(["set", *argv]), "--version"),
@@ -212,7 +214,7 @@ def test_umbrella_help_exits_ok_and_lists_verbs(capsys) -> None:
     rc = umbrella_main(["--help"])
     assert rc == 0
     out = capsys.readouterr().out
-    for expected in ("push", "merge", "review", "reviewer-login", "git-host-api", "stage-body", "provision-allowlist", "doctor", "test", "lint", "build", "record", "spec", "interface", "update", "ci rerun", "ci cancel", "session layer", "session launch", "transcript", "branches", "config show", "config set", "release dispatch", "release detect", "wait poll", "wait scoped-test", "--check-install"):
+    for expected in ("push", "merge", "review", "reviewer-login", "git-host-api", "stage-body", "provision-allowlist", "doctor", "test", "lint", "build", "record", "spec", "interface", "update", "ci rerun", "ci cancel", "session layer", "session launch", "transcript", "branches", "config show", "config set", "release dispatch", "release detect", "wait poll", "wait scoped-test", "workflow-dispatch", "--check-install"):
         assert expected in out, f"umbrella --help missing verb listing for {expected!r}"
 
 
@@ -322,6 +324,7 @@ def test_umbrella_group_usage_error_names_group(group: str, extra: list[str], ca
         ["branches"],
         ["config", "show"],
         ["config", "set"],
+        ["workflow-dispatch"],
     ],
     ids=lambda argv: " ".join(argv),
 )

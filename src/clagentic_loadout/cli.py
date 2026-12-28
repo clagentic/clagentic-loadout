@@ -227,6 +227,12 @@ def _session_launch_main(argv: list[str]) -> int:
     return session_main(["launch", *argv])
 
 
+def _workflow_dispatch_main(argv: list[str]) -> int:
+    from clagentic_loadout.workflow.verb import main as workflow_dispatch_main
+
+    return workflow_dispatch_main(argv)
+
+
 def _config_show_main(argv: list[str]) -> int:
     from clagentic_loadout.config_show.verb import main as config_main
 
@@ -321,6 +327,10 @@ _SIMPLE_VERBS: dict[str, tuple[str, Callable[[list[str]], int]]] = {
     "branches": (
         "List a repository's branches and why each may go or stays; delete only with --delete.",
         _branches_main,
+    ),
+    "workflow-dispatch": (
+        "Start a listed GitHub workflow on a ref; not enabled unless the repo config lists it.",
+        _workflow_dispatch_main,
     ),
     "identity": ("Show the resolved identity, or verify an assertion token (whoami, verify).", _identity_main),
     "transcript": (
