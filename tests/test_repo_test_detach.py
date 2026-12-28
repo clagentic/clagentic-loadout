@@ -19,6 +19,7 @@ from _repo_test_support import make_repo, profile_text, start_waiter, waiting_fo
 from clagentic_loadout.repo_test import detach, exits, liveness, store
 from clagentic_loadout.repo_test.run_cmd import RunRefused
 from clagentic_loadout.repo_test.verb import main
+from clagentic_loadout.transport import provider_config
 
 pytestmark = pytest.mark.usefixtures("processes_ended")
 
@@ -547,6 +548,7 @@ def _command_lines() -> dict[int, bytes]:
 # "unrunnable" (the scope command failed to start the supervisor). Every row spawns exactly once.
 _PLACEMENT_ROWS = [
     pytest.param(None, "real", "off", id="no-setting-is-as-before"),
+    pytest.param(None, "from-config", "off", id="the-variable-from-the-user-config"),
     pytest.param("true", "real", "scope", id="on-and-available"),
     pytest.param("true", "passthrough", "wrapped", id="on-through-a-scope-command"),
     pytest.param("true", "missing", "not-installed", id="on-and-missing"),
@@ -595,9 +597,14 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
     monkeypatch.setattr(detach, "_spawn", counting_spawn)
     own_cgroup, _ = liveness.cgroup_of(os.getpid())
     repo, go = _gated_repo(tmp_path)
+    given, from_config = ["--env", f"EXAMPLE_ONE={value}"], []
+    if command == "from-config":
+        entry = {"repo": str(repo.resolve()), "runs": ["full"], "set": {"EXAMPLE_ONE": value}}
+        (tmp_path / "config.yaml").write_text(json.dumps({"test": {"env": [entry]}}))
+        monkeypatch.setattr(provider_config, "DEFAULT_USER_CONFIG_ROOT", tmp_path)
+        given, from_config = [], ["EXAMPLE_ONE"]
     code, started, err = _call(
-        capsys, "run", "full", "--detach", "--repo-root", str(repo), "--isolated-home",
-        "--env", f"EXAMPLE_ONE={value}",
+        capsys, "run", "full", "--detach", "--repo-root", str(repo), "--isolated-home", *given
     )
     assert len(spawns) == 1
     assert not any(value in part for part in spawns[0]), "the override value is in the spawned command line"
@@ -629,7 +636,9 @@ def test_a_detached_run_records_where_its_supervisor_lives_and_the_opt_in_scope_
     placement = running["supervisor_placement"]
     assert (code, done["state"]) == (exits.EXIT_OK, "complete")
     # The supervisor writes the result, so the names show the handoff reached it.
-    assert done["env_overrides"] == ["EXAMPLE_ONE"]
+    assert done["env_overrides"] == ["EXAMPLE_ONE"] and done["env_from_config"] == from_config
+    assert started["env_from_config"] == from_config
+    assert not [path for path in reports.rglob("*") if path.is_file() and value.encode() in path.read_bytes()]
     assert done["supervisor_placement"] == placement
     assert placement["parent_pid"] == os.getpid() and placement["cgroup_unavailable"] is None
     if outcome == "off":

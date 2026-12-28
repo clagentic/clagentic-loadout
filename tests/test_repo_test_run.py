@@ -15,6 +15,7 @@ from _repo_test_support import FAKE_RUNNER, git, make_repo, profile_text, record
 
 from clagentic_loadout.repo_test import exits, report_cmd, run_cmd, store
 from clagentic_loadout.repo_test.verb import main
+from clagentic_loadout.transport import provider_config
 
 
 def _sha(owner: str) -> str:
@@ -497,6 +498,7 @@ def test_the_options_reach_the_sandbox_in_every_mode_and_the_record_holds_names_
 
     assert code == exits.EXIT_OK
     assert summary["isolated_home"] is isolated and summary["env_overrides"] == names
+    assert summary["env_from_config"] == []
     assert seen[0]["isolated_home"] is isolated
     assert list(seen[0]["env_overrides"]) == names
     run = store.load_run(reports, summary["run_id"])
@@ -512,3 +514,106 @@ def test_a_record_from_before_the_options_reads_as_neither_used(reports: Path) -
     summary = report_cmd.summary_of(store.load_run(reports, "20260101T000000Z-10"))
 
     assert summary["isolated_home"] is False and summary["env_overrides"] == []
+    assert summary["env_from_config"] == []
+
+
+def _user_config(monkeypatch: pytest.MonkeyPatch, root: Path, test_section: dict) -> None:
+    root.mkdir(exist_ok=True)
+    (root / "config.yaml").write_text(json.dumps({"test": test_section}))
+    monkeypatch.setattr(provider_config, "DEFAULT_USER_CONFIG_ROOT", root)
+
+
+def _entry(**changed: object) -> dict:
+    return {"repo": "example/alpha", "runs": ["full", "slow"], "set": {"EXAMPLE_NAME": "hunter2"}, **changed}
+
+
+# (checkout the run starts in, mode and target, options, configured, value the command gets,
+# names from the config). None as the value: the variable does not reach the command.
+_FROM_CONFIG = ["EXAMPLE_NAME"]
+
+
+@pytest.mark.parametrize(
+    ("checkout", "run_args", "options", "configured", "value", "from_config"),
+    [
+        ("repo", ["full"], [], True, "hunter2", _FROM_CONFIG),
+        ("worktree", ["full"], [], True, "hunter2", _FROM_CONFIG),
+        ("worktree", ["tier", "slow"], [], True, "hunter2", _FROM_CONFIG),
+        ("repo", ["tier", "other"], [], True, None, []),
+        ("repo", ["files", "test_good.py"], [], True, None, []),
+        ("unrelated", ["full"], [], True, None, []),
+        ("repo", ["full"], [], False, None, []),
+        ("repo", ["full"], ["--env", "EXAMPLE_NAME=given"], True, "given", []),
+        ("repo", ["full"], ["--env", "EXAMPLE_NAME="], True, "", []),
+    ],
+)
+def test_the_user_config_sets_variables_for_the_runs_it_names(
+    tmp_path: Path,
+    reports: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    checkout: str,
+    run_args: list[str],
+    options: list[str],
+    configured: bool,
+    value: str | None,
+    from_config: list[str],
+) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(run_cmd, "sandboxed_argv", lambda argv, **kwargs: seen.append(kwargs) or list(argv))
+    runner = [sys.executable, "runner.py", "{junit}"]
+    profile = profile_text(tiers={"slow": runner, "other": runner})
+    root = make_repo(tmp_path / "repo", profile=profile)
+    git(root, "remote", "add", "origin", "https://git.example.com/example/alpha.git")
+    if checkout == "worktree":
+        git(root, "worktree", "add", "-q", "--detach", str(tmp_path / "second"))
+        root = tmp_path / "second"
+    elif checkout == "unrelated":
+        root = make_repo(tmp_path / "unrelated", profile=profile)
+        git(root, "remote", "add", "origin", "https://git.example.com/example/beta.git")
+    _user_config(monkeypatch, tmp_path / "config", {"env": [_entry()]} if configured else {})
+
+    code, summary, _ = _run(capsys, *run_args, "--repo-root", str(root), *options)
+
+    assert code == exits.EXIT_OK
+    assert seen[0]["env_overrides"] == ({} if value is None else {"EXAMPLE_NAME": value})
+    assert summary["env_overrides"] == ([] if value is None else ["EXAMPLE_NAME"])
+    assert summary["env_from_config"] == from_config
+    run = store.load_run(reports, summary["run_id"])
+    assert run.provenance["env_from_config"] == run.result["env_from_config"] == from_config
+
+
+@pytest.mark.parametrize(
+    ("env_key", "named"),
+    [
+        ({}, "test.env is not a list"),
+        (["text"], "test.env.0 is not a mapping"),
+        ([{"repo": "example/alpha", "runs": ["full"]}], "test.env.0.set is missing"),
+        ([_entry(extra=1)], "test.env.0 has an unknown key 'extra'"),
+        ([_entry(repo="")], "test.env.0.repo"),
+        ([_entry(runs=[])], "test.env.0.runs"),
+        ([_entry(set={})], "test.env.0.set is not"),
+        ([_entry(repo="other/one", set={"PATH": "hunter2"})], "test.env.0.set: the variable 'PATH'"),
+        ([_entry(set={"lowercase": "hunter2"})], "test.env.0.set: the variable 'lowercase'"),
+        ([_entry(set={"EXAMPLE=hunter2": "x"})], "test.env.0.set: the variable is refused"),
+        ([_entry(set={"EXAMPLE_NAME": 918273645})], "is not a text; quote it"),
+        ([_entry(), _entry()], "test.env.0.set and test.env.1.set both set 'EXAMPLE_NAME'"),
+    ],
+)
+def test_a_malformed_test_env_key_refuses_the_run_without_showing_a_value(
+    tmp_path: Path,
+    reports: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    env_key: object,
+    named: str,
+) -> None:
+    root = make_repo(tmp_path / "repo")
+    git(root, "remote", "add", "origin", "https://git.example.com/example/alpha.git")
+    _user_config(monkeypatch, tmp_path / "config", {"env": env_key})
+
+    code, summary, err = _run(capsys, "full", "--repo-root", str(root))
+
+    assert code == exits.EXIT_USAGE and summary is None
+    assert named in err
+    assert "hunter2" not in err and "918273645" not in err
+    assert not reports.exists()
