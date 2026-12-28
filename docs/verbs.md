@@ -4633,8 +4633,9 @@ not in a state that allows it (409, 422), `106` any other host answer or none.
 
 `clagentic_loadout.workflow`. Starts a named GitHub workflow on a ref of the
 repository a checkout belongs to, with the credential of the calling role.
-**It is not enabled unless a repository lists the workflow**, and no role is
-given the verb by default.
+**It is not enabled unless a repository lists the workflow**, and no default
+role is given the verb: it has no verb label in `roles:`, so whoever enables it
+also gives the role the command.
 
 ```
 clagentic-loadout workflow-dispatch --caller ROLE --workflow FILE --ref REF [--input KEY=VALUE ...] [--repo-path DIR]
@@ -5408,12 +5409,14 @@ define, always reporting RESOLVED values rather than a guess:
    reads, it does not (and cannot, being a local, read-only conformance
    check) verify what a broker issues at mint time.
 3. **Per-repo `.clagentic/loadout/config.yaml` schema** (`--repo-root`) —
-   validates each known top-level section (`wait:`, `roles:`, `merge:`)
+   validates each known top-level section (`wait:`, `roles:`, `merge:`,
+   [`workflow_dispatch:`](#clagentic-loadout-workflow-dispatch--start-a-listed-workflow))
    through the SAME loader/validator the verb that actually reads that
    section at runtime uses (`wait.config.load_scoped_test_patterns`,
    `provisioning.roles.load_role_verbs`,
    `merge.post_merge_config.load_post_merge_steps`,
-   `merge.pre_checks_config.load_pre_checks`, and `merge.gate_config`'s three
+   `merge.pre_checks_config.load_pre_checks`,
+   `workflow.allowlist.parse_allowlist`, and `merge.gate_config`'s three
    loaders — the last two cover `merge.pre_checks`,
    `required_reviewer_roles`/`authorized_roles`, all
    under the existing `merge:` section (a retired `merge_requirements` key is
