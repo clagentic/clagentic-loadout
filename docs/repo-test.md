@@ -234,6 +234,11 @@ between the two locks and so can exceed the two parts added, the holders last se
   more at once, so two lets one suite run while the next starts. `0` means no bound. A value
   that is not a whole number from 0 to 1024 is refused (exit `1`) with the value and its source
   named; nothing is run or recorded.
+- **Variables that add workers.** A variable set by [`test.env`](#variables-from-the-user-config)
+  can make the test command start several workers, which multiplies the memory the run takes.
+  `test.max_concurrent_full` bounds full runs only; `files`, `impacted` and `tier` runs take no host
+  slot, so nothing here bounds one of them beside another run. Choose the value for the runs that
+  can meet.
 - **Host slots are first-come.** A full run takes a numbered ticket in the host queue and tries
   the slots only when no live ticket is older than its own, so across every repository and
   checkout a later run never starts while an earlier one waits. A ticket whose process has died
@@ -367,8 +372,9 @@ without `--args` is refused as unavailable; there is no command-line fallback. R
 
 ### Per-run HOME and environment
 
-Both options are off by default; without them a run is exactly what it was, and its summary
-reads `isolated_home: false` and `env_overrides: []`. They apply to every mode (`full`,
+Both options are off by default; without them, and without a matching
+[`test.env`](#variables-from-the-user-config) entry, a run is exactly what it was, and its summary
+reads `isolated_home: false`, `env_overrides: []` and `env_from_config: []`. They apply to every mode (`full`,
 `impacted`, `files`, `tier`) and with `--detach`, and to the test command only, not the prepare
 step.
 
@@ -391,8 +397,10 @@ step.
   before any run is recorded. A declared `test.cache_env` variable keeps its per-run directory
   over an override of the same name.
 
-The summary and the stored result record `isolated_home` (true or false) and `env_overrides`
-(the names, in the order given). Loadout never writes the values to a report or to the provenance
+The summary and the stored result record `isolated_home` (true or false), `env_overrides`
+(the names of all variables set for the command by `--env` or by the user config) and
+`env_from_config` (those of them that came from the user config; `[]` when none did and for an
+older record). Loadout never writes the values to a report or to the provenance
 record (what the command itself prints goes to the run's log), and a refusal of a name never
 shows its value.
 
@@ -406,6 +414,39 @@ The `test run` command you type is different: `--env NAME=VALUE` is one of its o
 other local users can read the value there for as long as that command runs (the whole run in the
 foreground, until it returns with `--detach`), and a shell may keep it in its history. Do not use
 `--env` for secrets.
+
+#### Variables from the user config
+
+The user-level config (`~/.config/clagentic/loadout/config.yaml`) can set variables for the test
+command of one repository, so a run needs no `--env`. Off unless the key `test.env` is there.
+
+```yaml
+test:
+  env:
+    - repo: example/project
+      runs: [full, integration]
+      set: {EXAMPLE_OPTIONS: "--verbose"}
+```
+
+It is a list of entries, each a mapping of exactly three keys:
+
+- `repo`: a text, matched against the recorded repository of the run as `--expect-repo` is, so
+  every checkout that matches it is covered.
+- `runs`: a non-empty list of modes (`full`, `impacted`, `files`) and tier names. A mode word always
+  means the mode, so a tier that has the name of a mode cannot be named here.
+- `set`: a non-empty mapping of variable name to text. A name and a value are refused as `--env`
+  refuses them (`HOME` included). Quote a number or `true`: only a text is accepted.
+
+A variable from the config reaches the command the way an `--env` one does, detached runs included,
+and not the prepare step. An `--env` of the same name wins, and the name is then not in
+`env_from_config`; `--env NAME=` sets it to empty for one run. Entries that match a run and set
+different variables are joined; two that set the same variable for it are refused.
+
+Every entry is checked on every run. A malformed one refuses the run, of any repository, with exit
+`1` before any run is recorded; the message names the key path and holds no value of `set`.
+
+The key is not for secrets: `config show` prints it, redacting a value only as its rules for key
+names and token shapes do.
 
 ### Run timeout
 

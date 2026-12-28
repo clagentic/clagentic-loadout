@@ -31,6 +31,7 @@ from clagentic_loadout.child_sandbox import (
     spawn_fds,
 )
 from clagentic_loadout.repo_test import exits, liveness, locks, provenance, store
+from clagentic_loadout.repo_test.config_env import ConfigEnvError, variables_for_run
 from clagentic_loadout.repo_test.go_test_json import GoStreamError, parse_go_stream
 from clagentic_loadout.repo_test.junit import ID_SCHEME, JunitError, JunitSummary, parse_junit
 from clagentic_loadout.repo_test.repo_match import SHA_ARG_RE, repo_label, repo_matches
@@ -205,10 +206,12 @@ class PreparedRun:
     repo_name: str = ""
     # The head the caller expects the checkout to still be at once the run has its locks.
     expect_head: str | None = None
-    # Per-run options of the caller (--isolated-home, --env). The records carry the
-    # override names, never the values.
+    # --isolated-home, and the variables of --env and of the user config key test.env.
+    # The records carry the names, never the values.
     isolated_home: bool = False
     env_overrides: tuple[tuple[str, str], ...] = ()
+    # The names in env_overrides that came from the user config (test.env).
+    env_from_config: tuple[str, ...] = ()
 
 
 def _checked_env_overrides(overrides: Mapping[str, str] | None) -> tuple[tuple[str, str], ...]:
@@ -303,9 +306,20 @@ def prepare_run(
         **provenance.collect(root, base_sha),
         "timeout": timeout.as_record(),
         "isolated_home": isolated_home,
-        "env_overrides": [name for name, _ in overrides],
     }
     recorded_repo = recorded.get("repo")
+    try:
+        configured = variables_for_run(
+            recorded_repo if isinstance(recorded_repo, dict) else {}, mode, tier, config_root=config_root
+        )
+    except ConfigEnvError as exc:
+        raise RunRefused(str(exc), exits.EXIT_USAGE) from exc
+    # --env wins by name; from here on a variable of the config goes the way of an --env one.
+    given = dict(overrides)
+    from_config = {name: value for name, value in configured.items() if name not in given}
+    overrides = (*overrides, *from_config.items())
+    recorded["env_overrides"] = [name for name, _ in overrides]
+    recorded["env_from_config"] = list(from_config)
     repo_name = (recorded_repo.get("name") if isinstance(recorded_repo, dict) else None) or root.name
     check_expectation(recorded, expect_repo, expect_head)
     try:
@@ -348,6 +362,7 @@ def prepare_run(
         expect_head=expect_head,
         isolated_home=isolated_home,
         env_overrides=overrides,
+        env_from_config=tuple(from_config),
     )
 
 
@@ -821,9 +836,10 @@ def finish_run(
         "waited_seconds": round(waited_seconds, 3),
         # What the sandbox allowed the command; a widening is named, never silent.
         "sandbox": sandbox_record,
-        # The caller's per-run options: names only, never an override's value.
+        # The variables set for the command and the per-run option: names only, never a value.
         "isolated_home": prepared.isolated_home,
         "env_overrides": [name for name, _ in prepared.env_overrides],
+        "env_from_config": list(prepared.env_from_config),
         "counts": _result_counts(junit),
         "id_scheme": ID_SCHEME,
         "failing_ids": list(junit.failing_ids) if junit else [],

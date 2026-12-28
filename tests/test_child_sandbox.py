@@ -40,6 +40,7 @@ from clagentic_loadout.repo_checks import exits as checks_exits
 from clagentic_loadout.repo_checks.verb import main as checks_main
 from clagentic_loadout.repo_test import exits, locks, run_cmd, store
 from clagentic_loadout.repo_test.verb import main
+from clagentic_loadout.transport import provider_config
 
 pytestmark = pytest.mark.real_child_sandbox
 
@@ -554,6 +555,8 @@ def test_a_declared_cache_variable_is_a_cold_per_run_directory_and_an_undeclared
             marks=pytest.mark.skipif(os.geteuid() != 0, reason="dropping to another user needs a root caller"),
         ),
         ([], "host", False, [], {}),
+        # Names expected with no option at all come from the user config key test.env.
+        ([], "host", False, ["EXAMPLE_ONE", "EXAMPLE_EMPTY"], {}),
         (["--isolated-home", "--env", "EXAMPLE_ONE=value-one", "--env", "EXAMPLE_EMPTY="], "isolated", True,
          ["EXAMPLE_ONE", "EXAMPLE_EMPTY"], {}),
         # The supervisor's handoff variable, set by the caller and with no --env, applies nothing.
@@ -588,6 +591,11 @@ def test_isolated_home_and_env_overrides_reach_the_child_and_the_record_holds_na
         modes = "home,envov" if expected_names else "home,noov" if caller_env else "home"
     keys = {"network": True} if network else {}
     repo = _probe_repo(tmp_path, modes, home_mode, **keys)
+    from_config = expected_names if not options else []
+    if from_config:
+        entry = {"repo": str(repo.resolve()), "runs": ["full"], "set": {"EXAMPLE_ONE": "value-one", "EXAMPLE_EMPTY": ""}}
+        (tmp_path / "config.yaml").write_text(json.dumps({"test": {"env": [entry]}}))
+        monkeypatch.setattr(provider_config, "DEFAULT_USER_CONFIG_ROOT", tmp_path)
     launched: list[list[str]] = []
     real_run_command = run_cmd.run_command
 
@@ -614,6 +622,7 @@ def test_isolated_home_and_env_overrides_reach_the_child_and_the_record_holds_na
     assert code == exits.EXIT_OK, (summary.get("problem"), summary.get("failing_id_count"))
     assert summary["counts"]["failed"] == 0 and summary["counts"]["passed"] >= 1
     assert summary["isolated_home"] is expected_isolated and summary["env_overrides"] == expected_names
+    assert summary["env_from_config"] == from_config
     stored = "".join(p.read_bytes().decode(errors="replace") for p in reports.rglob("*") if p.is_file())
     assert "value-one" not in stored
     assert _listing(output_root()) == [], "the output directory outlived the run"
