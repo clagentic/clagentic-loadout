@@ -4629,6 +4629,54 @@ the attested identity, `102` the platform offers no such operation, `103` run no
 found (404), `104` forbidden (403; the message names the role), `105` the run is
 not in a state that allows it (409, 422), `106` any other host answer or none.
 
+### `clagentic-loadout workflow-dispatch` — start a listed workflow
+
+`clagentic_loadout.workflow`. Starts a named GitHub workflow on a ref of the
+repository a checkout belongs to, with the credential of the calling role.
+**It is not enabled unless a repository lists the workflow**, and no role is
+given the verb by default.
+
+```
+clagentic-loadout workflow-dispatch --caller ROLE --workflow FILE --ref REF [--input KEY=VALUE ...] [--repo-path DIR]
+```
+
+The repository is the `origin` remote of the checkout at `--repo-path` (default:
+the current directory), and its host must be `github.com`. There is no `--repo`
+or `--platform`. The list is the key `workflow_dispatch` of
+`.clagentic/loadout/config.yaml` at the top of that checkout, and of no other
+file:
+
+```yaml
+workflow_dispatch:
+  - workflow: build.yml   # a file name, not a path
+    refs: [main]          # exact names
+```
+
+**What the list protects.** It guards against starting the wrong workflow or ref
+by mistake. It is as trusted as the checkout it is read from, so it does not
+guard against someone who can edit that checkout.
+
+The checks run in this order, and each refuses before the next: arguments,
+`--caller` binding, origin, list, credential (for that `owner/name`). Then one
+`POST /repos/{owner}/{repo}/actions/workflows/{file}/dispatches` is made, with
+`ref`, `inputs` when given, and `return_run_details: true`, and it is not
+retried. The inputs are not checked against the list and their values are never
+printed.
+
+Success (200 or 204) prints one JSON object with `platform`, `repo`, `workflow`,
+`ref`, `status`, `run` and `note`. `run` holds `id` and `url` when the host's
+answer names them; otherwise it is `null` and `note` says the host did not name
+the run. The verb does not wait for the run or read its result.
+
+**Permission.** The credential needs the GitHub permission `actions: write`.
+
+Exit codes: `0` OK, `1` usage error, `150` not enabled (no config file, no key,
+or an empty list), `151` the workflow or the ref is not listed, `152` the list is
+malformed or the file cannot be read, `153` the origin is not a readable
+`github.com` repository, `154` no credential, `155` `--caller` is not the
+attested identity, `156` forbidden (403; the message names the role), `157` any
+other host answer or none.
+
 ### `loadout-post-merge` — standalone post-merge re-run for an already-merged PR
 
 `clagentic_loadout.merge.post_merge_verb`. Closes a gap `loadout-merge`
