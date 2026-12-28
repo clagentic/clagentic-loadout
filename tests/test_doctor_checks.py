@@ -604,6 +604,23 @@ class TestCheckRepoLoadoutSchema:
         assert result.ok is False
         assert any("restore_steps[0]" in err for err in result.resolved["errors"])
 
+    @pytest.mark.parametrize(
+        ("section", "ok"),
+        [
+            ("", True),
+            ("workflow_dispatch: []\n", True),
+            ("workflow_dispatch:\n  - {workflow: build.yml, refs: [main]}\n", True),
+            ("workflow_dispatch:\n  - {workflow: build.yml, refs: []}\n", False),
+        ],
+        ids=["absent", "empty", "listed", "malformed"],
+    )
+    def test_workflow_dispatch_section(self, tmp_path, section, ok):
+        _write_loadout_config(tmp_path, "roles:\n  builder:\n    - push\n" + section)
+        result = check_repo_loadout_schema(tmp_path)
+        assert result.ok is ok
+        assert result.resolved["unknown_sections"] == []
+        assert any(e.startswith("workflow_dispatch:") for e in result.resolved["errors"]) is not ok
+
     def test_repo_local_credentials_section_flagged(self, tmp_path):
         _write_loadout_config(
             tmp_path, "credentials:\n  token_provider_forgejo: command\n"

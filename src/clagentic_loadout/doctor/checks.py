@@ -231,6 +231,11 @@ from clagentic_loadout.transport.provider_config import (
     resolve_platform_provider,
     resolve_provider_kind_and_command,
 )
+from clagentic_loadout.workflow.allowlist import (
+    CONFIG_KEY as CONFIG_KEY_WORKFLOW_DISPATCH,
+    AllowlistError,
+    parse_allowlist,
+)
 from clagentic_loadout.wait.config import (
     InvalidScopedTestConfigError,
     load_scoped_test_patterns,
@@ -881,7 +886,7 @@ def check_attestation_source_configured(
 #: know how to validate," not to become a second registry those modules
 #: must keep in lockstep with (each validate step below imports its own
 #: loader directly; this tuple is documentation, not a coupling point).
-KNOWN_CONFIG_SECTIONS: tuple[str, ...] = ("wait", "roles", "merge")
+KNOWN_CONFIG_SECTIONS: tuple[str, ...] = ("wait", "roles", "merge", CONFIG_KEY_WORKFLOW_DISPATCH)
 
 
 @dataclass(frozen=True)
@@ -1164,6 +1169,12 @@ def check_repo_loadout_schema(
             # An unreadable file fails both keys alike; report it once.
             if message not in errors:
                 errors.append(message)
+
+    if CONFIG_KEY_WORKFLOW_DISPATCH in raw:
+        try:
+            parse_allowlist(raw[CONFIG_KEY_WORKFLOW_DISPATCH], str(config_path))
+        except AllowlistError as exc:
+            errors.append(f"workflow_dispatch: {exc}")
 
     errors.extend(gate_findings.errors)
     required_reviewer_roles = gate_findings.declared_roles
