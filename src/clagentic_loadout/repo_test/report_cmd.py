@@ -329,9 +329,9 @@ def _recorded_isolated_home(run: RunRecord) -> bool:
     return value is True
 
 
-def _recorded_env_overrides(run: RunRecord) -> list[str]:
-    """The names of the run's --env overrides (never values); none for an older record."""
-    value = run.result.get("env_overrides", run.provenance.get("env_overrides"))
+def _recorded_names(run: RunRecord, key: str) -> list[str]:
+    """The variable names recorded under *key* (never values); none for an older record."""
+    value = run.result.get(key, run.provenance.get(key))
     return [name for name in value if isinstance(name, str)] if isinstance(value, list) else []
 
 
@@ -360,7 +360,8 @@ def summary_of(run: RunRecord) -> dict[str, Any]:
         "commit_known": run.head_sha is not None,
         "timeout": run.provenance.get("timeout"),
         "isolated_home": _recorded_isolated_home(run),
-        "env_overrides": _recorded_env_overrides(run),
+        "env_overrides": _recorded_names(run, "env_overrides"),
+        "env_from_config": _recorded_names(run, "env_from_config"),
     }
     for key in ("stopped_by", "stopped_at"):
         # Optional: only a stopped run has them, so other records read as before.

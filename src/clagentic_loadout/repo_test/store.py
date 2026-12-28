@@ -67,7 +67,7 @@ REPORTS_DIR_ENV_VAR = "CLAGENTIC_LOADOUT_TEST_REPORTS_DIR"
 CONFIG_SECTION = "test"
 CONFIG_KEY_REPORTS_DIR = "reports_dir"
 #: Secret-key disposition of `test:` for `config show`.
-CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION, "reason": "a reports directory path only"},)
+CONFIG_SECRET_KEYS = ({"section": CONFIG_SECTION, "reason": "directory paths, limits and test variables; not for secrets"},)
 
 RUN_ID_RE = re.compile(r"^(\d{8}T\d{6}Z)-(\d{1,10})\Z")
 # A second run started in the same second by the same process takes the next

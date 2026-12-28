@@ -168,7 +168,8 @@ def _run_parser() -> argparse.ArgumentParser:
         metavar="NAME=VALUE",
         type=_env_override,
         help="Set NAME to VALUE for the test command; repeatable. NAME is upper-case letters, digits "
-        "and '_'; PATH, TMPDIR, HOME (use --isolated-home) and LD_* are refused. The run records "
+        "and '_'; PATH, TMPDIR, HOME (use --isolated-home) and LD_* are refused. It wins over the same "
+        "name in the user config key test.env, which sets variables without this option. The run records "
         "the names only, never the values. The values are not put in the arguments of any process the "
         "run starts, but they are in this command's own arguments while it runs, so do not use it for "
         "secrets.",

@@ -119,7 +119,7 @@ def resolve_scope_setting(
     return ScopeSetting()
 
 
-# The supervisor's own environment carries the values of --env overrides, not its
+# The supervisor's own environment carries the values of the run's variables, not its
 # command line, which also holds the job; the supervisor removes the variable from its
 # environment before it starts anything, so no child inherits it.
 _OVERRIDES_ENV_VAR = "CLAGENTIC_LOADOUT_TEST_ENV_OVERRIDES"
@@ -153,6 +153,7 @@ def _job_of(prepared: PreparedRun) -> str:
             # here: the caller may still be rewriting the provenance file.
             "recorded": {key: prepared.recorded.get(key) for key in ("head_sha", "dirty")},
             "isolated_home": prepared.isolated_home,
+            "env_from_config": list(prepared.env_from_config),
         }
     )
 
@@ -183,6 +184,7 @@ def _prepared_of(job: str, env_overrides: dict[str, str] | None = None) -> Prepa
         expect_head=data.get("expect_head"),
         isolated_home=bool(data.get("isolated_home")),
         env_overrides=tuple((env_overrides or {}).items()),
+        env_from_config=tuple(data.get("env_from_config") or ()),
         # The supervisor prints no summary, so it has the head and tree state only.
         recorded=data.get("recorded") or {},
     )
@@ -315,6 +317,7 @@ def start_detached(prepared: PreparedRun, scope: ScopeSetting | None = None) -> 
         "timeout": recorded.get("timeout"),
         "isolated_home": prepared.isolated_home,
         "env_overrides": [name for name, _ in prepared.env_overrides],
+        "env_from_config": list(prepared.env_from_config),
     }
 
 
