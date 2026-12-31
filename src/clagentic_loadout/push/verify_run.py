@@ -46,6 +46,7 @@ from clagentic_loadout.push.push_redaction import redact_then_bound
 from clagentic_loadout.push.verify_config import VerifyEntry
 from clagentic_loadout.repo_test.exits import EXIT_UNRUNNABLE
 from clagentic_loadout.verdict_record.record import VerdictRecord, utc_timestamp
+from clagentic_loadout.workfile.sweep import clear_ended
 
 #: Characters of each captured stream kept in a result. The TAIL is kept:
 #: the failing assertion or compiler error is at the end, not the start.
@@ -313,6 +314,7 @@ def run_verifications(
         if not swept and known is None and not is_gate_verb(entry.argv):
             swept = True
             line = scratch_sweep.sweep()
+            clear_ended()
             if line is not None:
                 print(f"push: {line}", file=sys.stderr, flush=True)
         result = known if known is not None else run_verify_entry(entry, cwd)

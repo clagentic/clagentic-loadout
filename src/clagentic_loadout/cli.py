@@ -203,6 +203,12 @@ def _rules_main(argv: list[str]) -> int:
     return rules_main(argv)
 
 
+def _workfile_main(argv: list[str]) -> int:
+    from clagentic_loadout.workfile.verb import main as workfile_main
+
+    return workfile_main(argv)
+
+
 def _unshipped_main(argv: list[str]) -> int:
     from clagentic_loadout.unshipped.verb import main as unshipped_main
 
@@ -319,6 +325,10 @@ _SIMPLE_VERBS: dict[str, tuple[str, Callable[[list[str]], int]]] = {
     "update": (
         "Install a release built from a source checkout via the verified venv switch.",
         _update_main,
+    ),
+    "workfile": (
+        "Keep a working file under a key until it ends (put, get, list, remove, sweep).",
+        _workfile_main,
     ),
     "unshipped": (
         "List finished work that has not reached its users (read-only).",

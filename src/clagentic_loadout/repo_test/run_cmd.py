@@ -66,6 +66,7 @@ from clagentic_loadout.review.policy_source import (
     read_repo_profile,
 )
 from clagentic_loadout.review.profile_verb import WorkingTreeReader
+from clagentic_loadout.workfile.sweep import clear_ended
 
 SCHEMA_VERSION = 1
 _FAILURE_LOG_LINES = 40
@@ -541,6 +542,7 @@ def finish_run(
     started = datetime.now(timezone.utc)
     # Before the command and outside its timeout; the sweep has a bound of its own.
     swept = scratch_sweep.sweep()
+    clear_ended()
     try:
         out = OutputDir.create(config_root)
     except SandboxUnavailable as exc:

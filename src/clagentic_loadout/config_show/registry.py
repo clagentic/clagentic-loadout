@@ -45,6 +45,7 @@ OWNER_MODULES: tuple[str, ...] = (
     "verdict_record.review_record",
     "verdict_record.store",
     "wait.config",
+    "workfile.config",
 )
 
 
