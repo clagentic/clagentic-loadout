@@ -87,7 +87,8 @@ def _record(entry: Entry) -> dict:
 
 
 def _column(text: str) -> str:
-    return text if text.isprintable() else json.dumps(text)
+    # A leading quote is quoted too, so no plain text reads as a quoted one.
+    return text if text.isprintable() and not text.startswith('"') else json.dumps(text)
 
 
 def _source(path: str, limit: int) -> bytes:

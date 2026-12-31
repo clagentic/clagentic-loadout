@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 
 from clagentic_loadout.workfile import config
@@ -21,7 +22,10 @@ def clear_ended() -> None:
     except Exception as exc:
         problem = str(exc) or type(exc).__name__
     if problem is not None:
-        print(f"{_NOT_CLEARED}: {' '.join(problem.split())}", file=sys.stderr, flush=True)
+        # A stderr that is closed, broken or absent leaves nowhere to say it.
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            sys.stderr.write(f"{_NOT_CLEARED}: {' '.join(problem.split())}\n")
+            sys.stderr.flush()
 
 
 __all__ = ["clear_ended"]

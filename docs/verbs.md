@@ -4755,7 +4755,13 @@ place, point it at one that may be written.
 **What is in the store.** `<dir>/<key>/<name>`, both percent-encoded. Each file
 starts with one header line that holds its put time and end; `get` returns the
 bytes after it. File timestamps play no part. An entry without that header is
-never listed, fetched or deleted. Keys that differ only in upper and lower case
+never listed, fetched or deleted, with one exception: the temp file a killed put
+leaves behind has no complete header and is deleted by the next clean-up.
+
+A stored file that may not be opened (its permissions were taken away) cannot be
+recognised. `list`, `get`, `remove` and the size limit treat it as not this
+verb's, a put onto its name is refused, and `sweep` names it as not cleared. It
+stays on disk, past its end too, until it can be read again. Keys that differ only in upper and lower case
 stay apart only on a case-sensitive file system.
 
 Exit codes: `0` OK, `1` usage error, `160` no such file or it has ended, `161`

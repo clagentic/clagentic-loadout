@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import io
 import json
@@ -92,11 +93,9 @@ def _assert_cleared(root: Path, ended: list[Path]) -> None:
 # -- what goes in comes out ----------------------------------------------------
 
 
-@pytest.mark.parametrize("data", [b"", b"text\n", bytes(range(256)) * 3, b"clagentic-workfile 1 1 1\n"])
-def test_another_process_gets_exactly_the_bytes_that_were_put(
-    tmp_path: Path, root: Path, data: bytes
-) -> None:
+def test_another_process_gets_exactly_the_bytes_that_were_put(tmp_path: Path, root: Path) -> None:
     env = {**os.environ, "PYTHONPATH": str(SRC), "HOME": str(tmp_path / "home")}
+    data = bytes(range(256)) * 3
 
     def call(*args: str, stdin: bytes = b"") -> bytes:
         argv = [sys.executable, "-m", "clagentic_loadout", "workfile", *args]
@@ -110,6 +109,18 @@ def test_another_process_gets_exactly_the_bytes_that_were_put(
     (entry,) = json.loads(call("list", "--json"))["files"]
     assert (entry["key"], entry["name"], entry["bytes"]) == ("k", "n", len(data))
     assert entry["ends"].endswith("Z") and entry["ends"] in call("list").decode()
+
+
+@pytest.mark.parametrize("data", [b"", b"text\n", b"clagentic-workfile 1 1 1\n"])
+def test_other_contents_come_back_as_they_were(
+    tmp_path: Path, root: Path, capsysbinary: pytest.CaptureFixture[bytes], data: bytes
+) -> None:
+    _put(tmp_path, "k", "n", data)
+    capsysbinary.readouterr()
+    assert _run("get", "k", "n") == 0
+    assert capsysbinary.readouterr().out == data
+    assert _run("list", "--json") == 0
+    assert json.loads(capsysbinary.readouterr().out)["files"][0]["bytes"] == len(data)
 
 
 def test_out_never_replaces_a_file(tmp_path: Path, root: Path) -> None:
@@ -152,7 +163,7 @@ def test_a_put_replaces_and_renews_and_a_failed_one_leaves_the_earlier_file(
     [
         ("a/b", "c/d"), ("..", ".."), (".", "."), (".lock", ".hidden"), ("../../up", "/abs"),
         ("with space", "tab\there"), ("Schlüssel", "naïve ✓"), ("-dash", "-x"),
-        ("a%2Fb", "%2E"), (LONGEST, LONGEST),
+        ("a%2Fb", "%2E"), ("a\tb", '"a\\tb"'), (LONGEST, LONGEST),
     ],
 )
 def test_any_text_comes_back_and_stays_inside_the_store(
@@ -164,6 +175,11 @@ def test_any_text_comes_back_and_stays_inside_the_store(
     assert sorted(_listed(capsys)) == sorted([(key, name, 1), ("a_b", "other", 4)])
     assert _run("get", "--", key, name) == 0
     assert capsys.readouterr().out == "v"
+    assert _run("list") == 0
+    rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
+    assert [len(row) for row in rows] == [4, 4]
+    (row,) = [row for row in rows if row[0] != "a_b"]
+    assert (row[0] == row[1]) == (key == name)
     assert os.listdir(root.parent) == ["store"]
     assert sorted(os.listdir(root)) == sorted([".lock", "a_b", store.encode(key, "key")])
     assert _run("remove", "--", key, name) == 0
@@ -292,16 +308,28 @@ def _through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: list[str]) -
         assert _run(*call) == exits.EXIT_OK
 
 
+@pytest.mark.parametrize("stderr", ["writable", "broken"])
 @pytest.mark.parametrize("call", [["test run"], ["push verification"]], ids=lambda call: call[0])
 def test_a_sweep_that_cannot_run_is_one_line_and_changes_no_result(
     tmp_path: Path, root: Path, capsys: pytest.CaptureFixture[str],
-    monkeypatch: pytest.MonkeyPatch, call: list[str]
+    monkeypatch: pytest.MonkeyPatch, call: list[str], stderr: str
 ) -> None:
     root.write_text("not a directory")
+    refused: list[str] = []
+    if stderr == "broken":
+        real = sys.stderr
+
+        def write(text: str) -> int:
+            if "workfile sweep" in text:
+                refused.append(text)
+                raise BrokenPipeError
+            return real.write(text)
+
+        monkeypatch.setattr(sys, "stderr", SimpleNamespace(write=write, flush=real.flush))
 
     _through(tmp_path, monkeypatch, call)
 
-    lines = [line for line in capsys.readouterr().err.splitlines() if "workfile sweep" in line]
+    lines = refused or [line for line in capsys.readouterr().err.splitlines() if "workfile sweep" in line]
     assert len(lines) == 1 and "were not cleared" in lines[0] and str(root) in lines[0]
 
 
@@ -344,6 +372,13 @@ def test_a_full_store_refuses_and_evicts_nothing(
     assert _listed(capsys) == [("big", "n", len(most))] and not (root / "k").exists()
 
     # A replacement counts its new size only, and an ended file counts nothing.
+    _put(tmp_path, "k", "s", b"12345")
+    capsys.readouterr()
+    assert _run("put", "k", _file(tmp_path, b"y" * 11), "--name", "s") == exits.EXIT_FULL
+    said = capsys.readouterr().err
+    assert f"in use {len(most) + 5} bytes (replacing the file would free 5)" in said
+    assert _run("remove", "k") == 0
+
     _put(tmp_path, "big", "n", most + b"y" * 10)
     _age(_stored(root, "big", "n"), 8, 7)
     _put(tmp_path, "k", "n", most)
@@ -389,9 +424,12 @@ def test_two_processes_at_once_stay_within_the_limit_and_lose_nothing(
 # -- what this verb did not write ----------------------------------------------
 
 
-@pytest.mark.parametrize("call", [["sweep"], ["remove", "k"], ["remove", "k", "foreign"]])
+@pytest.mark.parametrize(
+    "call", [["sweep"], ["remove", "k"], ["remove", "k", "foreign"], ["remove", "their-empty"]]
+)
 def test_foreign_entries_are_left_and_never_followed(
-    tmp_path: Path, root: Path, capsys: pytest.CaptureFixture[str], call: list[str]
+    tmp_path: Path, root: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, call: list[str]
 ) -> None:
     _put(tmp_path, "k", "n")
     outside = tmp_path / "outside"
@@ -401,23 +439,39 @@ def test_foreign_entries_are_left_and_never_followed(
     (root / "elsewhere" / "n").rename(outside / "ended")
     (root / "elsewhere").rmdir()
     foreign = [root / "k" / "foreign", root / "k" / "link", root / "k" / "dir", root / "linked",
-               root / "their-dir", root / "loose"]
+               root / "their-dir", root / "loose", root / "their-empty", root / "k" / "locked"]
     foreign[0].write_text("no header")
     foreign[1].symlink_to(outside / "ended")
     foreign[2].mkdir()
     foreign[3].symlink_to(outside)
     foreign[4].mkdir(mode=0o755)
     foreign[5].write_text("no header")
+    foreign[6].mkdir(mode=0o700)
+    foreign[7].write_bytes(b"clagentic-workfile 1 1 999999999999\nv")
+    real_open = os.open
 
-    assert _run(*call) == 0
+    def refuse(path: object, *args: object, **kwargs: object) -> int:
+        # As a user other than root meets a file without read permission.
+        if path == "locked":
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refuse)
+    capsys.readouterr()
+
+    assert _run(*call) == (exits.EXIT_STORE if call == ["sweep"] else 0)
+    assert "locked: Permission denied" in capsys.readouterr().err
 
     assert all(os.path.lexists(path) for path in foreign) and (outside / "ended").is_file()
     assert _listed(capsys) == ([("k", "n", 4)] if call != ["remove", "k"] else [])
-    for name in ("foreign", "link", "dir"):
+    for name in ("foreign", "link", "dir", "locked"):
         assert _run("get", "k", name) != 0
     assert _run("get", "linked", "ended") == exits.EXIT_NOT_FOUND
     assert _run("put", "k", _file(tmp_path, b"v"), "--name", "foreign") == exits.EXIT_STORE
     assert _run("put", "linked", _file(tmp_path, b"v"), "--name", "n") == exits.EXIT_STORE
+    assert _run("put", "k", _file(tmp_path, b"v"), "--name", "locked") == exits.EXIT_STORE
+    assert "was not written by this verb" in capsys.readouterr().err
+    _put(tmp_path, "k", "another")
     assert foreign[0].read_text() == "no header" and os.listdir(outside) == ["ended"]
 
 

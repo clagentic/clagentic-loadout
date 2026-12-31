@@ -109,14 +109,19 @@ def _directory(path: Path) -> Iterator[int]:
 
 
 @contextlib.contextmanager
-def _own_file(dir_fd: int, name: str) -> Iterator[tuple[int, int, int, int] | None]:
+def _own_file(
+    dir_fd: int, name: str, *, report_unreadable: bool = False
+) -> Iterator[tuple[int, int, int, int] | None]:
     """(descriptor past the header, put time, end, size of the caller's bytes) of
-    a file this verb wrote, or None for anything else and for nothing."""
+    a file this verb wrote, or None for anything else and for nothing. A file that
+    may not be opened cannot be recognised, so it is None too, unless
+    *report_unreadable* asks for the PermissionError."""
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     except OSError as exc:
         # A symlink, a socket, or gone meanwhile. Anything else is a real failure.
-        if exc.errno not in (errno.ELOOP, errno.ENOENT, errno.ENXIO):
+        unreadable = isinstance(exc, PermissionError) and not report_unreadable
+        if not unreadable and exc.errno not in (errno.ELOOP, errno.ENOENT, errno.ENXIO):
             raise
         yield None
         return
@@ -274,9 +279,10 @@ class Store:
 
     def _refuse_overfull(self, key: str, name: str, size: int) -> None:
         live = self.entries()
-        used = sum(e.size for e in live if (e.key, e.name) != (key, name))
+        used = sum(e.size for e in live)
+        freed = sum(e.size for e in live if (e.key, e.name) == (key, name))
         limit = self.settings.max_total_bytes
-        if used + size <= limit:
+        if used - freed + size <= limit:
             return
         by_key: Counter[str] = Counter()
         for entry in live:
@@ -285,7 +291,8 @@ class Store:
         what = "the file is larger than the limit" if size > limit else f"{size} bytes do not fit"
         raise FullError(
             f"{what}; nothing was written. Limit {CONFIG_SECTION}.{KEY_MAX_TOTAL_MB} = "
-            f"{self.settings.max_total_mb} ({limit} bytes), in use {used} bytes, "
+            f"{self.settings.max_total_mb} ({limit} bytes), in use {used} bytes"
+            f"{f' (replacing the file would free {freed})' if freed else ''}, "
             f"largest keys: {largest or 'none'}"
         )
 
@@ -310,7 +317,8 @@ class Store:
                             if own is not None:
                                 os.unlink(file_name, dir_fd=fd)
                                 removed += 1
-                self._drop_if_empty(directory)
+                if removed:
+                    self._drop_if_empty(directory)
         except OSError as exc:
             raise self._unusable(exc) from exc
         return removed
@@ -330,6 +338,7 @@ class Store:
         removed, failed = 0, []
         for _key, dir_name in self._key_dirs():
             directory = self.root / dir_name
+            before = removed
             try:
                 with _directory(directory) as fd:
                     for file_name in os.listdir(fd):
@@ -337,7 +346,9 @@ class Store:
                             removed += self._sweep_file(fd, file_name)
                         except OSError as exc:
                             failed.append(f"{directory / file_name}: {exc.strerror}")
-                self._drop_if_empty(directory)
+                # An empty directory nothing was taken from may be somebody else's.
+                if removed > before:
+                    self._drop_if_empty(directory)
             except OSError as exc:
                 failed.append(f"{directory}: {exc.strerror}")
         return SweepResult(removed, tuple(failed))
@@ -352,7 +363,7 @@ class Store:
         elif _decoded(file_name) is None:
             return 0
         else:
-            with _own_file(fd, file_name) as own:
+            with _own_file(fd, file_name, report_unreadable=True) as own:
                 if own is None or not self._ended(own[1], own[2]):
                     return 0
         os.unlink(file_name, dir_fd=fd)
