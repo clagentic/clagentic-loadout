@@ -4678,6 +4678,90 @@ malformed or the file cannot be read, `153` the origin is not a readable
 attested identity, `156` forbidden (403; the message names the role), `157` any
 other host answer or none.
 
+### `clagentic-loadout workfile` — working files that end by themselves
+
+`clagentic_loadout.workfile.verb`; the umbrella form only. A working file kept
+under a key, so that any process of the same user on the host can replace, fetch
+and list it by key and name. It is not a record: what has to last belongs
+somewhere else.
+
+**Do not put secrets in it.** The files are not encrypted. Directories are
+created `0700` and files `0600`.
+
+```
+clagentic-loadout workfile put KEY FILE [--name NAME] [--days N]
+clagentic-loadout workfile get KEY NAME [--out NEWFILE]
+clagentic-loadout workfile list [KEY] [--json]
+clagentic-loadout workfile remove KEY [NAME]
+clagentic-loadout workfile sweep
+```
+
+`KEY` and `NAME` are any text; an empty one, or one longer than 217 bytes once
+percent-encoded, is a usage error. One that starts with `-` goes after `--`.
+`NAME` defaults to the file name of `FILE`; `FILE` `-` reads standard input and
+needs `--name`. A put under the same key and name replaces the file and starts
+its life anew; a failed put leaves the earlier file whole. `get` writes the bytes
+to standard output, or to a new file with `--out`. `put` and `remove` print one
+JSON line; `list --json` prints `{"files": [{"key", "name", "bytes", "ends"}]}`,
+`ends` in UTC.
+
+**Life.** A file lives `--days` days, `default_days` without it, `max_days` at
+most. There is no value that means for ever. It ends at its own end or at its
+put time plus the `max_days` now in force, whichever is first, so lowering
+`max_days` also shortens files already kept. An ended file is never fetched or
+listed.
+
+**Clean-up.** Every `workfile` call deletes ended files and emptied key
+directories first, and so does every `test run` and every `push` that reaches its
+scratch sweep. A clean-up that fails there says so on one line of standard error
+and changes nothing else. Without a timer, an ended file on a host where nobody
+calls loadout keeps its bytes on disk until the next call. For a fixed time, have
+a timer run `workfile sweep`; loadout installs none. An example with systemd:
+
+```ini
+# clagentic-loadout-workfile.service
+[Service]
+Type=oneshot
+ExecStart=clagentic-loadout workfile sweep
+SyslogIdentifier=clagentic-loadout
+
+# clagentic-loadout-workfile.timer
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+**Size.** All live files together stay within `max_total_mb`. A put that does
+not fit writes nothing and deletes no live file; the message gives the limit, the
+size in use and the largest keys. A replaced file counts with its new size only.
+
+**Settings**, in the user-level config file:
+
+```yaml
+workfiles:
+  dir: /path/to/store      # default: state/workfiles under the user config directory
+  default_days: 7
+  max_days: 30
+  max_total_mb: 100        # 1 MB = 1048576 bytes
+```
+
+`CLAGENTIC_LOADOUT_WORKFILES_DIR` overrides `dir`; either must be an absolute
+path. In a session whose shell sandbox does not allow writing to the default
+place, point it at one that may be written.
+
+**What is in the store.** `<dir>/<key>/<name>`, both percent-encoded. Each file
+starts with one header line that holds its put time and end; `get` returns the
+bytes after it. File timestamps play no part. An entry without that header is
+never listed, fetched or deleted. Keys that differ only in upper and lower case
+stay apart only on a case-sensitive file system.
+
+Exit codes: `0` OK, `1` usage error, `160` no such file or it has ended, `161`
+the file does not fit, `162` the store cannot be used, `163` the config file or
+its `workfiles` section is invalid, `164` the `--out` file could not be created.
+
 ### `loadout-post-merge` — standalone post-merge re-run for an already-merged PR
 
 `clagentic_loadout.merge.post_merge_verb`. Closes a gap `loadout-merge`
