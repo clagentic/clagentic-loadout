@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 from _install_support import CHECKOUT, installable_source
 from test_install_script import _run as run_install_sh  # noqa: F401  (shared installer runner)
-from test_install_script import shared_venv_data_dir  # noqa: F401  (fixture)
 
 from clagentic_loadout.repo_test import exits
 from clagentic_loadout.repo_test.permission import (
@@ -150,7 +149,7 @@ def test_the_help_lists_only_run_and_report(capsys: pytest.CaptureFixture[str]) 
     assert "  report " in help_text
 
 
-def _install(tmp_path: Path, data_dir: Path, *extra: str) -> tuple[int, Path]:
+def _install(tmp_path: Path, *extra: str) -> tuple[int, Path]:
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     env = {**os.environ, "HOME": str(home)}
@@ -159,7 +158,7 @@ def _install(tmp_path: Path, data_dir: Path, *extra: str) -> tuple[int, Path]:
     result = run_install_sh(
         "--installer", "venv",
         "--source", str(installable_source()),
-        "--data-dir", str(data_dir),
+        "--data-dir", str(tmp_path / "data"),
         "--bin-dir", str(tmp_path / "bin"),
         "--skills-dir", str(tmp_path / "skills"),
         "--no-seed-config",
@@ -170,30 +169,32 @@ def _install(tmp_path: Path, data_dir: Path, *extra: str) -> tuple[int, Path]:
     return result.returncode, home
 
 
-def test_installer_does_not_touch_permissions_by_default(tmp_path: Path, shared_venv_data_dir: Path) -> None:  # noqa: F811
-    _, home = _install(tmp_path, shared_venv_data_dir)
+@pytest.mark.usefixtures("stand_in_install")
+def test_installer_does_not_touch_permissions_by_default(tmp_path: Path) -> None:
+    _, home = _install(tmp_path)
 
     assert not (home / ".claude").exists()
 
 
-def test_installer_registers_the_rule_only_when_asked(tmp_path: Path, shared_venv_data_dir: Path) -> None:  # noqa: F811
+def test_installer_registers_the_rule_only_when_asked(tmp_path: Path) -> None:
     settings = tmp_path / "chosen" / "settings.json"
     settings.parent.mkdir()
     settings.write_text(json.dumps({"permissions": {"allow": ["Bash(ls *)"]}}))
 
-    _install(tmp_path, shared_venv_data_dir, "--register-test-report-permission", "--claude-settings-file", str(settings))
+    _install(tmp_path, "--register-test-report-permission", "--claude-settings-file", str(settings))
 
     assert json.loads(settings.read_text()) == {"permissions": {"allow": ["Bash(ls *)", REPORT_RULE]}}
     assert not (tmp_path / "home" / ".claude").exists()
 
 
-def test_installer_registration_is_idempotent(tmp_path: Path, shared_venv_data_dir: Path) -> None:  # noqa: F811
+@pytest.mark.usefixtures("stand_in_install")
+def test_installer_registration_is_idempotent(tmp_path: Path) -> None:
     settings = tmp_path / "settings.json"
     flags = ("--register-test-report-permission", "--claude-settings-file", str(settings))
 
-    _install(tmp_path, shared_venv_data_dir, *flags)
+    _install(tmp_path, *flags)
     first = settings.read_bytes()
-    _install(tmp_path, shared_venv_data_dir, *flags)
+    _install(tmp_path, *flags)
 
     assert settings.read_bytes() == first
     assert json.loads(first)["permissions"]["allow"] == [REPORT_RULE]
@@ -260,15 +261,14 @@ def test_a_wrapper_without_an_exec_line_yields_nothing_so_the_installer_fails_cl
     assert _interpreter_of(script) == ""
 
 
-def test_installer_registers_the_rule_when_the_install_path_contains_a_space(
-    tmp_path: Path, shared_venv_data_dir: Path  # noqa: F811
-) -> None:
+def test_installer_registers_the_rule_when_the_install_path_contains_a_space(tmp_path: Path) -> None:
     settings = tmp_path / "settings.json"
-    # A symlink to the shared data dir gives the installer a spaced path while the
-    # fixture's lock still serialises the in-tree pip build across workers.
+    # A real install: the point is the wrapper pip itself writes for a spaced path.
     spaced = tmp_path / "data dir"
-    spaced.symlink_to(shared_venv_data_dir)
 
-    _install(tmp_path, spaced, "--register-test-report-permission", "--claude-settings-file", str(settings))
+    _install(
+        tmp_path, "--data-dir", str(spaced),
+        "--register-test-report-permission", "--claude-settings-file", str(settings),
+    )
 
     assert json.loads(settings.read_text()) == {"permissions": {"allow": [REPORT_RULE]}}

@@ -79,6 +79,74 @@ def installable_source() -> Path:
     return copy_tracked(CHECKOUT, root / "checkout")
 
 
+# The python3 an installer under test finds first on PATH. Only `-m venv DIR` is
+# answered here; every other call goes to the real interpreter.
+_STAND_IN_PYTHON = """#!/bin/sh
+if [ "$1" = -m ] && [ "$2" = venv ]; then
+    mkdir -p "$3/bin" && cp "{parts}/python3" "{parts}/pip" "$3/bin/"
+    exit
+fi
+exec "{real}" "$@"
+"""
+
+# The interpreter of a stand-in release: its console scripts and the installer's
+# completeness checks succeed, the permission-rule helper runs for real from the
+# source that was "installed", and any other call fails loudly.
+_STAND_IN_RELEASE_PYTHON = """#!/bin/sh
+case "$*" in
+    "-I -m pip check") exit 0 ;;
+    "-I -m clagentic_loadout._install_check") exit 0 ;;
+    "-m clagentic_loadout.repo_test.permission"*)
+        PYTHONPATH="$(cat "$(dirname "$0")/../stand-in-source")/src" exec "{real}" "$@" ;;
+    /*) exit 0 ;;
+esac
+echo "stand-in release python: unexpected call: $*" >&2
+exit 97
+"""
+
+# Writes the source's declared console scripts, in the wrapper form pip uses, and
+# builds and fetches nothing.
+_STAND_IN_PIP = """#!/bin/sh
+bin="$(dirname "$0")"
+for source in "$@"; do :; done
+if [ "$1" != install ] || [ ! -f "$source/pyproject.toml" ]; then
+    echo "stand-in pip: unexpected call: $*" >&2
+    exit 97
+fi
+printf '%s' "$source" > "$bin/../stand-in-source"
+sed -n '/^\\[project\\.scripts\\]/,/^\\[build-system\\]/s/^\\([A-Za-z0-9_-]*\\)[ \\t]*=.*/\\1/p' \\
+    "$source/pyproject.toml" |
+while read -r name; do
+    cat > "$bin/$name" <<SCRIPT
+#!/bin/sh
+'\'\'exec' "$bin/python3" "\\$0" "\\$@"
+' '\'\'
+SCRIPT
+    chmod 755 "$bin/$name"
+done
+"""
+
+
+def stand_in_builder(root: Path) -> Path:
+    """Write under *root* a stand-in for the environment builder and pip, and
+    return the directory to put first on PATH. A venv-tier install run with it goes
+    through the installer script whole (release directory, verification, switch,
+    links, skills, config) while no package is built or fetched."""
+    real = shutil.which("python3")
+    assert real, "no python3 on PATH to back the stand-in"
+    bin_dir, parts = root / "bin", root / "release"
+    bin_dir.mkdir()
+    parts.mkdir()
+    for path, template in (
+        (bin_dir / "python3", _STAND_IN_PYTHON),
+        (parts / "python3", _STAND_IN_RELEASE_PYTHON),
+        (parts / "pip", _STAND_IN_PIP),
+    ):
+        path.write_text(template.replace("{parts}", str(parts)).replace("{real}", real))
+        path.chmod(0o755)
+    return bin_dir
+
+
 def git_source(tmp_path: Path, name: str) -> Path:
     """A source copy committed as a clean git work tree, so release ids are
     sha-based and independent of the live checkout's state."""

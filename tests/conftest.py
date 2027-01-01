@@ -897,6 +897,21 @@ def processes_ended(request, tmp_path):
             )
 
 
+@pytest.fixture(scope="session")
+def _stand_in_builder_dir(tmp_path_factory):
+    from _install_support import stand_in_builder
+
+    return stand_in_builder(tmp_path_factory.mktemp("stand-in-builder"))
+
+
+@pytest.fixture
+def stand_in_install(monkeypatch, _stand_in_builder_dir):
+    """For a test about what the installer writes beside the release: installs run
+    the installer script with a stand-in for pip and the environment builder
+    (_install_support.stand_in_builder), so nothing is built or fetched."""
+    monkeypatch.setenv("PATH", f"{_stand_in_builder_dir}{os.pathsep}{os.environ['PATH']}")
+
+
 @pytest.fixture
 def scratch_tmp(tmp_path, monkeypatch):
     """A per-test directory standing in for the per-process TMPDIR, so tests can

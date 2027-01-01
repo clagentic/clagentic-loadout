@@ -141,6 +141,7 @@ def test_ac3_no_source_refuses_before_any_write(host: _Host, capsys) -> None:
     assert host.snapshot() == []
 
 
+@pytest.mark.usefixtures("stand_in_install")
 def test_configured_source_is_used(host: _Host, tmp_path: Path, capsys) -> None:
     src = git_source(tmp_path, "src-cfg")
     (host.config / "config.yaml").write_text(f"update:\n  source: '{src}'\n")
@@ -152,6 +153,7 @@ def test_configured_source_is_used(host: _Host, tmp_path: Path, capsys) -> None:
     assert host.live() == _head(src)
 
 
+@pytest.mark.usefixtures("stand_in_install")
 def test_ac4_dry_run_changes_nothing(host: _Host, tmp_path: Path, capsys) -> None:
     src_a = git_source(tmp_path, "src-a")
     assert host.run(capsys, source=src_a)[0] == EXIT_OK
@@ -170,6 +172,7 @@ def test_ac4_dry_run_changes_nothing(host: _Host, tmp_path: Path, capsys) -> Non
     assert host.live() == _head(src_a)
 
 
+@pytest.mark.usefixtures("stand_in_install")
 def test_ac5_same_release_is_nothing_to_switch(host: _Host, tmp_path: Path, capsys) -> None:
     src = git_source(tmp_path, "src-a")
     assert host.run(capsys, source=src)[0] == EXIT_OK
@@ -268,6 +271,7 @@ def test_channel_install_over_a_real_directory_fails_and_leaves_it(
     assert host.live() is None and host.releases() == []
 
 
+@pytest.mark.usefixtures("stand_in_install")
 def test_promoting_an_older_commit_switches_and_says_so(host: _Host, tmp_path: Path, capsys) -> None:
     src = git_source(tmp_path, "src-old")
     older = _head(src)
@@ -295,6 +299,7 @@ def test_blank_channel_flag_is_a_usage_error(host: _Host, tmp_path: Path, capsys
     assert host.snapshot() == []
 
 
+@pytest.mark.usefixtures("stand_in_install")
 def test_promotion_proceeds_and_says_order_unknown_when_git_cannot_run(
     host: _Host, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -319,6 +324,7 @@ def test_promotion_proceeds_and_says_order_unknown_when_git_cannot_run(
     assert result["commit_order"] == "unknown"
 
 
+@pytest.mark.usefixtures("stand_in_install")
 def test_configured_channel_and_force_flag(host: _Host, tmp_path: Path, capsys) -> None:
     src = git_source(tmp_path, "src-cfg-chan")
     (host.config / "config.yaml").write_text("update:\n  channel: candidate\n")
