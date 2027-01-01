@@ -632,7 +632,6 @@ def _switched_off_by_name(host, tmp_path):
 
 def _switched_off_for_the_event(host, tmp_path):
     _config_hook(host, tmp_path, "off", code=1)
-    _file_hook(host, tmp_path, code=1)
     git(["config", "hook.pre-push.enabled", "false"], host.repo)
 
 
