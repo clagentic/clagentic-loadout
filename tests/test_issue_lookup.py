@@ -408,6 +408,8 @@ def test_merge(lookup, capsys, platform, name, body, argv, plan, exit_code, afte
     assert len(lookup.calls()) == lookups
     assert text in said
     assert "two words" not in "".join(host.comments) and "HIDDEN-ARGUMENT" not in said
+    if "--issue-task" in argv:
+        assert "WI-7" not in host.body + "".join(host.comments)
     if name == "off":
         assert "closing link" not in said and "Issue" not in said
     if name.startswith("by-hand"):
