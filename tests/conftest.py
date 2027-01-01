@@ -508,6 +508,18 @@ def _isolate_verdict_records_root(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_workfiles_root(monkeypatch, tmp_path):
+    """Autouse repo-wide: the host's own working files store is never reached,
+    by a test or by a process a test starts. A sibling of tmp_path for the
+    reason the verdict records root is one. A test of the default location or
+    of the configured one deletes the variable, which wins."""
+    monkeypatch.setenv(
+        "CLAGENTIC_LOADOUT_WORKFILES_DIR",
+        str(tmp_path.parent / f"{tmp_path.name}-workfiles"),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _isolate_review_records_root(monkeypatch, tmp_path):
     """Autouse repo-wide: review records are written and read in a directory of
     the test's own, never the host's, and a sibling of tmp_path for the reason the

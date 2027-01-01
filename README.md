@@ -81,6 +81,10 @@ Landed today (see [docs/verbs.md](docs/verbs.md) for the full description of eac
 - **`branches`** — every branch of one repository with what may become of it: merged,
   closed without a merge, or kept with its reason. Deletes only with `--delete`. See
   [docs/verbs.md](docs/verbs.md#clagentic-loadout-branches--the-branches-of-merged-or-closed-pull-requests).
+- **`workfile`** — a working file under a key, replaced under the same name, fetched and
+  listed by any process of the same user, and gone by itself when its life ends. Not for
+  secrets. `clagentic-loadout workfile` only. See
+  [docs/verbs.md](docs/verbs.md#clagentic-loadout-workfile--working-files-that-end-by-themselves).
 - **`doctor`** — the deployment-conformance check suite: a read-only, safe-to-repeat verb
   (including in CI) that verifies credentials, attestation-source, builder-identity, and
   repo-schema configuration are actually wired up correctly. This is the integrator's
