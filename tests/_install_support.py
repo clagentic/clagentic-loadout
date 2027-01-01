@@ -96,6 +96,7 @@ exec "{real}" "$@"
 # source that was "installed", and any other call fails loudly.
 _STAND_IN_RELEASE_PYTHON = """#!/bin/sh
 case "$*" in
+    "-c "*) exit 1 ;;  # the help check with one load: no answer, so script by script
     "-I -m pip check") exit 0 ;;
     "-I -m clagentic_loadout._install_check") exit 0 ;;
     "-m clagentic_loadout.repo_test.permission"*)
@@ -147,6 +148,16 @@ def stand_in_builder(root: Path) -> Path:
         path.write_text(template.replace("{parts}", str(parts)).replace("{real}", real))
         path.chmod(0o755)
     return bin_dir
+
+
+def installer_functions(*names: str) -> str:
+    """The shell functions *names* of scripts/install.sh, verbatim."""
+    lines = (CHECKOUT / "scripts" / "install.sh").read_text().splitlines()
+    found = []
+    for name in names:
+        start = lines.index(f"{name}() {{")
+        found.extend(lines[start : lines.index("}", start) + 1])
+    return "\n".join(found)
 
 
 def _build_requirements(pyproject: Path) -> list[str]:

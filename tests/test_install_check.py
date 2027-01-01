@@ -4,16 +4,22 @@ Unit rows run the check against a synthetic installed distribution built under
 tmp_path, so the declared-dependency list is read from real distribution
 metadata. The entry point rows go through the umbrella main(); the rows that run
 the installed binary against a real release are in test_install_atomic_venv.py.
+
+The last table is the installer's ``--help`` check of the console scripts,
+driven through the shell function of scripts/install.sh that calls it.
 """
 
 from __future__ import annotations
 
 import importlib.metadata as metadata
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from _install_support import CHECKOUT, installer_functions
 
 from clagentic_loadout import _install_check
 from clagentic_loadout.cli import EXIT_UMBRELLA_USAGE, main as umbrella_main
@@ -162,3 +168,46 @@ def test_entry_point_rejects_unknown_option(capsys) -> None:
 
     assert rc == EXIT_UMBRELLA_USAGE
     assert "--bogus" in capsys.readouterr().err
+
+
+_PY = f"#!{sys.executable}\n"
+_MARK = "import json, sys\n"
+
+#: id, script bodies in the order they are checked (each with its first line),
+#: whether every one of them answered.
+_HELP_ROWS = [
+    ("all-answer", [
+        _PY + "import sys\nif __name__ == '__main__':\n    sys.exit(sys.argv[1:] != ['--help'])\n",
+        _PY + "print('usage')\n",
+        "#!/bin/sh\nexit 0\n",
+    ], True),
+    ("exit-code", [_PY + "raise SystemExit(3)\n"], False),
+    ("raises", [_PY + "raise ValueError('boom')\n"], False),
+    ("import-fails", [_PY + "import not_a_real_module_xyz\n"], False),
+    ("prints-then-fails-late", [_PY + "import time\nprint('usage', flush=True)\ntime.sleep(1)\nraise SystemExit(1)\n"], False),
+    ("another-interpreter-fails", ["#!/bin/sh\nexit 1\n"], False),
+    ("a-script-cannot-change-the-next", [
+        _PY + _MARK + "json.left_behind = 1\n",
+        _PY + _MARK + "sys.exit(hasattr(json, 'left_behind'))\n",
+    ], True),
+]
+
+
+@pytest.mark.parametrize(
+    "bodies,answered", [row[1:] for row in _HELP_ROWS], ids=[row[0] for row in _HELP_ROWS]
+)
+def test_help_of_every_script_with_one_load(tmp_path: Path, bodies: list[str], answered: bool) -> None:
+    scripts = []
+    for number, body in enumerate(bodies):
+        script = tmp_path / f"script-{number}"
+        script.write_text(body)
+        script.chmod(0o755)
+        scripts.append(str(script))
+
+    done = subprocess.run(
+        ["/bin/sh", "-c", installer_functions("_scripts_answer_help") + '\n_scripts_answer_help "$@"',
+         "sh", sys.executable, *scripts],
+        env={**os.environ, "PYTHONPATH": str(CHECKOUT / "src")},
+    )
+
+    assert done.returncode == (0 if answered else 1)

@@ -28,7 +28,7 @@ from test_install_script import (
 )
 
 from _install_support import git_source as _git_source
-from _install_support import installable_source
+from _install_support import installable_source, installer_functions
 from _install_support import source_copy as _source_copy
 
 class _Layout:
@@ -345,6 +345,55 @@ def test_missing_declared_script_fails_verification_and_release_is_rebuilt(
     assert release_2 != release_1
     assert (layout.data / "venvs" / release_2 / "bin" / "loadout-merge").is_file()
     layout.assert_bin_links_work()
+
+
+def _verify(release: Path, call: str) -> subprocess.CompletedProcess[str]:
+    """Run the installer's own verification shell on *release*."""
+    names = sorted(
+        line.split("=")[0].strip()
+        for line in (CHECKOUT / "pyproject.toml").read_text().split("[project.scripts]")[1]
+        .split("[build-system]")[0].splitlines()
+        if "=" in line
+    )
+    body = installer_functions("_scripts_answer_help", "_verify_release")
+    return subprocess.run(
+        ["/bin/sh", "-c",
+         f'PROG=install.sh; SCRIPT_NAMES="{" ".join(names)}"; SCRIPT_NAMES_DECLARED=1\n'
+         f'{body}\n{call}', "sh", str(release)],
+        capture_output=True, text=True,
+    )
+
+
+def test_a_script_that_fails_is_named_and_an_older_release_is_checked_one_by_one(
+    tmp_path: Path, offline_packages: None
+) -> None:
+    layout = _Layout(tmp_path)
+    src = _git_source(tmp_path, "src-verify")
+    assert layout.install(src).returncode == 0
+    broken = layout.data / "venvs" / layout.live_release()
+    with next(broken.glob("lib/python*/site-packages/clagentic_loadout/transcript/verb.py")).open("a") as module:
+        module.write("raise RuntimeError('broken script module')\n")
+
+    second = layout.install(src)
+
+    assert second.returncode == 0, second.stderr
+    assert f"verification failed: {broken}/bin/loadout-transcript --help did not exit 0." in second.stderr
+    release = layout.data / "venvs" / layout.live_release()
+    assert release != broken
+
+    answer = '_scripts_answer_help "$1/bin/python3" "$1"/bin/loadout-*'
+    assert _verify(release, answer).returncode == 0, "the check with one load gave no answer"
+    # A release from before that check: no answer, and verified script by script.
+    check = next(release.glob("lib/python*/site-packages/clagentic_loadout/_install_check.py"))
+    check.write_text(check.read_text().replace("def help_scripts(", "def absent("))
+    assert _verify(release, answer).returncode == 1
+    older = _verify(release, '_verify_release "$1"')
+    assert older.returncode == 0, older.stderr
+
+    (release / "bin" / "loadout-merge").chmod(0o644)
+    refused = _verify(release, '_verify_release "$1"')
+    assert refused.returncode == 1
+    assert f"declared script {release}/bin/loadout-merge is missing." in refused.stderr
 
 
 def _check_install(layout: _Layout, *flags: str) -> subprocess.CompletedProcess[str]:

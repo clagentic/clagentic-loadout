@@ -977,6 +977,26 @@ _release_id() {
     echo "$_rid"
 }
 
+# 0 when the release's own check (interpreter $1) ran every script given after it
+# with --help, loading their shared code once, and all ended with 0. Anything else
+# is no answer -- a failing script, a release older than that check -- and the
+# caller starts the scripts one by one, which names the one that fails. sys.path[0]
+# is set as for a script in that bin dir, so nothing in the working directory is
+# imported.
+_scripts_answer_help() {
+    _sah_py="$1"
+    shift
+    [ -x "$_sah_py" ] && [ "$#" -gt 0 ] || return 1
+    _sah_out="$("$_sah_py" -c 'import os, sys
+sys.path[0] = os.path.dirname(sys.argv[1])
+from clagentic_loadout._install_check import help_scripts
+sys.exit(help_scripts(sys.argv[1:]))' "$@" 2>/dev/null)" || return 1
+    case "$_sah_out" in
+        *all-scripts-answered-help) return 0 ;;
+    esac
+    return 1
+}
+
 # 0 when every console script in the venv dir $1 exits 0 on --help and the
 # release is a complete install (pip check, every declared dependency and every
 # module import in its interpreter; see clagentic_loadout/_install_check.py). When
@@ -987,22 +1007,37 @@ _release_id() {
 # argument) and it still imports the whole entry-point module chain.
 _verify_release() {
     _vdir="$1"
-    _seen=0
+    _vpy="$_vdir/bin/python3"
+    if [ ! -x "$_vpy" ]; then
+        _vpy="$_vdir/bin/python"
+    fi
+    # The scripts up to the first missing declared one, as positional parameters
+    # so that a path holding spaces stays one.
+    _missing=""
+    set --
     for _vname in $SCRIPT_NAMES; do
         if [ ! -x "$_vdir/bin/$_vname" ]; then
             if [ "$SCRIPT_NAMES_DECLARED" -eq 1 ]; then
-                echo "$PROG: verification failed: declared script $_vdir/bin/$_vname is missing." >&2
-                return 1
+                _missing="$_vdir/bin/$_vname"
+                break
             fi
             continue
         fi
-        _seen=$((_seen + 1))
-        if ! "$_vdir/bin/$_vname" --help >/dev/null 2>&1; then
-            echo "$PROG: verification failed: $_vdir/bin/$_vname --help did not exit 0." >&2
-            return 1
-        fi
+        set -- "$@" "$_vdir/bin/$_vname"
     done
-    if [ "$_seen" -eq 0 ]; then
+    if ! _scripts_answer_help "$_vpy" "$@"; then
+        for _vscript in "$@"; do
+            if ! "$_vscript" --help >/dev/null 2>&1; then
+                echo "$PROG: verification failed: $_vscript --help did not exit 0." >&2
+                return 1
+            fi
+        done
+    fi
+    if [ -n "$_missing" ]; then
+        echo "$PROG: verification failed: declared script $_missing is missing." >&2
+        return 1
+    fi
+    if [ "$#" -eq 0 ]; then
         echo "$PROG: verification failed: no console script from [$SCRIPT_NAMES] found in $_vdir/bin." >&2
         return 1
     fi
@@ -1010,10 +1045,6 @@ _verify_release() {
     # validator loads on first use), so a release missing one passes the loop
     # above. Check the declared dependencies and every module in the release's
     # own interpreter; -I keeps the caller's environment out of the check.
-    _vpy="$_vdir/bin/python3"
-    if [ ! -x "$_vpy" ]; then
-        _vpy="$_vdir/bin/python"
-    fi
     if [ ! -x "$_vpy" ]; then
         echo "$PROG: verification failed: no interpreter in $_vdir/bin." >&2
         return 1
