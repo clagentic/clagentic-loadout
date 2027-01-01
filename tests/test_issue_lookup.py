@@ -318,7 +318,7 @@ def test_a_repositorys_own_section_is_warned_about_and_never_run(
 
     err = capsys.readouterr().err
     assert code == 0, err
-    assert "only the user-level config is read" in err
+    assert "only the user-level config is." in err
     assert not lookup.calls() and host.body == "What changed."
 
 
@@ -408,7 +408,7 @@ def test_merge(lookup, capsys, platform, name, body, argv, plan, exit_code, afte
     assert len(lookup.calls()) == lookups
     assert text in said
     assert "two words" not in "".join(host.comments) and "HIDDEN-ARGUMENT" not in said
-    if "--issue-task" in argv:
+    if "WI-7" in argv:
         assert "WI-7" not in host.body + "".join(host.comments)
     if name == "off":
         assert "closing link" not in said and "Issue" not in said

@@ -135,8 +135,6 @@ ALLOWLIST = {
         "multiline trailer scan over a commit message, $ is a line end",
     ("release/detector.py", r"(?im)^\s*task:\s*(\S+)\s*$"):
         "multiline trailer scan over a commit message, $ is a line end",
-    ("release/dispatch.py", r"(?im)^\s*closes\s+#(\d+)\s*$"):
-        "multiline trailer scan over a commit message, $ is a line end",
     ("release/dispatch.py", r"(?im)^\s*task:\s*(\S+)\s*$"):
         "multiline trailer scan over a commit message, $ is a line end",
     ("review/chunking.py", r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$"):
