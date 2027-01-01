@@ -88,8 +88,8 @@ Types that trigger a release:
   commit body, signals a breaking change — normally a major bump, or (while this project
   is still in `0.x`) a minor bump instead.
 
-Types that are valid but release nothing: `build`, `chore`, `ci`, `docs`, `style`,
-`refactor`, `test`.
+Types that are valid but release nothing: `build`, `chore`, `ci`, `docs`, `refactor`,
+`test`.
 
 A commit subject that does not conform is **silently ignored** by the release
 tooling — it produces no release and no error. Following the convention is what makes a
