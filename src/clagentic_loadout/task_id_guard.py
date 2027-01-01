@@ -45,7 +45,7 @@ field/value/config key, the caller refuses).
 
 WHAT IS EXEMPT, ALWAYS, REGARDLESS OF MODE:
   - The PR body's `Task: <id>` trailer (push.issue_link.normalize_task_trailer
-    / release.dispatch._TASK_TRAILER_RE grammar) — this module never inspects
+    / push.issue_link.parse_task_trailer grammar) — this module never inspects
     a PR body at all; only a title or a commit SUBJECT (first line) is ever
     checked. The trailer is the sanctioned, provenance-carrying home for a
     task id (CLAUDE.md rule 8) and is out of scope for this guard by

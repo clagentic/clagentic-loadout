@@ -6,6 +6,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -96,3 +97,25 @@ def test_a_refused_sweep_still_kills_the_leaders_group_before_returning_false(
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def test_a_child_left_holding_the_output_does_not_hold_the_caller(tmp_path: Path) -> None:
+    leaves_a_child = (
+        "import subprocess; print(subprocess.Popen(['sleep', '60']).pid, flush=True)"
+    )
+    started = time.monotonic()
+
+    code, out = process_tree.run_to_tail(
+        [sys.executable, "-c", leaves_a_child], timeout=2, limit=100, cwd=str(tmp_path)
+    )
+
+    assert time.monotonic() - started < 10
+    assert code == 0
+    # Killed, and waiting at most to be reaped by whoever adopted it.
+    stat = Path(f"/proc/{int(out.value())}/stat")
+    for _ in range(100):
+        if not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the child is still running")

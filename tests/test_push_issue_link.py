@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from clagentic_loadout.push.errors import MissingIssueLinkError
@@ -15,6 +17,7 @@ from clagentic_loadout.push.issue_link import (
     normalize_closes_trailer,
     normalize_task_trailer,
     parse_closes_issue_number,
+    parse_task_trailer,
 )
 
 
@@ -148,6 +151,18 @@ _READINGS = [
     ("```\n<!--\n```\nCloses #5", [5]),
     ("a lone ` tick\n\nCloses #5 `", [5]),
     ("- item\n  Closes #5\r\n", [5]),
+    ("```\n> ```\nCloses #5\n```", []),
+    ("```\n    ```\nCloses #5\n```", []),
+    ("```\n   ```\nCloses #5", [5]),
+    ("> ```\n> Closes #5\n> ```\nCloses #6", [6]),
+    ("> ```\n> x\n\nCloses #5", [5]),
+    ("- ```\n  Closes #5\n  ```\nCloses #6", [6]),
+    ("- item\n\n    ```\n    Closes #5\n    ```\n\nCloses #6", [6]),
+    ("Closes https://github.com/some-owner/some-repo/issues/5/comments", []),
+    ("Closes https://github.com/some-owner/some-repo/issues/5/.", [5]),
+    ("Closes https://github.com/some-owner/some-repo/issues/5#issuecomment-1", [5]),
+    ("Closes #0", []),
+    ("Closes #1000000000000", []),
 ]
 
 
@@ -161,3 +176,31 @@ def test_an_added_link_is_read_as_one(body):
     linked = add_closing_link(body, 5, _REPO)
     assert 5 in closing_issue_numbers(linked, _REPO)
     assert body in linked
+
+
+@pytest.mark.parametrize("body, work_item", [
+    ("Text.\r\nTASK: WI-7 \r\n", "WI-7"),
+    ("```\nTask: WI-7\n```", None),
+    ("<!-- \nTask: WI-7\n-->", None),
+    ("    Task: WI-7", None),
+    ("Task: `WI-7`", None),
+    ("Task:\nWI-7", None),
+    ("<!--\nTask: WI-6\n-->\nTask: WI-7", "WI-7"),
+])
+def test_the_task_line(body, work_item):
+    assert parse_task_trailer(body) == work_item
+    assert parse_task_trailer(normalize_task_trailer(body, "WI-9")) == (work_item or "WI-9")
+
+
+def test_a_zero_trailer_is_no_issue():
+    assert parse_closes_issue_number("Closes #0\n") is None
+    assert parse_closes_issue_number(normalize_closes_trailer("Closes #0\n", 5)) == 5
+
+
+def test_a_body_of_blank_lines_is_read_quickly():
+    body = "\n" * 65000
+    started = time.monotonic()
+    parse_closes_issue_number(body)
+    parse_task_trailer(body)
+    normalize_closes_trailer(body, 5)
+    assert time.monotonic() - started < 5

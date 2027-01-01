@@ -129,13 +129,11 @@ ALLOWLIST = {
         "parses a stripped git remote URL from tool output",
     ("push/git_push.py", r"^\s*!\s*\[(?:rejected|remote rejected)\]\s+\S+\s+->\s+\S+\s+\((?P<reason>[^)]+)\)\s*$"):
         "parses one line of git push output; trailing whitespace is intended",
-    ("push/issue_link.py", r"(?im)^\s*task:\s*(\S+)\s*$"):
+    ("push/issue_link.py", r"(?im)^[ \t]*task:[ \t]*([^\s\x00]+)[ \t]*$"):
         "multiline trailer scan over a commit message, $ is a line end",
     ("release/detector.py", r"(?im)^\s*closes\s+#(\d+)\s*$"):
         "multiline trailer scan over a commit message, $ is a line end",
     ("release/detector.py", r"(?im)^\s*task:\s*(\S+)\s*$"):
-        "multiline trailer scan over a commit message, $ is a line end",
-    ("release/dispatch.py", r"(?im)^\s*task:\s*(\S+)\s*$"):
         "multiline trailer scan over a commit message, $ is a line end",
     ("review/chunking.py", r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$"):
         "parses stripped diff-tool output, single line",

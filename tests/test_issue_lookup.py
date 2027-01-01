@@ -16,6 +16,7 @@ import yaml
 from clagentic_loadout import issue_lookup
 from clagentic_loadout.merge import issue_link_step
 from clagentic_loadout.merge import verb as merge_verb
+from clagentic_loadout.push import verb as push_verb
 from clagentic_loadout.push.issue_link import RepoRef
 from clagentic_loadout.transport import provider_config
 from tests._support.fakes import RecordingTokenProvider, json_resp
@@ -108,6 +109,8 @@ ANSWERS = [
     ("word", answer("soon"), "lookup_failed", "holds no issue"),
     ("boolean", answer(True), "lookup_failed", "holds no issue"),
     ("zero", answer(0), "lookup_failed", "holds no issue"),
+    ("too-long", answer(10**12), "lookup_failed", "holds no issue"),
+    ("too-long-text", answer("#1000000000000"), "lookup_failed", "holds no issue"),
 ]
 
 
@@ -152,6 +155,7 @@ SETTINGS = [
     ("empty-mapping", "issue_lookup: {}\n", None),
     ("word", "issue_lookup: 'off'\n", "must be a mapping"),
     ("does-not-parse", "issue_lookup: [\n", "not valid YAML"),
+    ("no-such-date", "issue_lookup: {field: 2026-02-30}\n", "a value in it cannot be read"),
     ("unknown-key", {"command": COMMAND, "field": "a", "fields": "a"}, "unknown keys"),
     ("command-string", {"command": "work-items {task_id}", "field": "a"}, "issue_lookup.command"),
     ("no-placeholder", {"command": ["work-items"], "field": "a"}, "issue_lookup.command"),
@@ -191,6 +195,21 @@ WORK_ITEMS = [
 @pytest.mark.parametrize("sources, body, expected", WORK_ITEMS)
 def test_the_work_item(sources, body, expected):
     assert issue_lookup.choose_work_item(*sources, body=body) == expected
+
+
+def test_a_repository_config_the_parser_cannot_build_is_passed_over(tmp_path):
+    config = tmp_path / ".clagentic" / "loadout" / "config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("issue_lookup: 2026-02-30\n")
+
+    assert issue_lookup.repo_config_warnings(tmp_path) == []
+
+
+@pytest.mark.parametrize("build_parser", [push_verb._build_arg_parser, merge_verb._build_arg_parser])
+@pytest.mark.parametrize("number", ["0", "1000000000000", "#5"])
+def test_issue_takes_only_a_number_that_is_read_back(build_parser, number):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--platform", "github", "--repo", "o/r", "--pr", "1", f"--issue={number}"])
 
 
 # -- loadout-push -------------------------------------------------------------
@@ -328,12 +347,13 @@ def test_a_repositorys_own_section_is_warned_about_and_never_run(
 class MergeHost:
     """A platform's fake host, with a pull request body that can be rewritten."""
 
-    def __init__(self, platform: str, body: str, *, refuse_write: bool = False, moves: bool = False):
+    def __init__(self, platform: str, body: str, *, refuse_write: bool = False, moved=None):
         pr_info = {"head": {"sha": "a" * 40}, "title": "feat: a change"}
         self.inner = (forgejo_opener if platform == "forgejo" else github_opener)(pr_info=pr_info)
         self.body = body
         self.refuse_write = refuse_write
-        self.moves = moves
+        #: A predicate of this host: true once the head has moved.
+        self.moved = moved
         self.writes = 0
         self.merged = False
         self.comments: list[str] = []
@@ -353,7 +373,7 @@ class MergeHost:
         response = self.inner(req, timeout=timeout)
         if method == "GET" and re.search(r"/pulls/1$", url):
             payload = {**json.loads(response.read()), "body": self.body}
-            if self.moves and self.writes:
+            if self.moved and self.moved(self):
                 payload["head"] = {"sha": "c" * 40}
             return json_resp(200, payload)
         return response
@@ -416,28 +436,42 @@ def test_merge(lookup, capsys, platform, name, body, argv, plan, exit_code, afte
         assert "Issue given by hand" in host.comments[0]
 
 
+def _written(host: MergeHost, lookup: Lookup) -> bool:
+    return bool(host.writes)
+
+
+def _looked_up(host: MergeHost, lookup: Lookup) -> bool:
+    return bool(lookup.calls())
+
+
+#: (name, lookup plan or config text, refuse the write, when the head moves,
+#:  exit, writes, text)
 STOPS = [
-    ("write-refused", {"refuse_write": True}, 41, "could not be written"),
-    ("head-moved", {"moves": True}, 23, "the gates judged"),
+    ("write-refused", answer(12), True, None, 41, 0, "could not be written"),
+    ("head-moved-by-the-write", answer(12), False, _written, 23, 1, "the gates judged"),
+    ("head-moved-before-the-write", answer(12), False, _looked_up, 23, 0, "the gates judged"),
+    ("head-moved-no-issue", answer(None), False, _looked_up, 23, 0, "the gates judged"),
+    ("head-moved-other-repository", answer("o/r#3"), False, _looked_up, 23, 0, "the gates judged"),
+    ("unusable-setting", "issue_lookup: {command: []}\n", False, None, 41, 0, "issue_lookup.command"),
 ]
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
-@pytest.mark.parametrize("name, host_options, exit_code, text", STOPS, ids=[row[0] for row in STOPS])
-def test_merge_stops_at_the_write(lookup, capsys, platform, name, host_options, exit_code, text):
-    lookup.answers(answer(12))
-    host = MergeHost(platform, TASKED, **host_options)
+@pytest.mark.parametrize(
+    "name, plan, refuse_write, moves, exit_code, writes, text", STOPS, ids=[row[0] for row in STOPS]
+)
+def test_merge_stops(lookup, capsys, platform, name, plan, refuse_write, moves, exit_code, writes, text):
+    if isinstance(plan, str):
+        lookup.config.write_text(plan)
+    else:
+        lookup.answers(plan)
+    host = MergeHost(
+        platform, TASKED, refuse_write=refuse_write,
+        moved=(lambda host: moves(host, lookup)) if moves else None,
+    )
 
     code = _merge(platform, host, [])
 
     err = capsys.readouterr().err
     assert code == exit_code, err
-    assert not host.merged and text in err
-
-
-def test_an_unusable_setting_stops_the_merge_naming_the_key(lookup, capsys):
-    lookup.config.write_text("issue_lookup: {command: []}\n")
-    host = MergeHost("forgejo", TASKED)
-
-    assert _merge("forgejo", host, []) == 41
-    assert not host.merged and "issue_lookup.command" in capsys.readouterr().err
+    assert not host.merged and host.writes == writes and text in err

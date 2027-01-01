@@ -28,6 +28,10 @@ from pathlib import Path
 from clagentic_loadout import proc_files
 from clagentic_loadout.bounded_capture import TailBuffer, join_capture, start_tail_capture
 
+#: Seconds run_to_tail waits for the rest of a command's output once the
+#: command has ended.
+_OUTPUT_GRACE_SECONDS = 0.5
+
 #: Seconds the sweep keeps looking for survivors before it reports failure.
 DEFAULT_SETTLE_SECONDS = 5.0
 
@@ -181,10 +185,13 @@ def run_to_tail(
 ) -> tuple[int, TailBuffer]:
     """Run a command with no input, keeping at most the last *limit* bytes of
     each stream; returns its exit code and its standard output. A timeout ends
-    the whole tree.
+    the whole tree. A command that ends and leaves a child holding its output
+    does not hold the caller: what is left of its process group is ended.
 
     Raises OSError when it cannot be started, subprocess.TimeoutExpired."""
-    with subprocess.Popen(
+    # Not a `with` block: its exit closes the pipes, and closing one waits for
+    # the reader that is blocked on it.
+    proc = subprocess.Popen(
         argv,
         cwd=cwd,
         env=env,
@@ -192,15 +199,33 @@ def run_to_tail(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         start_new_session=True,
-    ) as proc:
-        out, _err, readers = start_tail_capture(proc, limit)
-        try:
-            code = proc.wait(timeout)
-        except BaseException:
-            end_process_tree(proc.pid)
-            raise
-        join_capture(readers, 5)
+    )
+    out, _err, readers = start_tail_capture(proc, limit)
+    try:
+        code = proc.wait(timeout)
+    except BaseException:
+        end_process_tree(proc.pid)
+        raise
+    finally:
+        _release(proc, readers)
     return code, out
+
+
+def _release(proc: "subprocess.Popen[bytes]", readers: list) -> None:
+    """Wait briefly for the readers, end the group that still holds a pipe, and
+    close what can be closed. A holder that left the group keeps its pipe and
+    the daemon thread reading it."""
+    join_capture(readers, _OUTPUT_GRACE_SECONDS)
+    if any(reader.is_alive() for reader in readers):
+        # The group id stays taken while a member lives, reaped leader or not.
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        join_capture(readers, _OUTPUT_GRACE_SECONDS)
+    for reader, stream in zip(readers, (proc.stdout, proc.stderr)):
+        if not reader.is_alive():
+            stream.close()
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        proc.wait(_OUTPUT_GRACE_SECONDS)
 
 
 @contextlib.contextmanager

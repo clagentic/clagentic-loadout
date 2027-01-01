@@ -2478,14 +2478,15 @@ issue_lookup:
   run; the verbs warn about it. No environment variable or option names a command. Whoever can
   write the user-level file can already run a command in the verbs' name.
 - **The command** is a list of strings, one of which (not the first) is exactly `{task_id}` and
-  is replaced by the work item. It runs outside the checkout, with no input, without any variable
+  is replaced by the work item. It runs in an empty temporary directory, with no input, without any variable
   that holds the git-host token the verb resolved, and its output is limited to 1 MiB.
 - **The answer** is a JSON object. The field holds a number, `#n`, `owner/repo#n`, any of those
-  after `github:` or `forgejo:`, or the address of an issue. `null` or an empty string means
+  after `github:` or `forgejo:`, or the address of an issue. A number has at most 12 digits, here
+  and in `--issue`. `null` or an empty string means
   there is no issue. A missing field is a failed lookup. Only the parsed number is ever written.
   An issue of another repository or host is not written, and is not named.
 - **The work item** is `--issue-task`, else `--task-id`, else the `Task:` line of the pull
-  request body. `--issue-task` is written nowhere. A value with a leading hyphen, a blank, a
+  request body (not one in code or an HTML comment). `--issue-task` is written nowhere. A value with a leading hyphen, a blank, a
   character outside letters, digits, `.`, `_`, `-`, `#`, `/`, or longer than 128 is not handed
   to the command and counts as none.
 - **Turning it off and on.** `clagentic-loadout config set issue_lookup=null` (or
@@ -4362,6 +4363,9 @@ The merge stops with exit **41** (`issue_link_failed`), having merged nothing, w
 - no work item is named (`--issue-task`, `--task-id`, the body's `Task:` line) and no `--issue`
   is given: pass `--issue-task <id>`, or `--issue none` when there is no issue;
 - the link cannot be written.
+
+Where pull requests come from outside, pass `--issue-task` at the merge, because the `Task:`
+line of the body is the author's.
 
 It can simply be run again. **`--issue <n>` or `--issue none`** is the answer by hand: no lookup
 is made, `<n>` is ensured as above, `none` adds nothing, and the merge-completion comment records

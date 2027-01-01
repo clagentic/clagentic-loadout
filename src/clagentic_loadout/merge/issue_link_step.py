@@ -27,7 +27,12 @@ from clagentic_loadout.issue_lookup import (
     load_settings,
 )
 from clagentic_loadout.push.errors import PrOpenError
-from clagentic_loadout.push.issue_link import RepoRef, add_closing_link, closing_issue_numbers
+from clagentic_loadout.push.issue_link import (
+    RepoRef,
+    add_closing_link,
+    closing_issue_numbers,
+    parse_issue_number,
+)
 
 NO_ISSUE_ANSWER = "none"
 LOOKUP_ATTEMPTS = 3
@@ -49,18 +54,21 @@ class IssueLinkHeadMoved(Exception):
 @dataclass(frozen=True)
 class Decision:
     """*issue* is the number the pull request must name, or None. *by_hand* is
-    the answer as given with --issue, for the record of the merge."""
+    the answer as given with --issue, for the record of the merge. *looked_up*
+    says a lookup ran, which takes time the head can move in."""
 
     issue: int | None = None
     by_hand: str | None = None
+    looked_up: bool = False
 
 
 def issue_answer(text: str) -> "int | str":
     """The --issue value: a positive issue number, or 'none'."""
     if text.strip().lower() == NO_ISSUE_ANSWER:
         return NO_ISSUE_ANSWER
-    if text.strip().isascii() and text.strip().isdigit() and int(text) > 0:
-        return int(text)
+    number = parse_issue_number(text)
+    if number is not None:
+        return number
     raise argparse.ArgumentTypeError(f"{text!r} is not an issue number or {NO_ISSUE_ANSWER!r}")
 
 
@@ -106,8 +114,8 @@ def decide(
         raise IssueLinkRefused(f"{found.text()} ({LOOKUP_ATTEMPTS} tries). {_AGAIN}; {_BY_HAND}.")
     if found.status != STATUS_ISSUE:
         say(found.text())
-        return Decision()
-    return Decision(issue=found.issue)
+        return Decision(looked_up=True)
+    return Decision(issue=found.issue, looked_up=True)
 
 
 def describe_plan(issue: int, body: str, repo: RepoRef) -> str:
@@ -115,6 +123,14 @@ def describe_plan(issue: int, body: str, repo: RepoRef) -> str:
     if issue in closing_issue_numbers(body, repo):
         return Finding(STATUS_PRESENT, issue).text()
     return f"the merge would add 'Closes #{issue}' to the pull request"
+
+
+def require_head(head: str, gated_head: str) -> None:
+    """Raises IssueLinkHeadMoved when *head* is not the one the gates judged."""
+    if head != gated_head:
+        raise IssueLinkHeadMoved(
+            f"the head is {head!r} and the gates judged {gated_head!r}. Nothing was merged."
+        )
 
 
 def ensure(
@@ -130,6 +146,7 @@ def ensure(
     Raises IssueLinkRefused, or IssueLinkHeadMoved when the head is no longer
     *gated_head*."""
     body, head = read_pr()
+    require_head(head, gated_head)
     linked = add_closing_link(body, issue, repo)
     status = STATUS_PRESENT
     if linked != body:
@@ -146,8 +163,5 @@ def ensure(
             f"the closing link for #{issue} could not be written: the pull request read back "
             f"does not hold it. {_AGAIN}; {_BY_HAND}."
         )
-    if head != gated_head:
-        raise IssueLinkHeadMoved(
-            f"the head is {head!r} and the gates judged {gated_head!r}. Nothing was merged."
-        )
+    require_head(head, gated_head)
     return body, Finding(status, issue)

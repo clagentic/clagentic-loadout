@@ -313,6 +313,7 @@ from clagentic_loadout.push.issue_link import (
     enforce_issue_link,
     normalize_closes_trailer,
     normalize_task_trailer,
+    parse_issue_number,
 )
 from clagentic_loadout.push.namespace_guard import (
     check_namespace_allowed,
@@ -562,6 +563,13 @@ def _fail(message: str, code: int, *, envelope: dict | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _issue_number(text: str) -> int:
+    number = parse_issue_number(text)
+    if number is None:
+        raise argparse.ArgumentTypeError(f"{text!r} is not an issue number")
+    return number
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="push",
@@ -759,7 +767,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--issue",
-        type=int,
+        type=_issue_number,
         default=None,
         dest="issue_number",
         help="Issue number this PR closes. When supplied, a 'Closes #NN' "

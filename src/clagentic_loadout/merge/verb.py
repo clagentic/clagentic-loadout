@@ -2964,6 +2964,11 @@ def _run(
         except issue_link_step.IssueLinkHeadMoved as exc:
             _fail(f"PR #{args.pr_number} in {owner}/{repo}: {exc}", code=EXIT_STALE_HEAD_SHA)
         print(f"merge: {link_finding.text()}", file=sys.stderr)
+    elif issue_decision.looked_up:
+        try:
+            issue_link_step.require_head(_read_pr()[1], current_head_sha)
+        except issue_link_step.IssueLinkHeadMoved as exc:
+            _fail(f"PR #{args.pr_number} in {owner}/{repo}: {exc}", code=EXIT_STALE_HEAD_SHA)
 
     # 9. All gates passed -- execute the merge.
     print(

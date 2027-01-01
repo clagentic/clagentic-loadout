@@ -124,6 +124,12 @@ def load_settings(config_root: str | Path | None = None) -> Settings | None:
         if _holds_nothing(path):
             return None
         raise LookupFailed(f"the user config cannot be used: {exc}") from exc
+    except (ValueError, RecursionError):
+        # The parser raises these for a value it cannot build, such as a date
+        # that does not exist; its text would quote the file.
+        raise LookupFailed(
+            f"the user config cannot be used: {path}: a value in it cannot be read"
+        ) from None
     section = (raw or {}).get(CONFIG_SECTION)
     if section is None or section == {}:
         return None
@@ -160,7 +166,7 @@ def _holds_nothing(path: Path) -> bool:
     an unusable one."""
     try:
         return yaml.safe_load(path.read_text(encoding="utf-8")) is None
-    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+    except (OSError, ValueError, RecursionError, yaml.YAMLError):
         return False
 
 
@@ -172,7 +178,7 @@ def repo_config_warnings(repo_root: str | Path | None) -> list[str]:
     for relative in (DEFAULT_CONFIG_RELATIVE_PATH, LEGACY_CONFIG_RELATIVE_PATH):
         try:
             raw = yaml.safe_load((Path(repo_root) / relative).read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        except (OSError, ValueError, RecursionError, yaml.YAMLError):
             continue
         if isinstance(raw, dict) and CONFIG_SECTION in raw:
             warnings.append(
