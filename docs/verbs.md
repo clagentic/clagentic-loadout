@@ -2499,8 +2499,9 @@ issue_lookup:
 `resolves` or `resolved`, in any case, with or without a colon, before `#n`, `owner/repo#n` or
 the issue's address in this repository, anywhere in the body outside code and HTML comments.
 The push, the merge, the merge-completion comment and `loadout-release-dispatch` read it the
-same way, whether the lookup is on or not. An indented line after a blank line counts as code
-even inside a list, so the worst case there is a second link.
+same way, whether the lookup is on or not. What is not certainly text is not read: indented and
+quoted lines, code, comments, and everything after a line that leaves open where code ends. So
+the worst case is a second link.
 
 **At the push.** `Closes #n` is added on a line of its own where no such link stands: to the body
 the pull request is opened with, to a body `--update-pr` writes or to the current one when it

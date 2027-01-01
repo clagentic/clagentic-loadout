@@ -62,12 +62,13 @@ _ISSUE_VALUE_RE = re.compile(
 )
 _ISSUE_ADDRESS_RE = re.compile(r"(?P<before>.*)/issues/(?P<number>[0-9]{1,12})/?")
 
-_FENCE_OPEN_RE = re.compile(
-    r"(?P<quotes>(?:[ \t]*>)*)(?P<indent>[ \t]*)(?P<marker>(?:[-*+]|[0-9]+[.)])[ \t]+)?"
-    r"(?P<fence>`{3,}|~{3,})(?P<info>.*)"
+#: A line that opens or closes a fence, or seems to: the marks at its start,
+#: after any blanks, quote markers and list markers.
+_FENCE_LINE_RE = re.compile(
+    r"(?P<before>(?:[ \t]*(?:>|[-*+](?=[ \t])|[0-9]+[.)](?=[ \t])))*[ \t]*)(?P<marks>`{3,}|~{3,})(?P<info>.*)"
 )
-_QUOTE_RE = re.compile(r"[ \t]*>")
-_INDENTED_RE = re.compile(r"(?: {4}|[ ]{0,3}\t)")
+#: Raw HTML whose content a host does not read as text.
+_LITERAL_HTML_RE = re.compile(r"<(?:pre|code|script|style|textarea)\b", re.IGNORECASE)
 #: An HTML comment or an inline code span, whichever starts first; a span does
 #: not cross a blank line.
 _COMMENT_OR_SPAN_RE = re.compile(
@@ -160,75 +161,56 @@ def in_repository(issue: IssueRef, repo: RepoRef | None) -> bool:
     return True
 
 
-@dataclass(frozen=True)
-class _Fence:
-    """An open code fence: its marks, how many block quotes hold it, and the
-    column its container starts at (0 at the top level)."""
-
-    marks: str
-    quotes: int
-    base: int
-
-
-def _opened_fence(line: str) -> _Fence | None:
-    found = _FENCE_OPEN_RE.match(line)
-    if not found or (found["fence"][0] == "`" and "`" in found["info"]):
-        return None
-    quotes = found["quotes"].count(">")
-    indent = found["indent"] + (found["marker"] or "")
-    if quotes and indent.startswith(" "):
-        indent = indent[1:]
-    column = len(indent.expandtabs(4))
-    return _Fence(found["fence"], quotes, column if found["marker"] or column > 3 else 0)
-
-
-def _in_fence(line: str, fence: _Fence) -> str:
-    """What *line* is to the open *fence*: its 'content', the line that 'closes'
-    it, or the first line after its container 'ended' it. Only a line of the same
-    level, indented at most three past it, closes a fence."""
-    position = 0
-    for _ in range(fence.quotes):
-        quote = _QUOTE_RE.match(line, position)
-        if quote is None:
-            return "ended"
-        position = quote.end()
-    rest = line[position:]
-    if fence.quotes and rest.startswith(" "):
-        rest = rest[1:]
-    rest = rest.expandtabs(4)
-    text = rest.lstrip(" ")
-    indent = len(rest) - len(text)
-    if text and indent < fence.base:
-        return "ended"
-    only_marks = text.startswith(fence.marks) and not text.rstrip().strip(fence.marks[0])
-    return "closes" if only_marks and indent <= fence.base + 3 else "content"
-
-
 def _without_code_and_comments(body: str) -> str:
-    """*body* with what a host does not read as text blanked: fenced and
-    indented code, inline code spans and HTML comments. An indented line after a
-    blank one counts as code even inside a list: the error that is left costs a
-    second link, never a missing one."""
+    """What of *body* is text for certain; the rest is blanked. A line indented
+    by four columns or a tab, a block quote, a plain fence (indented at most
+    three, with no quote or list marker), an inline code span and an HTML comment
+    are not read, and nothing is read from the first line that leaves open where
+    code ends: any other fence marker, one in a comment, or raw HTML that shows
+    its content literally. An error therefore costs a second link or an unread
+    Task line."""
     kept: list[str] = []
-    fence: _Fence | None = None
-    indented = False
-    blank = True
-    for line in body.replace("\r\n", "\n").split("\n"):
-        if fence:
-            state = _in_fence(line, fence)
-            if state != "ended":
-                if state == "closes":
-                    fence = None
-                kept.append("")
-                continue
-        fence = _opened_fence(line)
-        if fence:
+    marks = ""
+    depth = 0
+    in_comment = False
+    for line in re.split(r"\r\n?|\n", body):
+        text = line.lstrip(" \t")
+        leading = line[: len(line) - len(text)]
+        if marks:
+            # Less indented than its opening, the fence may have ended with a
+            # list that holds it.
+            if text and len(leading) < depth:
+                break
+            end = text.rstrip()
+            if len(leading) <= 3 and end.startswith(marks) and not end.strip(marks[0]):
+                marks = ""
             kept.append("")
             continue
-        if line.strip():
-            indented = bool(_INDENTED_RE.match(line)) and (indented or blank)
-        blank = not line.strip()
-        kept.append("" if indented else line)
+        commented = in_comment or "<!--" in line
+        if commented and ("```" in line or "~~~" in line):
+            break
+        deep = "\t" in leading or len(leading) >= 4
+        fence = _FENCE_LINE_RE.match(line)
+        if fence:
+            if deep or fence["before"] != leading:
+                break
+            # Backticks after backticks make an inline span, not a fence.
+            if not (fence["marks"][0] == "`" and "`" in fence["info"]):
+                marks, depth = fence["marks"], len(leading)
+                kept.append("")
+                continue
+        if deep or text.startswith(">"):
+            if "<!--" in line:
+                break
+            kept.append("")
+            continue
+        if _LITERAL_HTML_RE.search(line):
+            break
+        if commented:
+            opened = line.rfind("<!--")
+            closed = line.rfind("-->")
+            in_comment = opened > closed or (in_comment and closed < 0)
+        kept.append(line)
     # A character that is neither blank nor a word, so the words around what is
     # removed do not join into a reference.
     return _COMMENT_OR_SPAN_RE.sub("\x00", "\n".join(kept))

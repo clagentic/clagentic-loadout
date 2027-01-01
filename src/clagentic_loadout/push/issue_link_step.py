@@ -54,7 +54,7 @@ class IssueLinkStep:
         """*body* as it is to be written: with the link when an issue is known."""
         if not self.enabled:
             return body
-        found = self._unusable or self._find(body)
+        found = self._find(body)
         if found.status != STATUS_ISSUE:
             self.finding = found
             return body
@@ -65,6 +65,8 @@ class IssueLinkStep:
     def _find(self, body: str) -> Finding:
         if self._issue_number is not None:
             return Finding(STATUS_ISSUE, self._issue_number)
+        if self._unusable:
+            return self._unusable
         return find_issue(
             self._settings, choose_work_item(*self._sources, body=body), self._repo, hidden=(self._token,)
         )

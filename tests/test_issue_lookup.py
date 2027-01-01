@@ -269,6 +269,8 @@ PUSHES = [
      {"exit": 3}, "Resolves #12", "present"),
     ("pushed-onto", ["--issue-task", "WI-7"], None, "What changed.\n",
      answer(12), LINKED, "added"),
+    ("by-number-unusable", ["--issue", "12"], None, "What changed.\n",
+     "issue_lookup: {command: []}\n", LINKED, "added"),
     ("pushed-onto-off", ["--issue-task", "WI-7"], None, "What changed.\n",
      None, "What changed.\n", None),
     ("title-changed", ["--update-pr", "--pr", "7", "--title", "feat: y"], None, "What changed.\n\nTask: WI-7\n",
@@ -289,7 +291,10 @@ def test_push(
     name, argv, sent, before, plan, after, status,
 ):
     repo, remote = repo_with_remote
-    lookup.answers(plan)
+    if isinstance(plan, str):
+        lookup.config.write_text(plan)
+    else:
+        lookup.answers(plan)
     common = ["--caller", "builder", "--platform", platform, "--repo-path", str(repo), "--repo", SLUG]
     if platform == "github":
         use_local_fetch_url(repo, remote)

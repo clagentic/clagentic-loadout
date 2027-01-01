@@ -154,10 +154,27 @@ _READINGS = [
     ("```\n> ```\nCloses #5\n```", []),
     ("```\n    ```\nCloses #5\n```", []),
     ("```\n   ```\nCloses #5", [5]),
-    ("> ```\n> Closes #5\n> ```\nCloses #6", [6]),
-    ("> ```\n> x\n\nCloses #5", [5]),
-    ("- ```\n  Closes #5\n  ```\nCloses #6", [6]),
-    ("- item\n\n    ```\n    Closes #5\n    ```\n\nCloses #6", [6]),
+    ("> ```\n> Closes #5\n> ```\nCloses #6", []),
+    ("> ```\n> x\n\nCloses #5", []),
+    ("- ```\n  Closes #5\n  ```\nCloses #6", []),
+    ("- item\n\n    ```\n    Closes #5\n    ```\n\nCloses #6", []),
+    ("Text.\n\n```\nCloses #9\n```\n\nCloses #5", [5]),
+    ("  ```\n  x\n  ```\nCloses #5", [5]),
+    ("- a\n\n  ```\nfoo\n```\nCloses #5", []),
+    ("````\n```\nCloses #5\n````\nCloses #6", [6]),
+    ("```\n~~~\nCloses #5", []),
+    ("```x``` first.\nCloses #5", [5]),
+    ("# Title\n    Closes #5", []),
+    ("```\nx\n```\n    Closes #5", []),
+    ("\tCloses #5", []),
+    ("> Closes #5", []),
+    (">     Closes #5", []),
+    ("<!--\n```\n-->\nCloses #5", []),
+    ("<!-- ``` -->\nCloses #5", []),
+    ("``` <!--\n```\nCloses #5", []),
+    ("text\n    <!--\nCloses #5\n-->", []),
+    ("<!-- a -->\nCloses #5", [5]),
+    ("<pre>\nCloses #5\n</pre>", []),
     ("Closes https://github.com/some-owner/some-repo/issues/5/comments", []),
     ("Closes https://github.com/some-owner/some-repo/issues/5/.", [5]),
     ("Closes https://github.com/some-owner/some-repo/issues/5#issuecomment-1", [5]),
@@ -171,11 +188,14 @@ def test_closing_references(body, numbers):
     assert closing_issue_numbers(body, _REPO) == numbers
 
 
-@pytest.mark.parametrize("body", ["", "Text.", "```\nunclosed", "<!-- unclosed", "Closes #9"])
+@pytest.mark.parametrize(
+    "body", ["", "Text.", "<!-- unclosed", "Closes #9", *(body for body, _numbers in _READINGS)]
+)
 def test_an_added_link_is_read_as_one(body):
     linked = add_closing_link(body, 5, _REPO)
     assert 5 in closing_issue_numbers(linked, _REPO)
     assert body in linked
+    assert add_closing_link(linked, 5, _REPO) == linked
 
 
 @pytest.mark.parametrize("body, work_item", [
