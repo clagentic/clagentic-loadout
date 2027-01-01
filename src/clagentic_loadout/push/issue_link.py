@@ -167,8 +167,10 @@ def _without_code_and_comments(body: str) -> str:
     three, with no quote or list marker), an inline code span and an HTML comment
     are not read, and nothing is read from the first line that leaves open where
     code ends: any other fence marker, one in a comment, or raw HTML that shows
-    its content literally. An error therefore costs a second link or an unread
-    Task line."""
+    its content literally. An error is meant to cost a second link or an unread
+    Task line; not told apart are a closing word in a link or reference title,
+    in a tag's attribute, and in a code span paired across a list item or after
+    an escaped backtick."""
     kept: list[str] = []
     marks = ""
     depth = 0
