@@ -8,6 +8,9 @@ import pytest
 
 from clagentic_loadout.push.errors import MissingIssueLinkError
 from clagentic_loadout.push.issue_link import (
+    RepoRef,
+    add_closing_link,
+    closing_issue_numbers,
     enforce_issue_link,
     normalize_closes_trailer,
     normalize_task_trailer,
@@ -115,3 +118,46 @@ class TestEnforceIssueLink:
         with pytest.raises(MissingIssueLinkError) as exc_info:
             enforce_issue_link("body", 42)
         assert "42" in str(exc_info.value)
+
+
+_REPO = RepoRef("github", "some-owner", "some-repo", "https://github.com")
+
+#: (body, the issues of this repository it names with a closing word)
+_READINGS = [
+    *[(f"{word} #5", [5]) for word in (
+        "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+        "CLOSES", "Fixes:",
+    )],
+    ("This change fixes #5 and resolves #6.", [5, 6]),
+    ("Closes some-owner/some-repo#5", [5]),
+    ("Closes Some-Owner/Some-Repo#5", [5]),
+    ("Closes https://github.com/some-owner/some-repo/issues/5", [5]),
+    ("Closes other-owner/some-repo#5", []),
+    ("Closes https://github.com/other-owner/some-repo/issues/5", []),
+    ("Closes https://git-host.example.com/some-owner/some-repo/issues/5", []),
+    ("see #5, encloses #6, auto-fix #7, closes#8", []),
+    ("`Closes #5`", []),
+    ("``a ` closes #5``", []),
+    ("closes `x` #5", []),
+    ("```\nCloses #5\n```", []),
+    ("  ~~~text\nCloses #5\n  ~~~", []),
+    ("```\nunclosed\nCloses #5", []),
+    ("text\n\n    Closes #5", []),
+    ("<!-- Closes #5 -->", []),
+    ("<!--\nCloses #5", []),
+    ("```\n<!--\n```\nCloses #5", [5]),
+    ("a lone ` tick\n\nCloses #5 `", [5]),
+    ("- item\n  Closes #5\r\n", [5]),
+]
+
+
+@pytest.mark.parametrize("body, numbers", _READINGS)
+def test_closing_references(body, numbers):
+    assert closing_issue_numbers(body, _REPO) == numbers
+
+
+@pytest.mark.parametrize("body", ["", "Text.", "```\nunclosed", "<!-- unclosed", "Closes #9"])
+def test_an_added_link_is_read_as_one(body):
+    linked = add_closing_link(body, 5, _REPO)
+    assert 5 in closing_issue_numbers(linked, _REPO)
+    assert body in linked

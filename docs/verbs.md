@@ -2462,6 +2462,57 @@ token command runs with the folded value as `CLAGENTIC_IDENTITY_DIR`, so the
 token is minted for the attested caller. `loadout-review post` and
 `loadout-review-post` take the same argument with the same behaviour.
 
+#### Issue link (`issue_lookup`): optional, off unless set
+
+A pull request for a work item that has an issue names that issue with a closing word. The
+verbs can ask for the issue, through a command you name in the **user-level** config file:
+
+```yaml
+issue_lookup:
+  command: [work-items, show, "{task_id}", --json]   # run without a shell
+  field: item.issue                                  # dotted path in the JSON it prints
+  timeout_seconds: 10                                # default 10, at most 60
+```
+
+- **Only the user-level file is read.** A section in a repository's own config file is never
+  run; the verbs warn about it. No environment variable or option names a command. Whoever can
+  write the user-level file can already run a command in the verbs' name.
+- **The command** is a list of strings, one of which (not the first) is exactly `{task_id}` and
+  is replaced by the work item. It runs outside the checkout, with no input, without any variable
+  that holds the git-host token the verb resolved, and its output is limited to 1 MiB.
+- **The answer** is a JSON object. The field holds a number, `#n`, `owner/repo#n`, any of those
+  after `github:` or `forgejo:`, or the address of an issue. `null` or an empty string means
+  there is no issue. A missing field is a failed lookup. Only the parsed number is ever written.
+  An issue of another repository or host is not written, and is not named.
+- **The work item** is `--issue-task`, else `--task-id`, else the `Task:` line of the pull
+  request body. `--issue-task` is written nowhere. A value with a leading hyphen, a blank, a
+  character outside letters, digits, `.`, `_`, `-`, `#`, `/`, or longer than 128 is not handed
+  to the command and counts as none.
+- **Turning it off and on.** `clagentic-loadout config set issue_lookup=null` (or
+  `'issue_lookup={}'`) turns it off. Turn it on again by setting the whole section in one value:
+  `clagentic-loadout config set 'issue_lookup={command: [work-items, show, "{task_id}"], field: item.issue}'`.
+  Any other value that is not a mapping, and a config file that cannot be read or parsed, is an
+  unusable setting, not "off".
+
+**What counts as the link.** `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`,
+`resolves` or `resolved`, in any case, with or without a colon, before `#n`, `owner/repo#n` or
+the issue's address in this repository, anywhere in the body outside code and HTML comments.
+The push, the merge, the merge-completion comment and `loadout-release-dispatch` read it the
+same way, whether the lookup is on or not. An indented line after a blank line counts as code
+even inside a list, so the worst case there is a second link.
+
+**At the push.** `Closes #n` is added on a line of its own where no such link stands: to the body
+the pull request is opened with, to a body `--update-pr` writes or to the current one when it
+changes the title only, and to an open pull request pushed onto. The rest of the body is
+unchanged. A failed lookup, no work item or a link that cannot be written refuses nothing: the
+exit code is the usual one, and stderr and the JSON result (`issue_link`: `status`, `issue`,
+`reason`) say what happened, without the command's arguments or output. `status` is `added`,
+`present`, `no_issue`, `other_repository`, `no_work_item`, `lookup_failed` or `not_written`.
+With `--issue <n>` no lookup is made. `--dry-run` makes none.
+
+**Upgrading.** With no `issue_lookup` section nothing is looked up and nothing new is refused.
+One difference applies anyway: more closing words and places are now read as the link.
+
 **Supplying the PR body:** two mutually-exclusive paths,
 exactly one required to create a PR:
 
@@ -4297,6 +4348,27 @@ self-installs the new build (`loadout-git-host-api` on PATH, `config.yaml`
 `git_host.base_url` seeded) into whatever environment invokes
 `loadout-merge --repo-path <this checkout>` next.
 
+#### The issue link
+
+With [`issue_lookup`](#issue-link-issue_lookup-optional-off-unless-set) set, the merge asks for
+the issue once more after every gate has passed. When an issue is known and the pull request does
+not name it, `Closes #n` is added, the body is read back, and the merge goes on only when the
+link is there and the head is still the gated one (else exit **23**). The link is written before
+the merge.
+
+The merge stops with exit **41** (`issue_link_failed`), having merged nothing, when:
+
+- the lookup still fails after three tries, one second apart, or the setting is unusable;
+- no work item is named (`--issue-task`, `--task-id`, the body's `Task:` line) and no `--issue`
+  is given: pass `--issue-task <id>`, or `--issue none` when there is no issue;
+- the link cannot be written.
+
+It can simply be run again. **`--issue <n>` or `--issue none`** is the answer by hand: no lookup
+is made, `<n>` is ensured as above, `none` adds nothing, and the merge-completion comment records
+it in an `Issue given by hand` row. It counts with the setting on or off. **`--report-only`**
+makes the same lookup, says what would be added or why the merge would stop, exits with the same
+code and writes nothing.
+
 #### `--report-only` — dry-run the gate chain
 
 `--report-only` runs the whole gate chain exactly as a real merge would
@@ -4885,7 +4957,8 @@ another flag to `loadout-merge`'s own 700+-line gate chain.
 loadout-merge-procedure [--caller <role>] --role <role> --platform <p> --repo <owner/name> --pr <n>
     --repo-path <dir> [--git-host-base-url <url>] [--merge-method merge|squash|rebase]
     [--merge-message <text>] [--max-changed-files <n>] [--delete-branch] [--rulings <file>]
-    [--accept-commit-subject <commit id>=<reason>]... [--out <file>]
+    [--accept-commit-subject <commit id>=<reason>]... [--issue-task <id>] [--issue <n>|none]
+    [--out <file>]
 ```
 
 Prints the release step of one pull request as finished command lines, and runs none of them. It
@@ -4950,6 +5023,9 @@ merge and merge-check lines only, and only when this verb was given it. A value 
 would refuse, or one holding a control character, exits **1** before any host read. Absent, every
 line is unchanged.
 
+**Issue link.** `--issue-task <id>` and `--issue <n>|none` (see `loadout-merge`) are printed on
+the merge and merge-check lines only, and only when this verb was given them.
+
 **`--rulings FILE`** is a JSON array of objects with `fence_comment` (an integer), `fingerprint`,
 `kind` (one of `loadout-ruling`'s kinds), `rationale`, `requested_by` and `source_ref`, and optionally
 `expires` and `reference`. The caller supplies which findings to rule on: the procedure never lists or
@@ -4981,7 +5057,8 @@ dispatcher. Endpoint, secret, and dispatcher name are all caller-supplied
 configuration — this module never bakes in a specific host or dispatcher
 literal, and treats an unrecognized `task_id` as a safe no-op rather than a
 failure. `loadout-release-dispatch`'s same-repo case (deriving `task_id`
-from a merged PR body's `Task: <id>` trailer) takes the body text via
+from a merged PR body's `Task: <id>` trailer; the issue is the one a closing word
+names, see the issue link under `loadout-push`) takes the body text via
 `--merged-pr-body-stdin` (stdin content) — never a caller-named file path.
 This module is deliberately git-host-agnostic and never fetches a PR body
 itself; a caller wanting the same-repo case fetches the body from the git

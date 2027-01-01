@@ -12,6 +12,10 @@ SCOPE BOUNDARY (unchanged from the source module): this does not resolve an
 opaque task ID to an issue number — the caller supplies the resolved issue
 number explicitly. That resolution mechanism lives outside this package.
 
+ONE READER: closing_issue_numbers is the only place that decides whether a
+body already names an issue with a closing word. The push, the merge, the
+merge-completion comment and the release dispatch all ask it.
+
 TASK-ID TRAILER (lr-eb22f3): normalize_task_trailer grows the SAME PR body
 with a `Task: <id>` footer line whenever the caller's dispatch envelope
 carried an opaque task_id -- the write-side counterpart to
@@ -26,13 +30,38 @@ string here -- no shape validation, no lore coupling, no tracker assumption.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
+from urllib.parse import urlsplit
 
+from clagentic_loadout.platform_detect import DEFAULT_GITHUB_HOSTNAME, PLATFORM_GITHUB
 from clagentic_loadout.push.errors import MissingIssueLinkError
 
-#: Matches the keyword-linking grammar: bare `Closes #<int>` on its own
-#: line, case-insensitive on the keyword (GitHub/Forgejo both accept
-#: Closes/Fixes/Resolves; this module only ever emits "Closes").
+#: A `Closes #<int>` trailer on its own line, the form this package writes.
 _CLOSES_TRAILER_RE = re.compile(r"(?im)^\s*closes\s+#(\d+)\b")
+
+_KEYWORD = r"(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)"
+_SLUG = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+_ADDRESS = r"https?://[^\s()<>\[\]]+?/issues/[0-9]{1,12}"
+#: A closing word followed by the issue it names. The blank after the word (or
+#: its colon) is required.
+_CLOSING_REFERENCE_RE = re.compile(
+    rf"(?<![\w-]){_KEYWORD}(?:[ \t]*:)?[ \t]+"
+    rf"(?P<ref>{_ADDRESS}|(?:{_SLUG})?#[0-9]{{1,12}})(?!\w)",
+    re.IGNORECASE,
+)
+
+_ISSUE_VALUE_RE = re.compile(
+    rf"(?:(?P<host>github|forgejo):)?(?:(?P<slug>{_SLUG})?#)?(?P<number>[0-9]{{1,12}})"
+)
+_ISSUE_ADDRESS_RE = re.compile(r"(?P<before>.*)/issues/(?P<number>[0-9]{1,12})/?")
+
+_FENCE_OPEN_RE = re.compile(r"[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)?(`{3,}|~{3,})(.*)")
+_INDENTED_RE = re.compile(r"(?: {4}|[ ]{0,3}\t)")
+#: An HTML comment or an inline code span, whichever starts first; a span does
+#: not cross a blank line.
+_COMMENT_OR_SPAN_RE = re.compile(
+    r"<!--.*?(?:-->|\Z)|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)", re.DOTALL
+)
 
 #: Matches the `Task: <id>` trailer grammar -- kept BYTE-IDENTICAL to
 #: release.dispatch._TASK_TRAILER_RE (that module is the downstream reader
@@ -41,15 +70,143 @@ _CLOSES_TRAILER_RE = re.compile(r"(?im)^\s*closes\s+#(\d+)\b")
 _TASK_TRAILER_RE = re.compile(r"(?im)^\s*task:\s*(\S+)\s*$")
 
 
-def normalize_closes_trailer(body: str, issue_number: int) -> str:
-    """Ensure *body* carries a `Closes #<issue_number>` trailer, appending
-    one if absent. Does not rewrite an existing trailer for a DIFFERENT
-    issue number — enforce_issue_link is what fails the push on a mismatch,
-    so this never silently overwrites caller intent."""
-    if _CLOSES_TRAILER_RE.search(body):
+@dataclass(frozen=True)
+class RepoRef:
+    """The repository a pull request lives in: what an issue reference that
+    names a repository is compared with. *web_base* is the address its pages
+    are under, without the owner and repository."""
+
+    platform: str
+    owner: str
+    repo: str
+    web_base: str = ""
+
+    @classmethod
+    def for_platform(cls, platform: str, owner: str, repo: str, api_base: str) -> "RepoRef":
+        web_base = f"https://{DEFAULT_GITHUB_HOSTNAME}" if platform == PLATFORM_GITHUB else api_base
+        return cls(platform, owner, repo, web_base)
+
+
+@dataclass(frozen=True)
+class IssueRef:
+    """One written reference to an issue. The empty fields were not written."""
+
+    number: int
+    platform: str = ""
+    slug: str = ""
+    address: str = ""
+
+
+def _address_key(netloc: str, path: str) -> str:
+    return f"{netloc}{path.rstrip('/')}".lower()
+
+
+def parse_issue_value(value: object) -> IssueRef | None:
+    """*value* as an issue: a positive number, `#n`, `owner/repo#n`, any of
+    those after `github:` or `forgejo:`, or the address of an issue. None for
+    anything else."""
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        return None
+    if isinstance(value, int):
+        return IssueRef(value) if value > 0 else None
+    text = value.strip()
+    if text.lower().startswith(("http://", "https://")):
+        try:
+            parts = urlsplit(text)
+        except ValueError:
+            return None
+        found = _ISSUE_ADDRESS_RE.fullmatch(parts.path)
+        if not parts.netloc or found is None or int(found["number"]) < 1:
+            return None
+        return IssueRef(int(found["number"]), address=_address_key(parts.netloc, found["before"]))
+    found = _ISSUE_VALUE_RE.fullmatch(text)
+    if found is None or int(found["number"]) < 1:
+        return None
+    return IssueRef(int(found["number"]), platform=found["host"] or "", slug=found["slug"] or "")
+
+
+def in_repository(issue: IssueRef, repo: RepoRef | None) -> bool:
+    """True when *issue* is one of *repo*'s. A reference that names no
+    repository is; one that names a repository cannot be shown to be when
+    *repo* is unknown."""
+    if not (issue.platform or issue.slug or issue.address):
+        return True
+    if repo is None:
+        return False
+    if issue.platform and issue.platform != repo.platform:
+        return False
+    slug = f"{repo.owner}/{repo.repo}"
+    if issue.slug and issue.slug.lower() != slug.lower():
+        return False
+    if issue.address:
+        base = urlsplit(repo.web_base)
+        return issue.address == _address_key(base.netloc, f"{base.path.rstrip('/')}/{slug}")
+    return True
+
+
+def _without_code_and_comments(body: str) -> str:
+    """*body* with what a host does not read as text blanked: fenced and
+    indented code, inline code spans and HTML comments. An indented line after a
+    blank one counts as code even inside a list: the error that is left costs a
+    second link, never a missing one."""
+    kept: list[str] = []
+    fence = ""
+    indented = False
+    blank = True
+    for line in body.replace("\r\n", "\n").split("\n"):
+        if fence:
+            closing = line.lstrip(" \t>")
+            if closing.startswith(fence) and not closing.strip(fence[0]).strip():
+                fence = ""
+            kept.append("")
+            continue
+        opened = _FENCE_OPEN_RE.match(line)
+        if opened and not (opened[1][0] == "`" and "`" in opened[2]):
+            fence = opened[1]
+            kept.append("")
+            continue
+        if line.strip():
+            indented = bool(_INDENTED_RE.match(line)) and (indented or blank)
+        blank = not line.strip()
+        kept.append("" if indented else line)
+    # A character that is neither blank nor a word, so the words around what is
+    # removed do not join into a reference.
+    return _COMMENT_OR_SPAN_RE.sub("\x00", "\n".join(kept))
+
+
+def closing_issue_numbers(body: str, repo: RepoRef | None = None) -> list[int]:
+    """The issues of *repo* that *body* names with a closing word, in order of
+    appearance."""
+    numbers = []
+    for found in _CLOSING_REFERENCE_RE.finditer(_without_code_and_comments(body)):
+        issue = parse_issue_value(found["ref"])
+        if issue is not None and in_repository(issue, repo):
+            numbers.append(issue.number)
+    return numbers
+
+
+def add_closing_link(body: str, issue_number: int, repo: RepoRef | None = None) -> str:
+    """*body* naming *issue_number* with a closing word: unchanged when it does
+    already, else with `Closes #n` on a line of its own, at the end, or at the
+    start when the end of the body is not read as text."""
+    if issue_number in closing_issue_numbers(body, repo):
         return body
-    separator = "\n" if body.endswith("\n") else "\n\n"
-    return f"{body}{separator}Closes #{issue_number}\n"
+    separator = "" if not body else "\n" if body.endswith("\n") else "\n\n"
+    appended = f"{body}{separator}Closes #{issue_number}\n"
+    if issue_number in closing_issue_numbers(appended, repo):
+        return appended
+    return f"Closes #{issue_number}\n\n{body}"
+
+
+def normalize_closes_trailer(body: str, issue_number: int, repo: RepoRef | None = None) -> str:
+    """add_closing_link for a number the caller asserts: a body that already
+    has a `Closes #<other>` trailer is left as it is, so enforce_issue_link
+    fails the push on the mismatch and caller intent is never overwritten."""
+    if issue_number not in closing_issue_numbers(body, repo) and _CLOSES_TRAILER_RE.search(
+        _without_code_and_comments(body)
+    ):
+        return body
+    return add_closing_link(body, issue_number, repo)
 
 
 def normalize_task_trailer(body: str, task_id: str) -> str:
@@ -65,24 +222,28 @@ def normalize_task_trailer(body: str, task_id: str) -> str:
     return f"{body}{separator}Task: {task_id}\n"
 
 
-def parse_closes_issue_number(body: str) -> int | None:
-    """Extract the issue number from a `Closes #NN` trailer in *body*, if
-    present. Returns None when no trailer matches -- the git-host-native,
-    lore-blind source of truth for "which issue does this PR close" (lr-eb22f3):
-    a caller (e.g. merge.attestation) that wants to surface the linked issue
-    reads it back out of the PR body via this function rather than tracking
-    it as separate state, so the attestation can never drift from what the
-    PR body actually says. When multiple trailers are present (a case
-    normalize_closes_trailer/enforce_issue_link never produce, but a body
-    could still be hand-edited to contain), the FIRST match wins, mirroring
-    _CLOSES_TRAILER_RE's own single-match search semantics."""
-    match = _CLOSES_TRAILER_RE.search(body)
-    return int(match.group(1)) if match else None
+def parse_task_trailer(body: str) -> str | None:
+    """The work item the `Task: <id>` line of *body* names, in any case of
+    letters; None without one."""
+    found = _TASK_TRAILER_RE.search(body)
+    return found.group(1) if found else None
 
 
-def enforce_issue_link(body: str, issue_number: int | None) -> None:
+def parse_closes_issue_number(body: str, repo: RepoRef | None = None) -> int | None:
+    """The issue a PR body closes: the first `Closes #NN` trailer on its own
+    line, else the first closing reference anywhere in its text; None without
+    one. Read out of the body rather than tracked as separate state, so what is
+    reported can never drift from what the body says."""
+    trailer = _CLOSES_TRAILER_RE.search(_without_code_and_comments(body))
+    if trailer:
+        return int(trailer.group(1))
+    numbers = closing_issue_numbers(body, repo)
+    return numbers[0] if numbers else None
+
+
+def enforce_issue_link(body: str, issue_number: int | None, repo: RepoRef | None = None) -> None:
     """Fail-closed check: when *issue_number* is supplied, *body* (after
-    normalize_closes_trailer has run) MUST carry a matching trailer.
+    normalize_closes_trailer has run) MUST name it with a closing word.
 
     *issue_number* is None in the genuine no-linked-issue case — always
     allowed, no trailer required.
@@ -91,8 +252,7 @@ def enforce_issue_link(body: str, issue_number: int | None) -> None:
     """
     if issue_number is None:
         return
-    match = _CLOSES_TRAILER_RE.search(body)
-    if not match or int(match.group(1)) != issue_number:
+    if issue_number not in closing_issue_numbers(body, repo):
         raise MissingIssueLinkError(
             f"issue link {issue_number} was supplied but the PR body does "
             f"not carry a matching 'Closes #{issue_number}' trailer. This "
@@ -105,8 +265,15 @@ def enforce_issue_link(body: str, issue_number: int | None) -> None:
 
 
 __all__ = [
+    "IssueRef",
+    "RepoRef",
+    "add_closing_link",
+    "closing_issue_numbers",
     "enforce_issue_link",
+    "in_repository",
     "normalize_closes_trailer",
     "normalize_task_trailer",
     "parse_closes_issue_number",
+    "parse_issue_value",
+    "parse_task_trailer",
 ]

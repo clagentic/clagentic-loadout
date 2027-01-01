@@ -60,6 +60,7 @@ from clagentic_loadout.merge.errors import (
     MergeUsageError,
     PlatformMismatchError,
 )
+from clagentic_loadout.merge.issue_link_step import issue_answer
 from clagentic_loadout.merge.live_base import resolve_live_base_tip
 from clagentic_loadout.merge.repo_gate_runtime import gate_source_line, load_repo_gate_at_base
 from clagentic_loadout.merge.repo_path_consistency import assert_repo_path_consistent
@@ -232,6 +233,22 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--merge-message=<line> argument, which loadout-merge joins back with newlines.",
     )
     parser.add_argument(
+        "--issue-task",
+        default=None,
+        dest="issue_task",
+        help="Print --issue-task ID on the merge and merge-check lines: the work item "
+        "whose issue loadout-merge looks up.",
+    )
+    parser.add_argument(
+        "--issue",
+        type=issue_answer,
+        default=None,
+        dest="issue_answer",
+        metavar="N|none",
+        help="Print --issue on the merge and merge-check lines: the answer by hand, "
+        "an issue number or 'none'.",
+    )
+    parser.add_argument(
         "--max-changed-files",
         type=_positive_int,
         default=None,
@@ -290,6 +307,8 @@ class Plan:
     delete_branch: bool = False
     max_changed_files: int | None = None
     accepted_commit_subjects: tuple[str, ...] = ()
+    issue_task: str | None = None
+    issue_answer: "int | str | None" = None
     base_url: str | None = None
     rulings: tuple[dict[str, Any], ...] = ()
 
@@ -338,9 +357,13 @@ def build_lines(plan: Plan) -> list[dict[str, str]]:
         for value in plan.accepted_commit_subjects
         for part in (commit_subjects.ACCEPT_FLAG, value)
     ]
+    issue = [
+        *(["--issue-task", plan.issue_task] if plan.issue_task else []),
+        *(["--issue", str(plan.issue_answer)] if plan.issue_answer is not None else []),
+    ]
     merge = [
         "loadout-merge", *common, "--expected-head-sha", plan.head_sha, *required, *authorized,
-        "--merge-method", plan.merge_method, *message, *cap, *accepted,
+        "--merge-method", plan.merge_method, *message, *cap, *accepted, *issue,
         "--repo-path", plan.repo_path, *base,
     ]
     close = ["loadout-close-pr", *common, *authorized]
@@ -532,6 +555,7 @@ def _run(
         "--repo": repo_arg,
         "--repo-path": args.repo_path,
         **({"--git-host-base-url": base_url} if base_url else {}),
+        **({"--issue-task": args.issue_task} if args.issue_task else {}),
     }
     _check_values({**named, **_ruling_values(rulings)})
     accept_values = tuple(args.accept_commit_subject or ())
@@ -603,7 +627,8 @@ def _run(
         authorized_roles=authorized, merge_method=args.merge_method,
         merge_message=args.merge_message, delete_branch=args.delete_branch,
         max_changed_files=args.max_changed_files,
-        accepted_commit_subjects=accept_values, base_url=base_url, rulings=tuple(rulings),
+        accepted_commit_subjects=accept_values, issue_task=args.issue_task,
+        issue_answer=args.issue_answer, base_url=base_url, rulings=tuple(rulings),
     )
     payload = {
         "result": "procedure",

@@ -18,6 +18,7 @@ OWNER_MODULES: tuple[str, ...] = (
     "child_sandbox",
     "guard.dispatch_config",
     "identity.config",
+    "issue_lookup",
     "merge.post_merge_config",
     "provisioning.model_routing",
     "provisioning.roles",

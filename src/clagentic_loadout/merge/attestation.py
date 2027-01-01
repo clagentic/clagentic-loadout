@@ -135,6 +135,7 @@ def build_attestation_body(
     ci_disposition: str,
     task_id: str | None = None,
     issue_number: int | None = None,
+    issue_by_hand: str | None = None,
     version: str | None = None,
     verdict_evaluations: "list[str] | tuple[str, ...]" = (),
     docs_only_waivers: "list[str] | tuple[str, ...]" = (),
@@ -190,10 +191,12 @@ def build_attestation_body(
         task_id (an ad-hoc mode, for instance); the line is omitted
         entirely in that case, not rendered with a placeholder.
       - `issue_number`: the git-host issue number this PR closes, already
-        resolved by the caller from the PR body's `Closes #NN` trailer
-        (push.issue_link.parse_closes_issue_number) -- git-host-native,
-        never a lore field. None when the PR body carries no such trailer;
-        the line is omitted entirely in that case.
+        resolved by the caller: the one whose closing link it ensured, else
+        the one the PR body closes (push.issue_link.parse_closes_issue_number)
+        -- git-host-native, never a lore field. None when there is none; the
+        line is omitted entirely in that case.
+      - `issue_by_hand`: the answer the merger gave with --issue, rendered as
+        an `Issue given by hand` row; omitted when None.
       - `verdict_evaluations`: one line per required reviewer, from
         merge.gate_evaluation.GateEvaluation.attestation_line: the outcome the
         fence recorded, the outcome the gate computed, and any disposition
@@ -318,6 +321,8 @@ def build_attestation_body(
         rows.append(("task_id", _escape_table_cell(task_id)))
     if issue_number is not None:
         rows.append(("Issue", f"#{issue_number}"))
+    if issue_by_hand:
+        rows.append(("Issue given by hand", _escape_table_cell(issue_by_hand)))
 
     lines = [
         f"{ATTESTATION_HEADER} v{resolved_version}",

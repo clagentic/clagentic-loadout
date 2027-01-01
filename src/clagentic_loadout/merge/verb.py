@@ -720,7 +720,11 @@ from clagentic_loadout.task_id_guard import (
 from clagentic_loadout.push.errors import NamespaceDeniedError, RemoteResolutionError
 from clagentic_loadout.update.channel import ChannelError, resolve_channel
 from clagentic_loadout.push.git_coords import parse_owner_repo
-from clagentic_loadout.push.issue_link import parse_closes_issue_number
+from clagentic_loadout.issue_lookup import repo_config_warnings
+from clagentic_loadout.merge import issue_link_step
+from clagentic_loadout.push import github_backend as push_github_backend
+from clagentic_loadout.push.forgejo_backend import update_pr as forgejo_update_pr
+from clagentic_loadout.push.issue_link import RepoRef, parse_closes_issue_number
 from clagentic_loadout.push.namespace_guard import (
     ALLOWED_NAMESPACES_ENV_VAR,
     check_namespace_allowed,
@@ -847,6 +851,10 @@ EXIT_PRE_CHECK_PENDING = 39
 #: The Forgejo address is not the configured git host; refused before any token
 #: is minted.
 EXIT_HOST_DENIED = 40
+#: The issue link stops the merge: the lookup (user config issue_lookup) still
+#: fails, no work item and no --issue answer is given, or the closing link of a
+#: known issue cannot be written. Nothing was merged; the verb can be run again.
+EXIT_ISSUE_LINK_FAILED = 41
 
 #: Reviewers required to post a clean verdict before a merge is authorized.
 #: A caller wanting a different reviewer roster passes --required-reviewer
@@ -889,6 +897,17 @@ class _ForgejoMergeBackend:
         self._git_host_base = git_host_base
         self._token = token
         self._opener = opener
+
+    @property
+    def token(self) -> str:
+        return self._token
+
+    def update_pr_body(self, owner: str, repo: str, pr_number: int, body: str) -> None:
+        """Replace the pull request's body. Raises PrOpenError."""
+        forgejo_update_pr(
+            self._git_host_base, owner, repo, pr_number, token=self._token, body=body,
+            opener=self._opener,
+        )
 
     def post_merge_attestation(self, owner: str, repo: str, pr_number: int, *, body: str) -> "str | int":
         """Post the merge-completion attestation via the SAME POST-and-verify
@@ -972,6 +991,16 @@ class _GithubMergeBackend:
         self._token = token
         self._opener = opener
         self._caller = caller
+
+    @property
+    def token(self) -> str:
+        return self._token
+
+    def update_pr_body(self, owner: str, repo: str, pr_number: int, body: str) -> None:
+        """Replace the pull request's body. Raises PrOpenError."""
+        push_github_backend.update_pr(
+            owner, repo, pr_number, token=self._token, body=body, opener=self._opener
+        )
 
     def post_merge_attestation(self, owner: str, repo: str, pr_number: int, *, body: str) -> "str | int":
         """Post the merge-completion attestation via the SAME POST-and-verify
@@ -1186,6 +1215,14 @@ def _removal_readers(
     _gate_policy_reader follows), else the host API. A named repository that does
     not hold both commits gives a not-computed report, never a host read."""
     return [_gate_policy_reader(backend, owner=owner, repo=repo, repo_path=repo_path)]
+
+
+def _read_pr_body_and_head(backend, owner: str, repo: str, pr_number: int) -> "tuple[str, str]":
+    try:
+        pr_info = backend.get_pr_info(owner, repo, pr_number)
+    except GateFactUnavailableError as exc:
+        _fail(str(exc), code=EXIT_GATE_FACT_UNAVAILABLE)
+    return pr_info.get("body") or "", forgejo_backend.get_pr_head_sha(pr_info)
 
 
 def _resolve_backend(
@@ -1460,6 +1497,25 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "pattern). Rendered as a 'task_id' line on the merge-completion "
         "attestation when supplied; omitted entirely when absent. Never "
         "resolved or validated here -- passed through verbatim.",
+    )
+    parser.add_argument(
+        "--issue-task",
+        default=None,
+        dest="issue_task",
+        help="Work item whose issue the configured lookup (user config "
+        "issue_lookup) asks for. It is written nowhere. Without it --task-id "
+        "counts, then the 'Task:' line of the pull request body.",
+    )
+    parser.add_argument(
+        "--issue",
+        type=issue_link_step.issue_answer,
+        default=None,
+        dest="issue_answer",
+        metavar="N|none",
+        help="The answer by hand: the issue this pull request closes, or "
+        "'none'. No lookup is made. With a number the closing link is ensured "
+        "before the merge, and the merge comment records the answer. It counts "
+        "whether the lookup is configured or not.",
     )
     parser.add_argument(
         "--allowed-namespace",
@@ -2823,6 +2879,28 @@ def _run(
 
     _refuse_unanswered_login_before_merge(args, resolve_base_branch(pr_info), fetch_auth)
 
+    # The issue link, judged after every gate and before anything is written.
+    # --report-only makes the same lookup and stops the same way.
+    for warning in repo_config_warnings(args.repo_path):
+        print(f"merge: {warning}", file=sys.stderr)
+    issue_repo = RepoRef.for_platform(args.platform, owner, repo, git_host_base)
+
+    def _read_pr() -> "tuple[str, str]":
+        return _read_pr_body_and_head(backend, owner, repo, args.pr_number)
+
+    try:
+        issue_decision = issue_link_step.decide(
+            by_hand=args.issue_answer,
+            issue_task=args.issue_task,
+            task_id=args.task_id,
+            repo=issue_repo,
+            token=backend.token,
+            read_body=lambda: _read_pr()[0],
+            say=lambda line: print(f"merge: {line}", file=sys.stderr),
+        )
+    except issue_link_step.IssueLinkRefused as exc:
+        _fail(f"PR #{args.pr_number} in {owner}/{repo}: {exc}", code=EXIT_ISSUE_LINK_FAILED)
+
     # --report-only stops here: every gate above ran exactly as a real merge
     # would, and a refusal already exited with its own code. Nothing below
     # mutates the host, the tree or any task state.
@@ -2837,6 +2915,9 @@ def _run(
             print(f"merge: report-only -- {unproven_line}")
         for accepted_line in accepted_lines:
             print(f"merge: report-only -- {accepted_line}")
+        if issue_decision.issue is not None:
+            planned = issue_link_step.describe_plan(issue_decision.issue, _read_pr()[0], issue_repo)
+            print(f"merge: report-only -- {planned}")
         print(
             f"merge: report-only -- all gates PASSED; PR #{args.pr_number} in "
             f"{owner}/{repo} would be merged (method={args.merge_method!r}, "
@@ -2866,6 +2947,23 @@ def _run(
         fetch_auth,
         temp_parent=temp_parent,
     )
+
+    # The link is written before the merge: its readers ask once, right after.
+    linked_body: str | None = None
+    if issue_decision.issue is not None:
+        try:
+            linked_body, link_finding = issue_link_step.ensure(
+                issue_decision.issue,
+                repo=issue_repo,
+                gated_head=current_head_sha,
+                read_pr=_read_pr,
+                write_body=lambda body: backend.update_pr_body(owner, repo, args.pr_number, body),
+            )
+        except issue_link_step.IssueLinkRefused as exc:
+            _fail(f"PR #{args.pr_number} in {owner}/{repo}: {exc}", code=EXIT_ISSUE_LINK_FAILED)
+        except issue_link_step.IssueLinkHeadMoved as exc:
+            _fail(f"PR #{args.pr_number} in {owner}/{repo}: {exc}", code=EXIT_STALE_HEAD_SHA)
+        print(f"merge: {link_finding.text()}", file=sys.stderr)
 
     # 9. All gates passed -- execute the merge.
     print(
@@ -2936,11 +3034,12 @@ def _run(
     # implementation.
     # Both work-item IDs (lr-eb22f3): task_id is passed through verbatim from
     # --task-id (the caller's own opaque envelope value, never resolved or
-    # validated here); issue_number is parsed back out of the PR body's own
-    # `Closes #NN` trailer (git-host-native, never a lore field) -- reusing
-    # push.issue_link's single regex rather than a second implementation.
-    pr_body = pr_info.get("body") or ""
-    issue_number = parse_closes_issue_number(pr_body)
+    # validated here); issue_number is the one whose link was just ensured, else
+    # the one the PR body closes, read by push.issue_link's single reader.
+    issue_number = issue_decision.issue
+    if issue_number is None:
+        pr_body = linked_body if linked_body is not None else pr_info.get("body") or ""
+        issue_number = parse_closes_issue_number(pr_body, issue_repo)
     # The Merged SHA row is the commit the merge produced: the readback's
     # verified merge_commit_sha first, then merge_pr's own return, else
     # "unknown" -- never the gated head, which differs whenever the forge
@@ -2956,6 +3055,7 @@ def _run(
         ci_disposition=ci_disposition,
         task_id=args.task_id,
         issue_number=issue_number,
+        issue_by_hand=issue_decision.by_hand,
         verdict_evaluations=[e.attestation_line() for e in gate_evaluations],
         docs_only_waivers=[
             e.docs_only_waiver for e in gate_evaluations if e.docs_only_waiver is not None

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from clagentic_loadout import proc_files
+from clagentic_loadout.bounded_capture import TailBuffer, join_capture, start_tail_capture
 
 #: Seconds the sweep keeps looking for survivors before it reports failure.
 DEFAULT_SETTLE_SECONDS = 5.0
@@ -175,6 +176,33 @@ def run_to_completion(
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
+def run_to_tail(
+    argv: list[str], *, timeout: float, limit: int, cwd: str, env: dict[str, str] | None = None
+) -> tuple[int, TailBuffer]:
+    """Run a command with no input, keeping at most the last *limit* bytes of
+    each stream; returns its exit code and its standard output. A timeout ends
+    the whole tree.
+
+    Raises OSError when it cannot be started, subprocess.TimeoutExpired."""
+    with subprocess.Popen(
+        argv,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as proc:
+        out, _err, readers = start_tail_capture(proc, limit)
+        try:
+            code = proc.wait(timeout)
+        except BaseException:
+            end_process_tree(proc.pid)
+            raise
+        join_capture(readers, 5)
+    return code, out
+
+
 @contextlib.contextmanager
 def raise_on_termination() -> Iterator[None]:
     """For the duration of the block, a catchable termination signal (SIGTERM, SIGHUP)
@@ -203,4 +231,10 @@ def raise_on_termination() -> Iterator[None]:
             signal.signal(number, signal.SIG_DFL if old is None else old)  # type: ignore[arg-type]
 
 
-__all__ = ["DEFAULT_SETTLE_SECONDS", "end_process_tree", "raise_on_termination", "run_to_completion"]
+__all__ = [
+    "DEFAULT_SETTLE_SECONDS",
+    "end_process_tree",
+    "raise_on_termination",
+    "run_to_completion",
+    "run_to_tail",
+]

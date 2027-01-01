@@ -544,7 +544,10 @@ sourced from outside the merge that just happened:
   the gate decided it.
 - **task_id / Issue** — each an independently optional row, omitted
   entirely (never placeholdered) when the invocation carried no `--task-id`
-  or the PR body carried no `Closes #NN` trailer, respectively.
+  or there is no issue, respectively. The issue is the one whose closing link
+  the merge ensured, else the one the PR body closes with a closing word.
+- **Issue given by hand** — the `--issue` answer (`<n>` or `none`), only when
+  one was given.
 
 **Every interpolated value is table-cell-escaped.** Once the
 body is a markdown table, an unescaped `|` or newline inside a value stops
