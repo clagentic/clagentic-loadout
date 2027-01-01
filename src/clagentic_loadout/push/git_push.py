@@ -1171,9 +1171,12 @@ _GIT_OWN_LINE_RE = re.compile(
     r"|remote:(?: |\Z)"
     r"|Everything up-to-date\Z"
     r"|[Bb]ranch '"
-    r"|\d\d:\d\d:\d\d\.\d+ \S+\s+trace: "
+    rf"|{private_repo.TRACE_LINE}"
     r")"
 )
+
+#: Lines that `git push -v` and GIT_TRACE add to a push's stderr.
+_VERBOSE_LINE_RE = re.compile(rf"(?:{private_repo.TRACE_LINE}|Pushing to |POST git-)")
 
 #: What a "To <location>" line must reduce to once the remote locations are
 #: replaced; any other text after "To " is not a location git printed.
@@ -1358,7 +1361,16 @@ def git_push_with_token(
             # classifier or extractor keys on. GitPushError.__init__ (not
             # this function) is what redacts every field before it is ever
             # stored on the raised object -- see that class's own docstring.
-            sub_cause = _classify_push_failure(result.stderr, result.stdout)
+            classified = result.stderr
+            if settings is not None:
+                # The hooks ran as a step of their own, so what --verbose adds is
+                # git's and not a hook's.
+                classified = "".join(
+                    line
+                    for line in result.stderr.splitlines(keepends=True)
+                    if not _VERBOSE_LINE_RE.match(line)
+                )
+            sub_cause = _classify_push_failure(classified, result.stdout)
             explanation = login.explanation(result.stderr)
             # A declined login hides nothing of a pre-push hook that git runs.
             # Without one, the lines ahead of git's summary are git's own.
@@ -1367,6 +1379,10 @@ def git_push_with_token(
             ).has_pre_push_hook()
             if hidden and sub_cause == SUB_CAUSE_LOCAL_HOOK_REJECTED:
                 sub_cause = SUB_CAUSE_UNKNOWN
+            # Known on the private path, where the hooks are a step of their own:
+            # one refused, though it printed nothing to tell by.
+            if hook_refused and sub_cause == SUB_CAUSE_UNKNOWN:
+                sub_cause = SUB_CAUSE_LOCAL_HOOK_REJECTED
 
             # A 403 means the host accepted the credential's authentication,
             # so a wrong-platform credential is excluded: no mismatch hint.
@@ -1408,7 +1424,7 @@ def git_push_with_token(
             masked_local_hook_lines = tuple(
                 _mask(line)
                 for line in (
-                    [] if hidden else _extract_local_hook_lines(result.stderr, result.stdout)
+                    [] if hidden else _extract_local_hook_lines(classified, result.stdout)
                 )
             )
             reached_transport = _has_to_line(result.stderr)

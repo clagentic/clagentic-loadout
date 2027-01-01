@@ -100,6 +100,8 @@ _CHECKOUT_TRANSPORT_KEY_RE = re.compile(
 )
 PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
 _HOOK_EVENT_KEYS = r"^hook\..*\.event$"
+#: The start of a line of git's own trace, as GIT_TRACE=1 writes it.
+TRACE_LINE = r"\d\d:\d\d:\d\d\.\d+ \S+\s+trace: "
 #: The filters a partial clone can be served with.
 _FILTER_RE = re.compile(
     r"blob:none|blob:limit=[0-9]+[kmg]?|tree:[0-9]+|object:type=(?:blob|tree|commit|tag)"
@@ -254,6 +256,15 @@ def _git(args: list[str], *, env: dict, cwd: Path | str | None, stdin: str | Non
         cwd=str(cwd) if cwd is not None else None,
         input=stdin,
     )
+
+
+def split_trace(text: str) -> tuple[str, str]:
+    """(git's trace lines, every other line) of *text*."""
+    trace: list[str] = []
+    other: list[str] = []
+    for line in text.splitlines(keepends=True):
+        (trace if re.match(TRACE_LINE, line) else other).append(line)
+    return "".join(trace), "".join(other)
 
 
 def _git_bytes(args: list[str], *, env: dict, cwd: Path | str | None, stdin: bytes | None = None):
@@ -498,6 +509,8 @@ class Checkout:
         """Run the checkout's pre-push hooks with what `git push` would give
         them, or None when there is nothing to run."""
         if self._git_runs_config_hooks():
+            if not self.has_pre_push_hook():
+                return None
             return self._run_hooks_with_git(remote, url, self._hook_input(branch, oid, remote_oid))
         hook = self._hook_file()
         if hook is None:
@@ -537,7 +550,7 @@ class Checkout:
     ) -> subprocess.CompletedProcess:
         """`git hook run`: the hooks of the config, then the file. git sends what
         they print to stderr; it is returned as stdout, which is never part of a
-        transcript of git's own lines."""
+        transcript of git's own lines. git's trace lines stay on stderr."""
         with tempfile.TemporaryDirectory(prefix="loadout_hook_", dir=self._temp_parent) as temp:
             lines = Path(temp) / "stdin"
             lines.write_bytes(os.fsencode(stdin))
@@ -551,7 +564,8 @@ class Checkout:
                     cwd=self._git_cwd,
                     stdin="",
                 )
-        return subprocess.CompletedProcess(ran.args, ran.returncode, ran.stdout + ran.stderr, "")
+        trace, printed = split_trace(ran.stderr)
+        return subprocess.CompletedProcess(ran.args, ran.returncode, ran.stdout + printed, trace)
 
     def has_pre_push_hook(self) -> bool:
         """True when git runs a pre-push hook for this checkout."""
@@ -560,8 +574,9 @@ class Checkout:
         # Without NO_EXECUTION_CONFIG: it would take the hook file out of the list.
         with self._env_factory(None) as env:
             listed = _git_bytes(["hook", "list", "-z", "pre-push"], env=env, cwd=self._git_cwd)
-        # 1: none. Asked after a push failed, so another failure of the listing is
-        # not raised over that one; the lines are then kept, as with a hook.
+        # 1: none. Another failure of the listing counts as a hook: asked before
+        # the hooks run, git then says what is wrong; asked after a push failed, it
+        # is not raised over that failure.
         if listed.returncode not in (0, 1):
             return True
         entries = os.fsdecode(listed.stdout).split("\0")

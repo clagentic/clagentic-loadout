@@ -360,11 +360,15 @@ def test_the_hook_step_finds_only_its_own_temporary_files(
     assert host.server_ref("refs/heads/feature")
 
 
-@pytest.mark.parametrize("stream", ["", " 1>&2"], ids=["hook-stdout", "hook-stderr"])
+@pytest.mark.parametrize(
+    ("says", "shown"),
+    [('echo "blocked for $2"', 1), ('echo "blocked for $2" 1>&2', 1), ("true", 0)],
+    ids=["hook-stdout", "hook-stderr", "silent-hook"],
+)
 def test_a_refusing_hook_stops_the_push_and_reports_its_masked_output(
-    stream, host, setting_on, monkeypatch, capsys
+    says, shown, host, setting_on, monkeypatch, capsys
 ):
-    _script(host.repo / ".git/hooks/pre-push", f'echo "blocked for $2"{stream}\nexit 1')
+    _script(host.repo / ".git/hooks/pre-push", f"{says}\nexit 1")
 
     code = _push(host, monkeypatch)
 
@@ -372,7 +376,8 @@ def test_a_refusing_hook_stops_the_push_and_reports_its_masked_output(
     assert code == verb.EXIT_PUSH_FAILED, err
     envelope = json.loads(next(line for line in err.splitlines() if line.startswith("{")))
     assert envelope["sub_cause"] == "local-hook-rejected"
-    assert envelope["local_hook_lines"] == [f"blocked for http://{host.server.authority}/[REDACTED]"]
+    said = [f"blocked for http://{host.server.authority}/[REDACTED]"]
+    assert envelope["local_hook_lines"] == said[:shown]
     assert host.url not in err and TOKEN not in err
     assert host.server_ref("refs/heads/feature") is None
     assert not any("receive-pack" in path and "service=" not in path for path in host.server.requests)
@@ -925,6 +930,21 @@ def test_a_failed_push_is_reported_the_same_way(arrange, host, tmp_path, monkeyp
         )
 
     assert reported[0] == reported[1]
+
+
+def test_verbose_keeps_the_label_of_a_failure_that_is_no_hooks(host, setting_on, tmp_path):
+    _diverge(host, tmp_path)
+    for verbose in (False, True):
+        with pytest.raises(git_push.GitPushError) as excinfo:
+            git_push.git_push_with_token("origin", "feature", TOKEN, host.repo, verbose=verbose)
+        error = excinfo.value
+        assert error.sub_cause == "non-fast-forward", error.local_hook_lines
+
+
+def test_trace_lines_are_told_from_what_a_hook_prints():
+    trace = "10:21:02.786402 git.c:463               trace: built-in: git hook run pre-push\n"
+
+    assert private_repo.split_trace(f"said\n{trace}by the hook\n") == (trace, "said\nby the hook\n")
 
 
 def _second_hook_refuses(host, second, tmp_path):
