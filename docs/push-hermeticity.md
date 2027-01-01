@@ -56,8 +56,9 @@ there, but the files themselves cannot be switched off. Four specific hazards in
 be neutralized by environment isolation at all:
 
 - A repo-local `credential.helper` entry (also multi-valued).
-- `http.<url>.extraheader` — exactly where a CI runner (GitHub Actions, GitLab, etc.)
-  commonly writes a token into repo-local config.
+- `http.extraheader` and `http.<url>.extraheader` — exactly where a CI runner (GitHub
+  Actions, GitLab, etc.) commonly writes a token into repo-local config. The form without an
+  address is sent to every host.
 - `includeIf.gitdir` / `includeIf.onbranch` / `includeIf.hasconfig` (git 2.13+) — can load
   arbitrary config from anywhere on the filesystem, making repo-local config a channel for
   indirection to a file that is not itself under `.git/`.
@@ -77,10 +78,11 @@ be neutralized by environment isolation at all:
 checkout pulls in (`git config --list`, with the user's and the system's config switched off)
 for these four hazard classes. **This check fails closed, with no override flag**: if any
 hazard is found, the call raises `RepoLocalConfigHazardError` naming its class and the file it
-stands in (never the key or the value) before any credential is resolved or any network call
-is attempted. A config that git cannot read or parse is refused too. An entry of these classes
+stands in (never the key or the value) before git is given the credential or talks to the
+remote. A config that git cannot read or parse is refused too. An entry of these classes
 in the user's own or the system's config is not refused: a credentialed call does not read
-them (with a git older than 2.32, see "Minimum git version"). A deployment that has a legitimate reason for `http.*.extraheader` or
+them (with a git older than 2.32, see "Minimum git version"). A deployment that has a
+legitimate reason for `http.extraheader`, `http.<url>.extraheader` or
 `url.*.insteadOf`/`pushInsteadOf` in the checkout (e.g. a CI runner's own unrelated token
 injection or URL-rewrite convenience) must not route that repository through this package's
 credentialed push at all -- there is deliberately no bypass, because the "ambient credentials
@@ -91,7 +93,11 @@ A job whose checkout step writes its credential into the checkout's config has t
 step not to keep it there (with `actions/checkout`: `persist-credentials: false`).
 
 **Upgrade note:** an entry of the refused kinds in an included file or in a worktree's config
-is refused like one in `.git/config`.
+is refused like one in `.git/config`. `http.extraheader` without an address is refused like
+`http.<url>.extraheader`: a push, fetch or read-back from a checkout that holds either form
+now stops. To go on, remove the entry from the file the refusal names
+(`git config --file <file> --unset-all http.extraheader`, or the `http.<url>.` form), or have
+the tool that writes it not keep it in the checkout.
 
 ## Minimum git version
 

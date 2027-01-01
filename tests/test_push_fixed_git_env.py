@@ -1482,6 +1482,18 @@ _LOGIN_ROWS = {
     ),
     "home-include-one-level-up-push": ("push", "0", _include_from_home("~/../absent"), None),
     "home-include-absent-fetch-setting-on": ("fetch", "1", _include_from_home("~/absent"), None),
+    "worktree-extraheader-without-an-address-push": (
+        "push", "0", _entry_pulled_in("worktree", "http.extraheader", "X-Extra: yes"),
+        _HAZARD_SAID,
+    ),
+    "included-extraheader-without-an-address-fetch-setting-on": (
+        "fetch", "1", _entry_pulled_in("included", "http.extraheader", "X-Extra: yes"),
+        _HAZARD_SAID,
+    ),
+    "home-include-extraheader-without-an-address-read-back": (
+        "read-back", "0",
+        _include_from_home("~/../../pulled", "http.extraheader", "X-Extra: yes"), _HAZARD_SAID,
+    ),
     "key-with-a-carriage-return-push-setting-on": (
         "push", "1", _checkout_proxy("url.{url}a\rb.insteadOf"), _HAZARD_SAID,
     ),
@@ -1755,3 +1767,24 @@ def test_a_push_names_a_config_it_cannot_read(arrange, host, tmp_path, monkeypat
     assert "git could not read the checkout's config" in err
     assert str(tmp_path) not in out + err
     assert host.server_ref("refs/heads/feature") is None
+
+
+@pytest.mark.parametrize("setting", ["0", "1"], ids=["setting-off", "setting-on"])
+@pytest.mark.parametrize(
+    ("key", "kind"),
+    [("http.extraheader", "http.extraheader"), ("http.{url}.extraheader", "http.*.extraheader")],
+    ids=["without-an-address", "with-an-address"],
+)
+def test_a_push_with_an_extra_header_is_refused_with_nothing_sent(
+    key, kind, setting, host, monkeypatch, capsys
+):
+    monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+    git(["config", key.format(url=host.url), "X-Extra: SENTINEL"], host.repo)
+
+    code = _push(host, monkeypatch)
+
+    out, err = capsys.readouterr()
+    assert code == verb.EXIT_HERMETICITY_FAILED, err
+    assert f"{kind} in '.git/config'" in err
+    assert "SENTINEL" not in out + err
+    assert host.server.requests == []

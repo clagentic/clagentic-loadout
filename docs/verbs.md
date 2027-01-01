@@ -2739,11 +2739,13 @@ exactly what is and is not redacted.
 credentialed git subprocess runs, this verb (via `push.git_hermeticity`) verifies the
 resolved `git` version meets a minimum floor and inspects the config the checkout pulls in
 (`.git/config`, the files it includes and the worktree's own config) for a hermeticity hazard
-(a `credential.*` entry, an `http.*.extraheader` entry, an `includeIf.*` directive, or a
-`url.*.insteadOf`/`pushInsteadOf` redirect rule) that ambient-credential neutralization cannot
-suppress by environment isolation alone. A config git cannot read is refused too. Each of
-these refuses the push before any credential is
-resolved or network call attempted, with no override flag — see
+(a `credential.*` entry, an `http.extraheader` or `http.<url>.extraheader` entry, an
+`includeIf.*` directive, or a `url.*.insteadOf`/`pushInsteadOf` redirect rule) that
+ambient-credential neutralization cannot suppress by environment isolation alone. A config git
+cannot read is refused too. The way out is to remove the entry from the file the refusal
+names; there is no override flag. A config git cannot read is refused before any credential is
+resolved. An entry of the kinds above is refused before git is given the credential or talks
+to the remote — see
 [push-hermeticity.md](push-hermeticity.md) for the full security contract: what ambient
 credential machinery is neutralized on every credentialed call (including the
 `$XDG_CONFIG_HOME/git/config` fallback global-config path), what cannot be neutralized and

@@ -975,8 +975,9 @@ def _hermeticity_preflight(action: str, git_cwd: Path | None, temp_parent: str |
             f"{', '.join(sorted(set(places)))}. The entry can stand in .git/config, in "
             f"a file it includes or in the worktree's own config; git reads each of them and there is no "
             f"environment variable that suppresses it. Remove the offending entry "
-            f"(credential.*, http.*.extraheader, includeIf.*, or url.*.insteadOf/"
-            f"pushInsteadOf) before retrying -- this check fails closed with no override."
+            f"(credential.*, http.extraheader, http.*.extraheader, includeIf.*, or "
+            f"url.*.insteadOf/pushInsteadOf) before retrying -- this check fails closed "
+            f"with no override."
         )
 
 
