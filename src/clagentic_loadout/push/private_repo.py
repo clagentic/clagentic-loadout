@@ -106,13 +106,6 @@ TRACE_LINE = r"\d\d:\d\d:\d\d\.\d+ \S+\s+trace: "
 _FILTER_RE = re.compile(
     r"blob:none|blob:limit=[0-9]+[kmg]?|tree:[0-9]+|object:type=(?:blob|tree|commit|tag)"
 )
-#: A step on the checkout reaches no server, not even to fetch an object a partial
-#: clone lacks. `transfer` allows the one file transport it uses.
-_NO_NETWORK_CONFIG = (
-    "-c", "protocol.allow=never",
-    "-c", "protocol.http.allow=never",
-    "-c", "protocol.https.allow=never",
-)
 _OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 EnvFactory = Callable[[str | None], contextlib.AbstractContextManager]
@@ -391,9 +384,16 @@ class Checkout:
         self._temp_parent = temp_parent
         self._hooks_off: tuple[str, ...] | None = None
 
-    def _run(self, args: list[str], *, stdin: str | None = None) -> subprocess.CompletedProcess:
-        options = [*NO_EXECUTION_CONFIG, *self.config_hooks_off(), *_NO_NETWORK_CONFIG]
+    def _run(
+        self, args: list[str], *, stdin: str | None = None, transports: str = ""
+    ) -> subprocess.CompletedProcess:
+        """One step on the checkout. git uses only the *transports* named in
+        GIT_ALLOW_PROTOCOL, which outranks every `protocol.*` setting of a
+        config; empty, so a step reaches no server, not even to fetch an object
+        a partial clone lacks."""
+        options = [*NO_EXECUTION_CONFIG, *self.config_hooks_off()]
         with self._env_factory(None) as env:
+            env = {**env, "GIT_ALLOW_PROTOCOL": transports}
             return _git([*options, *args], env=env, cwd=self._git_cwd, stdin=stdin)
 
     def _git_runs_config_hooks(self) -> bool:
@@ -445,11 +445,13 @@ class Checkout:
         if carry_objects:
             self._carry_objects(private / "objects")
         alias = f"loadout-{uuid.uuid4().hex}"
-        config = ["-c", "protocol.file.allow=always", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+        config = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
         config += ["-c", f"remote.{alias}.url={private}"]
         for spec in self._fetch_refspecs(remote):
             config += ["-c", f"remote.{alias}.fetch={spec}"]
-        return self._run([*config, "fetch", "--no-recurse-submodules", "--", alias, source])
+        return self._run(
+            [*config, "fetch", "--no-recurse-submodules", "--", alias, source], transports="file"
+        )
 
     def _carry_objects(self, source: Path) -> None:
         """Copy the packs and loose objects in *source* into the checkout."""
@@ -490,7 +492,7 @@ class Checkout:
             results.append(self._run(["config", f"branch.{branch}.remote", remote]))
             results.append(self._run(["config", f"branch.{branch}.merge", f"refs/heads/{branch}"]))
             recorded = all(r.returncode == 0 for r in results)
-        except OSError:
+        except (OSError, FixedGitEnvRefusedError):
             # The push has already succeeded, so this is not its failure.
             recorded = False
         if not recorded:
@@ -508,6 +510,14 @@ class Checkout:
     ) -> subprocess.CompletedProcess | None:
         """Run the checkout's pre-push hooks with what `git push` would give
         them, or None when there is nothing to run."""
+        ran = self._run_pre_push_hooks(remote, url, branch, oid, remote_oid)
+        # A hook can have changed the config: its hooks are read anew.
+        self._hooks_off = None
+        return ran
+
+    def _run_pre_push_hooks(
+        self, remote: str, url: str, branch: str, oid: str, remote_oid: str | None
+    ) -> subprocess.CompletedProcess | None:
         if self._git_runs_config_hooks():
             if not self.has_pre_push_hook():
                 return None
