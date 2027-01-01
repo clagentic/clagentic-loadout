@@ -2778,16 +2778,29 @@ What it does, for `loadout-push` and for the fetches of `loadout-merge` and
   call and removed afterwards, to the address the destination check approved;
 - fetched objects, the tracking ref and the upstream are written to the checkout by
   separate git commands;
-- the repository's `pre-push` hook runs as its own step, with the arguments, standard
-  input, directory and environment `git push` gives it. A non-zero exit stops the push
-  before anything is sent and is reported as `local-hook-rejected`;
+- the repository's `pre-push` hooks run as their own step, with the arguments, standard
+  input, directory and environment `git push` gives them. A non-zero exit of any of them
+  stops the push before anything is sent and is reported as `local-hook-rejected`, and the
+  message names `CLAGENTIC_LOADOUT_FIXED_GIT_ENV=0` as the way to push once without the
+  setting;
+- with git 2.54 or newer, git runs that step (`git hook run`): first the `pre-push` hooks
+  the checkout's config defines (`hook.<name>.event`), in its order, then the hook file. A
+  hook switched off there does not run. An older git runs no hook of a config, and neither
+  does this step;
+- a partial clone is served: the private repository fetches missing objects from the
+  approved fetch address, and what a fetch brings is written into the checkout as a partial
+  clone keeps it;
 - a local path or `file://` destination is handled as with the setting off.
 
 What differs with it on:
 
 - a `pre-push` hook that itself talks to the remote, such as the Git LFS one, needs its
-  own sign-in;
-- no other hook of the checkout runs during these git commands;
+  own sign-in. It is not asked for a login: without one it fails and the push is refused;
+- no other hook of the checkout runs during these git commands, neither a hook file nor a
+  hook of the config; a hook of the config whose name holds an equals sign cannot be
+  switched off, so it is refused with nothing sent;
+- with git 2.54 or newer, what the `pre-push` hooks print on stdout and stderr is reported
+  together;
 - submodules are never pushed or fetched along;
 - a fetch does not bring tags;
 - `FETCH_HEAD` names the private repository's path instead of the remote's URL;
@@ -2795,9 +2808,15 @@ What differs with it on:
   Use `proxy` and `ca_file` above, or the proxy and certificate environment variables git
   reads;
 - other settings in the checkout's config for these network commands are not read either, such as `push.gpgSign`, `push.followTags`, `push.pushOption` or `http.postBuffer`;
-- a partial clone is refused with nothing sent; turn the setting off for it;
-- a push from a checkout that defines a `pre-push` hook in its config (`hook.<name>.event`) is refused with nothing sent; a hook file runs as before;
+- a partial clone is refused with nothing sent when it cannot be served: its fetch address
+  is not an http(s) address; another promisor remote of it is on another host, uses a helper
+  or a transport that is not allowed, or is not configured; its filter is not one of
+  `blob:none`, `blob:limit=<size>`, `tree:<depth>` and `object:type=<type>`; or it holds
+  promisor packs and no filter in its config. The message names the cause and the way out;
 - git 2.32 or newer is needed.
+
+Upgrading, with the setting on: `pre-push` hooks of the checkout's config now run with git
+2.54 or newer, and a partial clone is served; neither is refused any more.
 
 **Working-tree contention check — OPTIONAL, DEFAULT OFF, `push.contention_check`:** a
 pre-flight READ, on the create-PR path only, that refuses when the checked-out branch
@@ -3411,10 +3430,11 @@ on both platforms:
    combined commit status + `/actions/tasks` runner-activity evidence;
    GitHub: combined commit status + `check-runs`). **An EMPTY result (zero
    commit-status entries AND zero check/workflow runs) is an EXPLICIT
-   PASS, not a missing gate** — many repos, this one included, have no CI
+   PASS, not a missing gate** — many repos have no CI
    runner wired up **by design** ("runner explicitly out of scope
-   -> deletion not stub"), and a gate that failed closed on "no CI data"
-   would falsely refuse every merge in such a repo. Observed directly on
+   -> deletion not stub"), and so has a pull request of this repository that does not
+   change the push code (its one workflow runs for those that do). A gate that failed closed on "no CI data"
+   would falsely refuse every merge in such a case. Observed directly on
    this repo's own history at a real PR's head commit: the combined-status
    endpoint returned an empty state and `/actions/tasks` reported
    `total_count: 0` — expected, not a red. A **non-empty** result gates on

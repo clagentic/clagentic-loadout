@@ -148,8 +148,9 @@ import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-#: Per-command configuration under which a git command runs no hook and no
-#: fsmonitor helper, whatever any config file says.
+#: Per-command configuration under which a git command runs no hook file and no
+#: fsmonitor helper, whatever any config file says. It does not stop the hooks a
+#: config defines, which git runs from 2.54 on.
 NO_EXECUTION_CONFIG = (
     "-c",
     f"core.hooksPath={os.devnull}",
