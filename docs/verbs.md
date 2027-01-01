@@ -2492,8 +2492,9 @@ issue_lookup:
 - **Turning it off and on.** `clagentic-loadout config set issue_lookup=null` (or
   `'issue_lookup={}'`) turns it off. Turn it on again by setting the whole section in one value:
   `clagentic-loadout config set 'issue_lookup={command: [work-items, show, "{task_id}"], field: item.issue}'`.
-  Any other value that is not a mapping, and a config file that cannot be read or parsed, is an
-  unusable setting, not "off".
+  Any other value that is not a mapping is an unusable setting, not "off". A config file that
+  does not parse is unusable only when a line of it starts with `issue_lookup` (quoted or not);
+  otherwise, and when it cannot be read at all, the lookup is off.
 
 **What counts as the link.** `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`,
 `resolves` or `resolved`, in any case, with or without a colon, before `#n`, `owner/repo#n` or

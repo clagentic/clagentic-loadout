@@ -156,6 +156,11 @@ SETTINGS = [
     ("word", "issue_lookup: 'off'\n", "must be a mapping"),
     ("does-not-parse", "issue_lookup: [\n", "not valid YAML"),
     ("no-such-date", "issue_lookup: {field: 2026-02-30}\n", "a value in it cannot be read"),
+    ("broken-quoted", "'issue_lookup': [\n", "not valid YAML"),
+    ("broken-without-section", "other: [\n", None),
+    ("broken-only-mentions-it", "# issue_lookup\nother: [\n", None),
+    ("no-such-date-without-section", "other: 2026-02-30\n", None),
+    ("not-text", b"issue_lookup: \xff\n", None),
     ("unknown-key", {"command": COMMAND, "field": "a", "fields": "a"}, "unknown keys"),
     ("command-string", {"command": "work-items {task_id}", "field": "a"}, "issue_lookup.command"),
     ("no-placeholder", {"command": ["work-items"], "field": "a"}, "issue_lookup.command"),
@@ -169,7 +174,9 @@ SETTINGS = [
 def test_the_setting(lookup, name, content, refused):
     if isinstance(content, dict):
         content = yaml.safe_dump({"issue_lookup": content})
-    if content is not None:
+    if isinstance(content, bytes):
+        lookup.config.write_bytes(content)
+    elif content is not None:
         lookup.config.write_text(content)
 
     if refused is None:

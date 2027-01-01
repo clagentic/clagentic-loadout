@@ -7,8 +7,9 @@ user names.
       timeout_seconds: 10                        # at most 60
 
 Off unless set. Only the user-level config file is read: a repository must not
-be able to name a command that these verbs then run. The file is read strictly,
-so a setting that cannot be read is reported, never taken as off.
+be able to name a command that these verbs then run. A file that does not parse
+is reported when its text names the section; otherwise, and when it cannot be
+read at all, the lookup is off, so nobody who never set it is stopped by it.
 
 No message built here holds the command's arguments, its output or the work
 item: arguments and output may carry a secret, and a work item is not for
@@ -56,6 +57,8 @@ WORK_ITEM_PLACEHOLDER = "{task_id}"
 DEFAULT_TIMEOUT_SECONDS = 10
 MAX_TIMEOUT_SECONDS = 60
 OUTPUT_LIMIT_BYTES = 1024 * 1024
+#: The section's key at the start of a line, plain or quoted.
+_SECTION_LINE_RE = re.compile(rf"(?m)^[\"']?{CONFIG_SECTION}\b")
 _WORK_ITEM_RE = re.compile(r"(?!-)[A-Za-z0-9._#/-]{1,128}")
 
 STATUS_ISSUE = "issue"
@@ -113,23 +116,21 @@ class Finding:
 
 
 def load_settings(config_root: str | Path | None = None) -> Settings | None:
-    """The setting, or None when the lookup is off: no file, an empty one, or a
-    section that is absent, null or an empty mapping.
+    """The setting, or None when the lookup is off: no file, a section that is
+    absent, null or an empty mapping, a file that cannot be read, or one that
+    does not parse and does not name the section.
 
     Raises LookupFailed, naming the key."""
     path = user_config_path(config_root)
     try:
         raw = load_user_config_strict(config_root)
-    except UserConfigError as exc:
-        if _holds_nothing(path):
+    except (ValueError, RecursionError) as exc:
+        if not _names_the_section(path):
             return None
-        raise LookupFailed(f"the user config cannot be used: {exc}") from exc
-    except (ValueError, RecursionError):
-        # The parser raises these for a value it cannot build, such as a date
-        # that does not exist; its text would quote the file.
-        raise LookupFailed(
-            f"the user config cannot be used: {path}: a value in it cannot be read"
-        ) from None
+        # The parser raises a plain ValueError for a value it cannot build, such
+        # as a date that does not exist; its text would quote the file.
+        detail = str(exc) if isinstance(exc, UserConfigError) else f"{path}: a value in it cannot be read"
+        raise LookupFailed(f"the user config cannot be used: {detail}") from None
     section = (raw or {}).get(CONFIG_SECTION)
     if section is None or section == {}:
         return None
@@ -161,13 +162,14 @@ def load_settings(config_root: str | Path | None = None) -> Settings | None:
     return Settings(tuple(command), field, timeout)
 
 
-def _holds_nothing(path: Path) -> bool:
-    """True for a file that parses to nothing: it has no section, so it is not
-    an unusable one."""
+def _names_the_section(path: Path) -> bool:
+    """True when a line of the file starts with the section's key. False for a
+    file that cannot be read as text."""
     try:
-        return yaml.safe_load(path.read_text(encoding="utf-8")) is None
-    except (OSError, ValueError, RecursionError, yaml.YAMLError):
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
         return False
+    return _SECTION_LINE_RE.search(text) is not None
 
 
 def repo_config_warnings(repo_root: str | Path | None) -> list[str]:
