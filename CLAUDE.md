@@ -104,7 +104,7 @@ commit subject.
 A PR is reviewable once all of the following are green:
 
 ```sh
-python3 -m pytest              # full suite
+python3 -m pytest -n auto      # full suite
 ```
 
 This includes the CLI conformance suite (every verb's `--help`/`--version`/exit-code
