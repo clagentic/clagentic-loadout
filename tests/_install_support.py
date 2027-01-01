@@ -11,7 +11,9 @@ the tracked files only."""
 from __future__ import annotations
 
 import atexit
+import fcntl
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -145,6 +147,48 @@ def stand_in_builder(root: Path) -> Path:
         path.write_text(template.replace("{parts}", str(parts)).replace("{real}", real))
         path.chmod(0o755)
     return bin_dir
+
+
+def _build_requirements(pyproject: Path) -> list[str]:
+    """The build-system.requires entries of *pyproject*."""
+    table = pyproject.read_text().split("[build-system]", 1)[1]
+    listed = re.search(r"(?m)^requires\s*=\s*\[(.*?)\]", table, re.S)
+    assert listed, f"no build-system.requires in {pyproject}"
+    return re.findall(r"""["']([^"']+)["']""", listed.group(1))
+
+
+def package_folder(root: Path) -> Path:
+    """A folder of wheels a pip install of this package needs: its dependencies and
+    build requirements. Built once under *root*, whoever asks first; the others
+    wait for it. Building it needs the network."""
+    root.mkdir(parents=True, exist_ok=True)
+    wheels = root / "wheels"
+    built = root / "built"
+    with open(root / ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if built.exists():
+            return wheels
+        # The same python3 the installer under test makes its venvs with, and a
+        # pip cache of this folder's own, so nothing under HOME is written.
+        builder = root / "builder"
+        subprocess.run(["python3", "-m", "venv", str(builder)], check=True)
+        source = installable_source()
+        env = {**os.environ, "PIP_CACHE_DIR": str(root / "pip-cache")}
+        for name in ("PIP_NO_INDEX", "PIP_FIND_LINKS"):
+            env.pop(name, None)
+        done = subprocess.run(
+            [
+                str(builder / "bin" / "pip"), "wheel", "--wheel-dir", str(wheels),
+                str(source), *_build_requirements(source / "pyproject.toml"),
+            ],
+            capture_output=True, text=True, env=env,
+        )
+        if done.returncode != 0:
+            raise RuntimeError(
+                f"building the folder of packages failed (it needs network access):\n{done.stderr}"
+            )
+        built.write_text("built\n")
+    return wheels
 
 
 def git_source(tmp_path: Path, name: str) -> Path:

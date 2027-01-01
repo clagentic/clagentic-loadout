@@ -211,6 +211,7 @@ def test_install_sh_pep668_no_pipx_no_uv_selects_venv_tier(tmp_path: Path) -> No
     assert "reusing existing venv" not in result.stderr
 
 
+@pytest.mark.usefixtures("offline_packages")
 def test_install_sh_venv_tier_symlink_refresh_is_idempotent(tmp_path: Path) -> None:
     """Two consecutive real (non-dry-run) venv-tier installs of this
     checkout into the same data dir must both succeed, and the second run
@@ -1129,6 +1130,7 @@ def _tree_listing(root: Path) -> list[str]:
 
 
 @pytest.mark.parametrize("via_env", [False, True], ids=["flag", "env"])
+@pytest.mark.usefixtures("offline_packages")
 def test_install_sh_no_seed_config_leaves_home_untouched(tmp_path: Path, via_env: bool) -> None:
     """--no-seed-config (or CLAGENTIC_LOADOUT_NO_SEED_CONFIG=1) with the venv
     installer and all three dir flags writes nothing under HOME: no seeded
@@ -1166,6 +1168,7 @@ def test_install_sh_no_seed_config_leaves_home_untouched(tmp_path: Path, via_env
 
 
 @pytest.mark.parametrize("no_cache_value", ["0", "1"])
+@pytest.mark.usefixtures("offline_packages")
 def test_install_sh_no_seed_config_ignores_pip_no_cache_dir(
     tmp_path: Path, no_cache_value: str
 ) -> None:
@@ -1513,6 +1516,7 @@ def _shim_run(
     )
 
 
+@pytest.mark.usefixtures("offline_packages")
 def test_install_sh_failed_git_status_still_exports_head_and_says_so(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
     source = git_source(tmp_path, "src-status")

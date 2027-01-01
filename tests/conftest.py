@@ -912,6 +912,24 @@ def stand_in_install(monkeypatch, _stand_in_builder_dir):
     monkeypatch.setenv("PATH", f"{_stand_in_builder_dir}{os.pathsep}{os.environ['PATH']}")
 
 
+@pytest.fixture(scope="session")
+def _package_folder_dir(request, tmp_path_factory):
+    from _install_support import package_folder
+
+    base = tmp_path_factory.getbasetemp()
+    # Under several workers the base temp is per worker and its parent is the run's.
+    shared = base.parent if hasattr(request.config, "workerinput") else base
+    return package_folder(shared / "packages")
+
+
+@pytest.fixture
+def offline_packages(monkeypatch, _package_folder_dir):
+    """For a test that does a real install: pip takes dependencies and build
+    requirements from a folder built once per run, and reaches no index."""
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+    monkeypatch.setenv("PIP_FIND_LINKS", str(_package_folder_dir))
+
+
 @pytest.fixture
 def scratch_tmp(tmp_path, monkeypatch):
     """A per-test directory standing in for the per-process TMPDIR, so tests can
