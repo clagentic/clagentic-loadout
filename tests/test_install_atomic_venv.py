@@ -82,7 +82,7 @@ class _Layout:
         assert done.returncode == 0, done.stderr
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_first_install_migrates_real_directory_venv(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     legacy = layout.data / "venv"
@@ -102,7 +102,7 @@ def test_first_install_migrates_real_directory_venv(tmp_path: Path) -> None:
     layout.assert_bin_links_work()
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_second_install_switches_atomically_keeps_previous_and_prunes(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     legacy = layout.data / "venv"
@@ -128,7 +128,7 @@ def test_second_install_switches_atomically_keeps_previous_and_prunes(tmp_path: 
     layout.assert_bin_links_work()
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_failed_build_leaves_live_venv_untouched(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     good = layout.install(_source_copy(tmp_path, "src-good"))
@@ -147,7 +147,7 @@ def test_failed_build_leaves_live_venv_untouched(tmp_path: Path) -> None:
     layout.assert_bin_links_work()
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_failed_verification_leaves_live_venv_untouched(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     good = layout.install(_source_copy(tmp_path, "src-good"))
@@ -170,7 +170,7 @@ def test_failed_verification_leaves_live_venv_untouched(tmp_path: Path) -> None:
     layout.assert_bin_links_work()
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_console_script_never_fails_during_a_reinstall(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     first = layout.install(_source_copy(tmp_path, "src-1"))
@@ -304,7 +304,7 @@ def test_release_is_built_from_the_commit_not_from_untracked_or_ignored_files(
     assert list(scratch.iterdir()) == [], "the export directory outlived the install"
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_clean_commit_reuses_its_verified_release(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     src = _git_source(tmp_path, "src-clean")
@@ -365,7 +365,7 @@ def _verify(release: Path, call: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_a_script_that_fails_is_named_and_an_older_release_is_checked_one_by_one(
-    tmp_path: Path, offline_packages: None
+    tmp_path: Path, copied_releases: None
 ) -> None:
     layout = _Layout(tmp_path)
     src = _git_source(tmp_path, "src-verify")
@@ -449,7 +449,7 @@ def test_release_missing_declared_dependency_is_refused_and_live_untouched(
     assert layout.releases() == releases_before
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_reused_release_missing_a_dependency_is_never_switched_live_as_is(
     tmp_path: Path,
 ) -> None:
@@ -469,7 +469,7 @@ def test_reused_release_missing_a_dependency_is_never_switched_live_as_is(
     assert _live_python(layout, "import jsonschema, referencing") == ""
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_check_install_verb_lists_dependencies_on_a_complete_release(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     assert layout.install(_source_copy(tmp_path, "src-complete")).returncode == 0
@@ -486,7 +486,7 @@ def test_check_install_verb_lists_dependencies_on_a_complete_release(tmp_path: P
         assert name in plain.stdout.lower()
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_check_install_verb_names_a_dependency_that_does_not_import(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     assert layout.install(_source_copy(tmp_path, "src-broken-dep")).returncode == 0

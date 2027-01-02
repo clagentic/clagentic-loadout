@@ -176,7 +176,7 @@ def test_installer_does_not_touch_permissions_by_default(tmp_path: Path) -> None
     assert not (home / ".claude").exists()
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_installer_registers_the_rule_only_when_asked(tmp_path: Path) -> None:
     settings = tmp_path / "chosen" / "settings.json"
     settings.parent.mkdir()

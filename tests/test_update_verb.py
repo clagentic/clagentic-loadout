@@ -112,7 +112,7 @@ def test_ac1_switch_keeps_previous_release(host: _Host, tmp_path: Path, capsys) 
     assert done.returncode == 0
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_ac2_failed_verification_leaves_live_release(host: _Host, tmp_path: Path, capsys) -> None:
     src_a = git_source(tmp_path, "src-a")
     assert host.run(capsys, source=src_a)[0] == EXIT_OK
@@ -213,7 +213,7 @@ def _link(path: Path) -> str | None:
     return os.readlink(path) if path.is_symlink() else None
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_channel_install_then_promotion(host: _Host, tmp_path: Path, capsys) -> None:
     src = git_source(tmp_path, "src-chan")
     rc, first, err = host.run(capsys, source=src)
@@ -344,7 +344,7 @@ def test_configured_channel_and_force_flag(host: _Host, tmp_path: Path, capsys) 
     assert host.live() == _head(src)
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_prune_keeps_live_previous_live_and_channel_releases(
     host: _Host, tmp_path: Path, capsys
 ) -> None:
@@ -399,7 +399,7 @@ def _mend(saved: dict[Path, bytes]) -> None:
         script.write_bytes(content)
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_previous_restores_the_kept_release(host: _Host, tmp_path: Path, capsys) -> None:
     src = git_source(tmp_path, "src-restore")
     a = _head(src)

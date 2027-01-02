@@ -211,7 +211,7 @@ def test_install_sh_pep668_no_pipx_no_uv_selects_venv_tier(tmp_path: Path) -> No
     assert "reusing existing venv" not in result.stderr
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_install_sh_venv_tier_symlink_refresh_is_idempotent(tmp_path: Path) -> None:
     """Two consecutive real (non-dry-run) venv-tier installs of this
     checkout into the same data dir must both succeed, and the second run
@@ -1516,7 +1516,7 @@ def _shim_run(
     )
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_install_sh_failed_git_status_still_exports_head_and_says_so(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
     source = git_source(tmp_path, "src-status")

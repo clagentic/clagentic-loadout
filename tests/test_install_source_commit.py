@@ -45,7 +45,7 @@ def _read_installed(layout: _Layout) -> subprocess.CompletedProcess[str]:
     )
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_clean_checkout_records_full_sha_and_clean(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     src = git_source(tmp_path, "src")
@@ -82,7 +82,7 @@ def test_dirty_checkout_release_is_head_only_and_records_clean(tmp_path: Path) -
     assert edited and all("EDITED_AFTER_COMMIT" not in p.read_text() for p in edited)
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_non_git_source_reports_unknown_and_exits_zero(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     result = layout.install(source_copy(tmp_path, "plain"))
@@ -152,7 +152,7 @@ def test_install_leaves_source_checkout_status_unchanged(tmp_path: Path) -> None
     assert _porcelain(src) == before == ""
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_reinstall_of_clean_sha_keeps_the_record(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     src = git_source(tmp_path, "src")
@@ -185,7 +185,7 @@ def test_invalid_utf8_record_reads_as_unknown_and_exits_zero(tmp_path: Path, mon
     assert capsys.readouterr().out == "commit=unknown\ndirty=unknown\n"
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("copied_releases")
 def test_exported_release_id_and_record_do_not_depend_on_checkout_dirt(tmp_path: Path) -> None:
     for dirty in (False, True):
         root = tmp_path / f"d{int(dirty)}"
