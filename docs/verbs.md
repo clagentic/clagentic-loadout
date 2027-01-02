@@ -4640,6 +4640,22 @@ loadout-tag-release --role merger --platform github \
     --authorized-role merger
 ```
 
+**Release rules.** Before any write, and also with `--dry-run`, the verb applies
+the rules of [`release-check`](#clagentic-loadout-release-check--is-a-release-in-order),
+the same code:
+
+- The version has to be newer than the last one of its channel. The channel is
+  the one given with `--channel`, otherwise the one the tag's form names (a
+  prerelease or not). The last version is the newest version tag of that channel
+  on the host, unless `--last-version` names it. Name it to tag a maintenance
+  version of an older line.
+- `--product-version`, `--channel` and `--text FILE` (repeatable, with `--limit`)
+  are judged when they are given.
+
+All faults of these rules are named in one message, with exit code `50`. A
+`--text` file that cannot be read or is no text is `51`. The result's
+`not_checked` lists the rules nothing was given for.
+
 **Guard chain**, in this order: the namespace guard, then the merge-authority
 check (the same `AuthorityProvider` seam `loadout-merge` uses; a tag has no pull
 request, so it is asked about pull request 0), then the tag name and commit
@@ -4659,10 +4675,12 @@ the tag is read back and must resolve to the commit.
 lowercase hex characters), `--annotated` with `--message` (otherwise the tag is
 lightweight), `--dry-run` (run every check, print the plan, write nothing),
 `--role`, `--authorized-role` (repeatable), `--allowed-namespace` (repeatable),
-`--git-host-base-url` (Forgejo API base URL; ignored for GitHub).
+`--git-host-base-url` (Forgejo API base URL; ignored for GitHub),
+`--product-version`, `--channel` (`stable` | `prerelease`), `--last-version`,
+`--text` (repeatable) and `--limit` (see the release rules above).
 
 **Result.** One JSON object on stdout: `repo`, `tag`, `commit`, `annotated`,
-`default_branch`, `platform`, `readback_sha`, `platform_response_id`, the shared
+`default_branch`, `platform`, `not_checked`, `readback_sha`, `platform_response_id`, the shared
 `readback` object and `dry_run`. A dry run carries the plan fields and
 `dry_run: true` only.
 
@@ -4674,7 +4692,8 @@ a host fact could not be read, `46` the create call failed, `47` the readback
 did not resolve to the commit, `48` `--role` does not match the attested
 identity, `49` the Forgejo address is not the
 [configured git host](integration.md#credentialed-requests-go-to-the-configured-git-host)
-(no token was minted).
+(no token was minted), `50` a release rule is not met, `51` a `--text` file
+cannot be read or is no text.
 
 ### `clagentic-loadout release-check` — is a release in order
 
