@@ -40,9 +40,16 @@ paths:
 test:
   # One worker per core (pytest-xdist), and the slowest tests listed at the end.
   # Set as an ini override so that what PYTEST_ADDOPTS says comes after it and
-  # wins: "-n 2" or "-n 0" there changes the number of workers.
+  # wins. With the network on, a variable exported in the shell does not reach the
+  # run: change the number of workers with --env PYTEST_ADDOPTS="-n 2" (or "-n 0"),
+  # or with test.env in the user config.
   full: [python3, -m, pytest, "--override-ini=addopts=-n auto --dist worksteal --durations=25", "--junitxml={junit}"]
   files: [python3, -m, pytest, "--override-ini=addopts=-n auto --dist worksteal --durations=25", "--junitxml={junit}"]
+  # The tests a change touches since its base, with the checks that read the tree:
+  # scripts/impacted_tests.py picks the files and appends them to the command
+  # after "--", which is the full command.
+  impacted: [python3, scripts/impacted_tests.py, --base, "{base}", --, python3, -m, pytest, "--override-ini=addopts=-n auto --dist worksteal --durations=25", "--junitxml={junit}"]
+  base: origin/main
   # One installer test installs from the package index, as a user does, and the
   # folder of packages the other real installs use is downloaded once per run.
   network: true
