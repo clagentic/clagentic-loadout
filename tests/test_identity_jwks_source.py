@@ -94,7 +94,9 @@ class _Handler(BaseHTTPRequestHandler):
 def _serve(handler_body: bytes, redirect: bool = False):
     handler = type("H", (_Handler,), {"body": handler_body, "redirect": redirect})
     server = HTTPServer(("127.0.0.1", 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+    ).start()
     return server
 
 
