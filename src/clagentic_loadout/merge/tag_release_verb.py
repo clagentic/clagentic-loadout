@@ -402,7 +402,6 @@ def _run(
         raise MergeUsageError("--annotated requires a non-empty --message")
     if args.message is not None and not args.annotated:
         raise MergeUsageError("--message is only meaningful with --annotated")
-    product_version, last_version, text = _given_for_the_rules(args)
 
     # The role is bound to the attested identity before any I/O, exactly as on
     # loadout-merge and loadout-close-pr.
@@ -417,6 +416,8 @@ def _run(
         _fail(f"attested-identity resolution FAILED -- {exc}", EXIT_CALLER_INVOKER_MISMATCH)
     role = args.role if args.role is not None else attested_identity.subject
     bind_caller(role, caller_explicit=True, identity=attested_identity)
+    # Only now, so that a refused caller has no file read for it.
+    product_version, last_version, text = _given_for_the_rules(args)
 
     git_host_base = _resolve_git_host_base(args.git_host_base_url)
 

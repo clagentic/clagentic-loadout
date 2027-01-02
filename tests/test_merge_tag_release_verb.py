@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from clagentic_loadout.merge import tag_release_verb as verb
+from clagentic_loadout.transport import attestation
 from clagentic_loadout.transport.credential_provider import CredentialProviderError
 from clagentic_loadout.transport.git_host_api import DEFAULT_GIT_HOST_BASE_URL
 
@@ -207,12 +208,13 @@ def _argv(platform: str, *, tag: str = _TAG, commit: str = _COMMIT, extra: tuple
     ]
 
 
-def _run(argv, host=None, *, tokens=None, authority=None):
+def _run(argv, host=None, *, tokens=None, authority=None, **kwargs):
     code = verb.main(
         argv,
         token_provider=tokens if tokens is not None else _Tokens(),
         authority_provider=authority if authority is not None else _Authority(True),
         opener=host,
+        **kwargs,
     )
     return code
 
@@ -438,10 +440,12 @@ _RULES = [
     ("text-too-long", _TAG, (), ("--text", "long.md", "--limit", "5"), verb.EXIT_NOT_IN_ORDER,
      "6 characters"),
     ("two-faults-in-one-run", _TAG, (), ("--product-version", "0.2.0", "--text", "long.md",
-     "--limit", "5"), verb.EXIT_NOT_IN_ORDER, "6 characters"),
+     "--limit", "5"), verb.EXIT_NOT_IN_ORDER, ("6 characters", "'0.2.0'")),
     ("all-given-and-in-order", _TAG, (), ("--product-version", "0.1.0", "--channel", "stable",
      "--last-version", "none", "--text", "long.md"), verb.EXIT_OK, None),
     ("unreadable-text", _TAG, (), ("--text", "absent.md"), verb.EXIT_TEXT_UNREADABLE, "absent.md"),
+    ("refused-caller-reads-no-file", _TAG, (), ("--role", "merger", "--text", "absent.md"),
+     verb.EXIT_CALLER_INVOKER_MISMATCH, "merger"),
     ("last-version-no-version", _TAG, (), ("--last-version", "latest"), verb.EXIT_USAGE, "latest"),
 ]
 
@@ -456,9 +460,15 @@ class TestReleaseRules:
         (tmp_path / "long.md").write_text("123456", encoding="utf-8")
         extra = tuple(str(tmp_path / a) if a.endswith(".md") else a for a in extra)
         host = _Host("github", tags={t: _COMMIT for t in tags})
-        assert _run(_argv("github", tag=tag, extra=(*extra, *dry_run)), host) == code
+        argv = _argv("github", tag=tag, extra=(*extra, *dry_run))
+        # A row that names a role runs as another identity than it names.
+        identity = attestation.Identity("builder", attestation.SOURCE_CONFIGURED)
+        kwargs = {"identity_provider": lambda: identity} if "--role" in extra else {}
+        assert _run(argv, host, **kwargs) == code
         if code != verb.EXIT_OK:
-            assert named in capsys.readouterr().err
+            err = capsys.readouterr().err
+            for part in named if isinstance(named, tuple) else (named,):
+                assert part in err
             assert host.writes == []
 
     @pytest.mark.parametrize("platform", _PLATFORMS)

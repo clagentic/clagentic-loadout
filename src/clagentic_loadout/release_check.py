@@ -56,6 +56,12 @@ TAG_NAME_RE = re.compile(
     re.ASCII,
 )
 
+#: The lines a tag file holds: a name alone (``git tag -l``), or an object id and
+#: a tag ref (``git ls-remote --tags``).
+_TAG_LINE_RE = re.compile(
+    r"(?:(?:[0-9a-f]{40}|[0-9a-f]{64})\s+refs/tags/(?P<ref>\S+?)(?:\^\{\})?|(?P<name>\S+))\Z"
+)
+
 RULE_TAG_FORM = "tag-form"
 RULE_TAG_FREE = "tag-free"
 RULE_PRODUCT_VERSION = "product-version"
@@ -89,13 +95,15 @@ def is_version(version: str) -> bool:
 def _precedence(version: str) -> tuple:
     """A sort key in the order of semantic versioning. *version* passes is_version."""
     core, _, pre = version.removeprefix("v").partition("-")
-    numbers = tuple(int(part) for part in core.split("."))
+    # A number without leading zeros compares by its length, then its digits.
+    # int() would refuse one of more than 4300 digits.
+    numbers = tuple((len(part), part) for part in core.split("."))
     if not pre:
         return numbers, (1,)
     # Numeric identifiers sort as numbers and before all others; a shorter list
     # that is a prefix of a longer one sorts first, as tuples do.
     identifiers = tuple(
-        (0, int(part), "") if part.isdigit() else (1, 0, part) for part in pre.split(".")
+        (0, len(part), part) if part.isdigit() else (1, 0, part) for part in pre.split(".")
     )
     return numbers, (0, identifiers)
 
@@ -210,20 +218,26 @@ def read_text(paths: Sequence[str]) -> str | None:
 
 
 def read_tag_list(path: str) -> frozenset[str] | None:
-    """The tag names in *path*, one per line, or None for the word ``none``.
-    The last word of a line is the name, so the output of ``git tag -l`` and of
-    ``git ls-remote --tags`` both serve. A file without any name is refused: it
-    is what a listing that did not work leaves behind."""
+    """The tag names in *path*, one per line, or None for the word ``none``. The
+    output of ``git tag -l`` and of ``git ls-remote --tags`` both serve. Any
+    other line refuses the file, and so does a file without any name: both are
+    what a listing that did not work leaves behind."""
     if path == NONE:
         return None
-    names = frozenset(
-        line.split()[-1].removeprefix("refs/tags/").removesuffix("^{}")
-        for line in _read(path).splitlines()
-        if line.strip()
-    )
+    names = set()
+    for number, line in enumerate(_read(path).splitlines(), start=1):
+        if not line.strip():
+            continue
+        match = _TAG_LINE_RE.match(line.strip())
+        if match is None:
+            raise UnreadableInputError(
+                f"{path!r} is no list of tags: line {number} is neither a tag name "
+                "nor a line of git ls-remote --tags"
+            )
+        names.add(match["ref"] or match["name"])
     if not names:
         raise UnreadableInputError(f"{path!r} names no tag; if there is none, say {NONE}")
-    return names
+    return frozenset(names)
 
 
 class _Parser(argparse.ArgumentParser):

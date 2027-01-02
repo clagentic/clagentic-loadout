@@ -37,6 +37,7 @@ _FILES = {
     "binary": b"ab\0cd",
     "latin": b"\xff\xfe",
     "empty": b"",
+    "failed-listing": b"v1.0.0\nfatal: Could not read from remote repository.\n",
 }
 
 
@@ -81,6 +82,9 @@ _CASES = [
     ("text-not-utf8", {"text": "latin"}, 171, None),
     ("unreadable-tag-list", {"existing-tags": "absent"}, 171, None),
     ("tag-list-without-a-name", {"existing-tags": "empty"}, 171, None),
+    ("error-text-as-a-tag-list", {"existing-tags": "failed-listing"}, 171, None),
+    ("a-number-past-the-digit-limit", {"last-version": "1." + "9" * 5000 + ".0"}, 170,
+     ["newer-version"]),
     ("input-left-out", {"last-version": None}, 1, None),
     ("empty-value", {"product-version": ""}, 1, None),
     ("last-version-no-version", {"last-version": "latest"}, 1, None),
