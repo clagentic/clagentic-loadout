@@ -4717,11 +4717,13 @@ clagentic-loadout release-check --tag v1.1.0 --product-version 1.1.0 \
 | `--product-version` | the version in the product's own file | the product has no such file |
 | `--channel` | `stable` or `prerelease` | not accepted |
 | `--last-version` | the last version of that channel | a first release |
-| `--existing-tags` | a file, one tag per line: the output of `git tag -l` or `git ls-remote --tags` | there is no tag |
+| `--existing-tags` | a file: the output of `git tag -l` or `git ls-remote --tags` | there is no tag |
 | `--text` (repeatable) | the text of the release page, as a file; several files are joined | there is no page |
 
-A tag file that names no tag is refused, because a listing that did not work
-leaves such a file behind. A shallow checkout has no tags; list the remote's.
+A tag file that names no tag is refused, and so is one with a line that is
+neither a tag name nor an object id with `refs/tags/<name>`, because a listing
+that did not work leaves such a file behind. A shallow checkout has no tags; list
+the remote's.
 
 | Rule | Not in order when |
 |---|---|
@@ -4786,9 +4788,10 @@ module.exports.generateNotes = ({ script, earlierTexts = [] }, context) => {
   const dir = mkdtempSync(join(tmpdir(), "release-check-"));
   writeFileSync(join(dir, "notes.md"), nextRelease.notes || "");
   const tags = execFileSync("git", ["tag", "-l"], { cwd, env, encoding: "utf8" });
-  // A tag that exists is an older version being given another channel: only
-  // its text is new.
-  const isNew = !tags.split("\n").includes(nextRelease.gitTag);
+  // A version that is being given another channel has its tag on this branch
+  // already: only its text is new. A tag that exists elsewhere is not among
+  // these and is refused.
+  const isNew = !branch.tags.some((tag) => tag.gitTag === nextRelease.gitTag);
   if (isNew && tags) writeFileSync(join(dir, "tags.txt"), tags);
 
   execFileSync("python3", [
