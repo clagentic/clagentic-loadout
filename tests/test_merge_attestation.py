@@ -18,6 +18,8 @@ since a table row and a bullet line both carry the same label/value text.
 
 from __future__ import annotations
 
+import pytest
+
 from clagentic_loadout.merge.attestation import ATTESTATION_HEADER, build_attestation_body
 
 _FULL_SHA = "a" * 40
@@ -194,6 +196,18 @@ class TestWorkItemLines:
         )
         assert "lr-eb22f3" in body
         assert "#42" in body
+
+    @pytest.mark.parametrize("by_hand", ["--issue 42", "--issue none", None])
+    def test_the_answer_by_hand_is_recorded_only_when_given(self, by_hand):
+        body = build_attestation_body(
+            gated_head_sha=_FULL_SHA,
+            merged_sha=_FULL_SHA,
+            ci_disposition="no-runner-by-design (0 commit-status entries at HEAD)",
+            issue_by_hand=by_hand,
+            version="1.0.0",
+        )
+        assert ("| Issue given by hand |" in body) is (by_hand is not None)
+        assert by_hand is None or by_hand in body
 
     def test_issue_number_zero_is_not_treated_as_absent(self):
         # issue_number=0 is not a realistic git-host issue number, but the

@@ -11,8 +11,7 @@ import re
 import subprocess
 import tempfile
 
-from clagentic_loadout.bounded_capture import join_capture, start_tail_capture
-from clagentic_loadout.process_tree import end_process_tree
+from clagentic_loadout.process_tree import run_to_tail
 from clagentic_loadout.unshipped.git_read import Checkout
 from clagentic_loadout.unshipped.origin import RemoteRefs
 from clagentic_loadout.unshipped.report import Part, Reason, reason_for
@@ -30,26 +29,15 @@ def installed_commit(command: tuple[str, ...]) -> str:
     name = command[0]
     with tempfile.TemporaryDirectory(prefix="loadout-unshipped-") as neutral:
         try:
-            proc = subprocess.Popen(
-                list(command),
-                cwd=neutral,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
+            code, out = run_to_tail(
+                list(command), timeout=VERSION_TIMEOUT_SECONDS, limit=_OUTPUT_LIMIT, cwd=neutral
             )
         except OSError as exc:
             raise Reason(reason_for(f"starting the version command {name!r}", exc)) from exc
-        with proc:
-            out, _err, readers = start_tail_capture(proc, _OUTPUT_LIMIT)
-            try:
-                code = proc.wait(VERSION_TIMEOUT_SECONDS)
-            except subprocess.TimeoutExpired as exc:
-                end_process_tree(proc.pid)
-                raise Reason(
-                    f"the version command {name!r} did not finish in {VERSION_TIMEOUT_SECONDS} seconds"
-                ) from exc
-            join_capture(readers, 5)
+        except subprocess.TimeoutExpired as exc:
+            raise Reason(
+                f"the version command {name!r} did not finish in {VERSION_TIMEOUT_SECONDS} seconds"
+            ) from exc
     if code != 0:
         raise Reason(f"the version command {name!r} exited {code}")
     found = _COMMIT_ID_RE.search(out.value())

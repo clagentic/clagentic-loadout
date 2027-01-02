@@ -235,6 +235,20 @@ def test_the_object_pins_the_live_head_and_every_line_carries_the_same_facts(wor
     assert tokens["head"][:3] == ["loadout-git-host-api", "--caller", ROLE]
 
 
+@pytest.mark.parametrize("answer_", ["12", "none", None])
+def test_the_issue_options_are_printed_on_the_merge_lines_only(world, capsys, answer_):
+    extra = ["--issue-task=WI-7", *([f"--issue={answer_}"] if answer_ else [])]
+
+    code, payload, err = world.procedure(capsys, *extra)
+
+    assert code == 0, err
+    for step, tokens in tokens_of(payload).items():
+        carries = step in ("merge", "merge_check")
+        assert values(tokens, "--issue-task") == (["WI-7"] if carries else []), step
+        assert values(tokens, "--issue") == ([answer_] if carries and answer_ else []), step
+    assert merge_verb._build_arg_parser().parse_args(tokens_of(payload)["merge"][1:]).issue_task == "WI-7"
+
+
 def test_every_printed_line_runs_as_written_through_the_real_entry_points(world, capsys):
     code, payload, err = world.procedure(capsys, f"--rulings={world.rulings_file()}")
     assert code == 0, err

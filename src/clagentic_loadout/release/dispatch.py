@@ -67,7 +67,6 @@ import hashlib
 import hmac
 import json
 import os
-import re
 import sys
 import urllib.error
 import urllib.parse
@@ -75,6 +74,7 @@ import urllib.request
 from typing import Any
 
 from clagentic_loadout._version import get_version
+from clagentic_loadout.push.issue_link import parse_closes_issue_number, parse_task_trailer
 from clagentic_loadout.release.secrets_config import (
     DEFAULT_ROLE,
     SecretEnvError,
@@ -152,12 +152,9 @@ def is_valid_status_hook_url(url: str) -> bool:
 
 # ---------------------------------------------------------------------------
 # Trailer parsing (same-repo GitHub case) — reads the keyword-linking
-# grammar off a merged PR body: `Task: <id>` and `Closes #NN`, each on their
-# own line, no colon on the Closes form.
+# grammar off a merged PR body: `Task: <id>` on its own line, and the issue a
+# closing word names (push.issue_link's readers).
 # ---------------------------------------------------------------------------
-
-_TASK_TRAILER_RE = re.compile(r"(?im)^\s*task:\s*(\S+)\s*$")
-_CLOSES_TRAILER_RE = re.compile(r"(?im)^\s*closes\s+#(\d+)\s*$")
 
 
 def parse_trailers(pr_body: str) -> tuple[str | None, int | None]:
@@ -173,10 +170,8 @@ def parse_trailers(pr_body: str) -> tuple[str | None, int | None]:
     """
     if not pr_body:
         return None, None
-    task_match = _TASK_TRAILER_RE.search(pr_body)
-    closes_match = _CLOSES_TRAILER_RE.search(pr_body)
-    task_id = task_match.group(1) if task_match else None
-    issue_number = int(closes_match.group(1)) if closes_match else None
+    task_id = parse_task_trailer(pr_body)
+    issue_number = parse_closes_issue_number(pr_body)
     return task_id, issue_number
 
 

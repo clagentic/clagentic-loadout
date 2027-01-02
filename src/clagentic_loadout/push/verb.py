@@ -78,6 +78,9 @@ PRESERVED (load-bearing, not identity):
     required (--require-bot-identity).
   - Issue linking (push.issue_link): --issue asserts a matching
     'Closes #NN' trailer; fails closed before any push/PR call.
+  - Issue lookup (issue_lookup, push.issue_link_step): OFF unless the user
+    config names a lookup command; adds the closing link where it is missing
+    and refuses nothing.
   - Task-id trailer (push.issue_link, lr-eb22f3): --task-id auto-injects a
     'Task: <task_id>' trailer into the PR body if absent (never fails
     closed -- there is no enforcement analog to --issue's fail-closed
@@ -303,10 +306,14 @@ from clagentic_loadout.push.identity_config import (
     InvalidBuilderIdentityConfigError,
     load_builder_identity,
 )
+from clagentic_loadout.issue_lookup import repo_config_warnings
+from clagentic_loadout.push.issue_link_step import IssueLinkStep
 from clagentic_loadout.push.issue_link import (
+    RepoRef,
     enforce_issue_link,
     normalize_closes_trailer,
     normalize_task_trailer,
+    parse_issue_number,
 )
 from clagentic_loadout.push.namespace_guard import (
     check_namespace_allowed,
@@ -556,6 +563,13 @@ def _fail(message: str, code: int, *, envelope: dict | None = None) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _issue_number(text: str) -> int:
+    number = parse_issue_number(text)
+    if number is None:
+        raise argparse.ArgumentTypeError(f"{text!r} is not an issue number")
+    return number
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="push",
@@ -753,13 +767,22 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--issue",
-        type=int,
+        type=_issue_number,
         default=None,
         dest="issue_number",
         help="Issue number this PR closes. When supplied, a 'Closes #NN' "
         "trailer is auto-injected if absent, and the push fails closed if "
         "the body ends up without a matching trailer. Omit when there is "
         "genuinely no linked issue.",
+    )
+    parser.add_argument(
+        "--issue-task",
+        default=None,
+        dest="issue_task",
+        help="Work item whose issue the configured lookup (user config "
+        "issue_lookup) asks for. It is written nowhere. Without it --task-id "
+        "counts, then the 'Task:' line of the body. Without the setting it "
+        "changes nothing.",
     )
     parser.add_argument(
         "--task-id",
@@ -2506,13 +2529,6 @@ def _run(
     if body is not None and args.task_id:
         body = normalize_task_trailer(body, args.task_id)
 
-    if body is not None and args.issue_number is not None:
-        body = normalize_closes_trailer(body, args.issue_number)
-        try:
-            enforce_issue_link(body, args.issue_number)
-        except MissingIssueLinkError as exc:
-            _fail(str(exc), code=EXIT_MISSING_ISSUE_LINK)
-
     allowed_namespaces = resolve_allowed_namespaces(
         frozenset(args.allowed_namespaces) if args.allowed_namespaces else None
     )
@@ -2536,6 +2552,17 @@ def _run(
             code=EXIT_REMOTE_ERROR,
         )
     args.platform = resolved_platform
+
+    if body is not None and args.issue_number is not None:
+        repo_ref = _repo_ref_best_effort(args, raw_remote_url)
+        body = normalize_closes_trailer(body, args.issue_number, repo_ref)
+        try:
+            enforce_issue_link(body, args.issue_number, repo_ref)
+        except MissingIssueLinkError as exc:
+            _fail(str(exc), code=EXIT_MISSING_ISSUE_LINK)
+
+    for warning in repo_config_warnings(project_root):
+        print(f"push: {warning}", file=sys.stderr)
 
     # HOST-CONFIG-CEILING (lr-57573e): resolved (and, on a malformed
     # push_host_guard.allowed_hosts config value, refused via
@@ -2582,6 +2609,38 @@ def _run(
         staged=staged, identity_fields=identity_fields, temp_parent=temp_parent,
         token_child_env=token_child_env,
     )
+
+
+def _repo_ref_best_effort(args: argparse.Namespace, raw_remote_url: str | None) -> RepoRef | None:
+    """The target repository as far as it can be told before it is resolved:
+    an issue reference that names a repository is compared with it. None when
+    it cannot be told; the step that resolves it reports why."""
+    api_base = ""
+    try:
+        if args.platform != PLATFORM_GITHUB:
+            api_base, owner, repo = git_coords.parse_forgejo_coords(raw_remote_url or "")
+        if args.repo:
+            owner, repo = git_coords.parse_owner_repo(args.repo)
+        elif args.platform == PLATFORM_GITHUB:
+            return None
+    except RemoteResolutionError:
+        return None
+    return RepoRef.for_platform(args.platform, owner, repo, api_base)
+
+
+def _read_pr_body(args, owner: str, repo: str, api_base: str, number: int, *, token: str, opener) -> str:
+    if args.platform == PLATFORM_GITHUB:
+        return github_backend.get_pr_body(owner, repo, number, token=token, opener=opener)
+    return forgejo_get_pr_body(api_base, owner, repo, number, token=token, opener=opener)
+
+
+def _write_pr_body(
+    args, owner: str, repo: str, api_base: str, number: int, body: str, *, token: str, opener
+) -> None:
+    if args.platform == PLATFORM_GITHUB:
+        github_backend.update_pr(owner, repo, number, token=token, body=body, opener=opener)
+    else:
+        forgejo_update_pr(api_base, owner, repo, number, token=token, body=body, opener=opener)
 
 
 def _require_git_host(api_base: str, config_root: str | Path | None) -> None:
@@ -2877,6 +2936,23 @@ def _run_update_pr(
             current_body, body, separator=_APPEND_BODY_SEPARATOR
         )
 
+    issue_step = IssueLinkStep(
+        issue_number=args.issue_number, issue_task=args.issue_task, task_id=args.task_id,
+        repo=RepoRef.for_platform(args.platform, owner, repo, api_base), token=token,
+    )
+    if effective_body is not None:
+        effective_body = issue_step.linked(effective_body)
+    elif issue_step.enabled:
+        current_body = issue_step.read(
+            lambda: _read_pr_body(
+                args, owner, repo, api_base, args.pr_number, token=token, opener=opener
+            )
+        )
+        if current_body is not None:
+            linked_body = issue_step.linked(current_body)
+            if linked_body != current_body:
+                effective_body = linked_body
+
     # Every read and refusal is behind us: the PATCH is the first remote
     # write, so the staged pair is spent here and on every path after.
     staged.consume()
@@ -2915,6 +2991,7 @@ def _run_update_pr(
         result["verdict_records"] = verification_record_ids
     if reused_records:
         result["reused_records"] = [record.id for record in reused_records]
+    issue_step.report(result)
     result.update(identity_fields or {})
     print(json.dumps(result))
     return EXIT_OK
@@ -3389,6 +3466,12 @@ def _run_create_pr(
 
     pre_existing = fold_pr_number is not None
     pr_number = fold_pr_number
+    issue_step = IssueLinkStep(
+        issue_number=args.issue_number, issue_task=args.issue_task, task_id=args.task_id,
+        repo=RepoRef.for_platform(args.platform, owner, repo, api_base), token=token,
+    )
+    if not pre_existing:
+        body = issue_step.linked(body)
     try:
         if pre_existing:
             pass  # fold form: the PR already exists, so no create call is made
@@ -3422,6 +3505,13 @@ def _run_create_pr(
             _fail_create_pr(exc, remote_readback_envelope)
 
     pr_url = _pr_url(args, owner, repo, api_base, pr_number)
+    if pre_existing:
+        issue_step.link_open_pr(
+            lambda: _read_pr_body(args, owner, repo, api_base, pr_number, token=token, opener=opener),
+            lambda linked: _write_pr_body(
+                args, owner, repo, api_base, pr_number, linked, token=token, opener=opener
+            ),
+        )
 
     # NO bare local head_sha (lr-361de3, FALSE-REPORT FIX): prior to this
     # fix, the envelope carried BOTH a bare `head_sha` (this verb's own local
@@ -3450,6 +3540,7 @@ def _run_create_pr(
     if reused_records:
         envelope["verification"] = VERIFICATION_REUSED
         envelope["reused_records"] = [record.id for record in reused_records]
+    issue_step.report(envelope)
     envelope.update(identity_fields or {})
     ratio = ratio_for_push(project_root, args.base)
     envelope["ratio"] = ratio

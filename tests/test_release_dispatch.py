@@ -101,13 +101,11 @@ class TestParseTrailers:
     def test_empty_body_returns_none_none(self):
         assert dispatch.parse_trailers("") == (None, None)
 
-    def test_colon_form_does_not_match_closes(self):
-        """The 'Closes: #NN' colon form is not the keyword-linking grammar
-        and must not be treated as a match."""
-        body = "Task: proj-9999\nCloses: #42\n"
-        task_id, issue = dispatch.parse_trailers(body)
-        assert task_id == "proj-9999"
-        assert issue is None
+    @pytest.mark.parametrize("line", ["Closes: #42", "Fixes #42", "This resolves #42."])
+    def test_every_closing_word_is_read(self, line):
+        """The shared closing-reference reader: the colon form and the other
+        closing words count, anywhere in the text."""
+        assert dispatch.parse_trailers(f"Task: proj-9999\n{line}\n") == ("proj-9999", 42)
 
     def test_case_insensitive_trailer_keys(self):
         body = "task: proj-abcd\nCLOSES #7\n"
