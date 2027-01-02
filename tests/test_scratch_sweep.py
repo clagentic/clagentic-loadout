@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -68,6 +69,12 @@ def _dir(base: Path, name: str, *files: str) -> Path:
     return directory
 
 
+def _large(base: Path) -> Path:
+    """A directory for a slowed deletion, under a name of its own: the sweep takes
+    any process on the host that holds a name as using it, and tests run side by side."""
+    return _dir(base, f"large-{uuid.uuid4().hex}", "a", "b", "c")
+
+
 def _using(path: Path) -> list[int]:
     """The processes whose command line names *path*."""
     found = []
@@ -78,7 +85,7 @@ def _using(path: Path) -> list[int]:
     return found
 
 
-def _wait(condition: Callable[[], object], seconds: float = 20.0) -> None:
+def _wait(condition: Callable[[], object], seconds: float = 60.0) -> None:
     deadline = time.monotonic() + seconds
     while not condition():
         assert time.monotonic() < deadline, "the condition never held"
@@ -293,11 +300,12 @@ def test_what_happens_beside_a_sweep_is_no_error(
 def test_the_bound_ends_the_child_inside_a_directory_and_the_next_sweep_takes_the_rest(
     monkeypatch: pytest.MonkeyPatch, base: Path
 ) -> None:
-    large = _dir(base, "large", "a", "b", "c")
+    large = _large(base)
     marked = Path(f"{large}{scratch_sweep.MARK}")
     with monkeypatch.context() as slow:
         _age(slow)
-        slow.setattr(scratch_sweep, "SWEEP_SECONDS", 3.0)
+        # Room for the child to start and delete one file on a busy host.
+        slow.setattr(scratch_sweep, "SWEEP_SECONDS", 10.0)
         slow.setattr(scratch_sweep, "_DELETE", _SLOW + scratch_sweep._DELETE)
 
         assert scratch_sweep.sweep() == "scratch sweep: removed 0, kept 1 (time bound 1)"
@@ -344,13 +352,13 @@ def test_a_deletion_that_cannot_happen_touches_nothing_and_raises_nothing(
 
 
 def test_the_child_of_a_sweep_that_is_killed_outright_ends_at_the_bound(base: Path) -> None:
-    large = _dir(base, "large", "a", "b", "c")
+    large = _large(base)
     marked = Path(f"{large}{scratch_sweep.MARK}")
     source = f"""
 import time, types
 from clagentic_loadout import scratch_sweep
 scratch_sweep.time = types.SimpleNamespace(time=lambda: time.time() + {_LATER}, monotonic=time.monotonic)
-scratch_sweep.SWEEP_SECONDS = 5.0
+scratch_sweep.SWEEP_SECONDS = 10.0
 scratch_sweep._DELETE = {_SLOW!r} + scratch_sweep._DELETE
 scratch_sweep.sweep()
 """
@@ -363,7 +371,8 @@ scratch_sweep.sweep()
         sweeping.wait()
     assert _using(base), "the child was already gone, so its own limit was not what ended it"
 
-    _wait(lambda: not _using(base), seconds=10.0)
+    # Well under the 60 s the slowed child would otherwise sleep.
+    _wait(lambda: not _using(base), seconds=30.0)
 
     assert scratch_sweep.sweep() == "scratch sweep: removed 1, kept 0"
     assert list(base.iterdir()) == []
@@ -485,13 +494,14 @@ def test_the_sweep_does_not_count_toward_the_commands_timeout(
     tmp_path: Path, base: Path, reports: Path, capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch, entry: str
 ) -> None:
-    large = _dir(base, "large", "a", "b", "c")
+    large = _large(base)
     _age(monkeypatch)
-    monkeypatch.setattr(scratch_sweep, "SWEEP_SECONDS", 4.0)
+    monkeypatch.setattr(scratch_sweep, "SWEEP_SECONDS", 10.0)
     monkeypatch.setattr(scratch_sweep, "_DELETE", _SLOW + scratch_sweep._DELETE)
 
-    # The sweep takes its 4 seconds and the command 3, within a timeout of 6.
-    line = _enter(entry, tmp_path / "repo", capsys, sleep=3, timeout=6)
+    # The sweep takes its 10 seconds and the command over 1, within a timeout of 10:
+    # counted, the sweep would leave the command nothing; not counted, it has 9 to spare.
+    line = _enter(entry, tmp_path / "repo", capsys, sleep=1, timeout=10)
 
     assert line == "scratch sweep: removed 0, kept 1 (time bound 1)"
     assert _using(base) == []
