@@ -101,13 +101,22 @@ commit subject.
 
 ## Before opening a PR
 
-A PR is reviewable once all of the following are green:
+A PR goes to review once the tests the change touches are green:
 
 ```sh
-python3 -m pytest -n auto      # full suite
+clagentic-loadout test run impacted
 ```
 
-This includes the CLI conformance suite (every verb's `--help`/`--version`/exit-code
+The selection (`scripts/impacted_tests.py`) follows what imports the changed code,
+always takes the checks that read the tree, and takes everything when it cannot tell.
+The whole suite runs once before the merge, over the tree main will get, once the
+reviews are clean:
+
+```sh
+clagentic-loadout test run full
+```
+
+The whole suite includes the CLI conformance suite (every verb's `--help`/`--version`/exit-code
 behavior) and the anonymization guard (`tests/test_anonymization_guard.py`), which blocks
 internal identity, operator hosts, and internal repo references from landing in product
 code or public-facing docs — plus an AST-based dimension of the same guard that walks

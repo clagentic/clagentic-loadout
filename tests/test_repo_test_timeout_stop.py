@@ -104,6 +104,15 @@ def _wait_for_phase(run_id: str, phase: str) -> dict:
         time.sleep(0.1)
 
 
+def _wait_for_group_to_end(pgid: int) -> None:
+    """A killed process stays a member of its group until it is reaped, which can
+    be after `stop` returns. Fails the test when a member lives on."""
+    deadline = time.monotonic() + _WAIT
+    while not liveness.group_gone(pgid):
+        assert time.monotonic() < deadline, f"process group {pgid} still has a member"
+        time.sleep(0.02)
+
+
 def _queued_behind_a_holder(tmp_path: Path) -> tuple[dict, dict, Path]:
     """A detached run of a hanging command, and a second detached run of the same
     checkout that waits for its lock, once it reads queued: both started summaries,
@@ -200,10 +209,10 @@ def test_stop_ends_the_supervisor_and_the_command_session_and_the_run_reads_stop
     assert stopped["stopped_by"] and stopped["stopped_at"]
     assert "stopped" in err
     assert not any(liveness.is_alive(identity) for identity in processes)
+    # Its command group is gone as a whole, and the run's scratch goes with it.
+    _wait_for_group_to_end(command_group)
     code, read, _ = _call(capsys, "report", started["run_id"], "--summary")
     assert (code, read["state"], read["counts"]) == (exits.EXIT_OK, store.STATE_STOPPED, None)
-    # Its command group is gone as a whole, and the run's scratch went with it.
-    assert liveness.group_gone(command_group)
     assert read["scratch"]["removed"] is True
     # A second stop finds a terminal run and reports it, changing nothing.
     before = (reports / started["run_id"] / store.RESULT_FILE).read_bytes()
@@ -328,7 +337,7 @@ def test_stop_ends_the_command_that_outlived_its_killed_supervisor_and_the_recor
         assert stopped["state"] == store.STATE_INTERRUPTED
         assert stopped["surviving_command"]["pid"] == command_pid and stopped["surviving_command"]["ended_by"]
         assert "surviving command was ended" in err
-        assert liveness.group_gone(command_pid)
+        _wait_for_group_to_end(command_pid)
         assert not any(liveness.is_alive(identity) for identity in processes)
         # On a loaded host a process of the ended group may not be reaped yet when
         # stop looks; the scratch is then kept and a later report removes it.

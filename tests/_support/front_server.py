@@ -71,7 +71,9 @@ class FrontServer:
             self.passwords.append(basic_password(header))
 
     def __enter__(self) -> "FrontServer":
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
         return self
 
     def __exit__(self, *exc) -> None:
