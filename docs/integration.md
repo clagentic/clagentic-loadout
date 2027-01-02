@@ -696,6 +696,10 @@ no longer accepted.
 
 The optional `fixed_git_env` setting gives the git runs of the push a fixed hook and
 config environment; see [verbs.md](verbs.md#fixed-git-environment--optional-default-off).
+With it on, the checkout's `pre-push` hooks run, the ones its config defines included
+with git 2.54 or newer, and a partial clone is served from the approved fetch address.
+A hook is not asked for a login; `CLAGENTIC_LOADOUT_FIXED_GIT_ENV=0` is the way to push
+once without the setting.
 
 ### Host restriction (git-host-api read verb)
 

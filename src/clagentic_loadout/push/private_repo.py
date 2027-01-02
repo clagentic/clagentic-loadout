@@ -6,7 +6,11 @@ a repository's own config cannot. With it on, each network git command runs
 from a private bare repository with a fixed config, which borrows the
 checkout's objects through an alternates file (`PrivateRepository`). Objects,
 refs and upstream reach the checkout through separate git commands, and the
-repository's pre-push hook runs as a step of its own (`Checkout`).
+repository's pre-push hooks run as a step of their own (`Checkout`).
+
+For a partial clone the private repository gets a promisor remote of its own, at
+the approved fetch address (`read_partial_clone`), and what a fetch brings is
+copied into the checkout's object directory as files.
 
 The caller passes an `env_factory(token)` context manager that builds the
 environment of one git command; each step gets an environment of its own.
@@ -28,6 +32,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from clagentic_loadout.merge.pre_check_env import without_git_location
+from clagentic_loadout.push.destination_guard import (
+    CATEGORY_OFF_HOST,
+    CATEGORY_UNSUPPORTED_TRANSPORT,
+    DestinationDeniedError,
+    check_fetch_destination,
+)
 from clagentic_loadout.push.git_hermeticity import (
     NO_EXECUTION_CONFIG,
     RepoLocalConfigHazardError,
@@ -56,6 +66,10 @@ _OFF = ("0", "false", "no", "off")
 #: The hook runner hands its alias to git through GIT_CONFIG_GLOBAL, which git
 #: reads from this version on.
 _MIN_GIT_VERSION = (2, 32)
+
+#: From this version on git runs the hooks its config defines, beside the hook
+#: file, and `git hook run` runs the set a push would.
+_GIT_RUNS_CONFIG_HOOKS = (2, 54)
 
 _TURN_OFF = (
     f"This step sent nothing. To use the other path, set {CONFIG_SECTION}.{KEY_ENABLED} to false "
@@ -86,6 +100,12 @@ _CHECKOUT_TRANSPORT_KEY_RE = re.compile(
 )
 PARTIAL_CLONE_KEYS = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
 _HOOK_EVENT_KEYS = r"^hook\..*\.event$"
+#: The start of a line of git's own trace, as GIT_TRACE=1 writes it.
+TRACE_LINE = r"\d\d:\d\d:\d\d\.\d+ \S+\s+trace: "
+#: The filters a partial clone can be served with.
+_FILTER_RE = re.compile(
+    r"blob:none|blob:limit=[0-9]+[kmg]?|tree:[0-9]+|object:type=(?:blob|tree|commit|tag)"
+)
 _OBJECT_ID_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 EnvFactory = Callable[[str | None], contextlib.AbstractContextManager]
@@ -106,6 +126,19 @@ class Settings:
     enabled: bool
     proxy: str | None = None
     ca_file: str | None = None
+
+
+@dataclass(frozen=True)
+class PartialClone:
+    """What the private repository of a partial clone is configured with: a
+    promisor remote *name* of its own at *url*. *by_name* fetches through that
+    remote, so that git applies *object_filter* and marks the pack as promised,
+    as it does for a fetch of a promisor remote."""
+
+    url: str
+    name: str
+    object_filter: str | None
+    by_name: bool
 
 
 def load_settings(config_root: str | Path | None = None) -> Settings:
@@ -218,6 +251,36 @@ def _git(args: list[str], *, env: dict, cwd: Path | str | None, stdin: str | Non
     )
 
 
+def split_trace(text: str) -> tuple[str, str]:
+    """(git's trace lines, every other line) of *text*."""
+    trace: list[str] = []
+    other: list[str] = []
+    for line in text.splitlines(keepends=True):
+        (trace if re.match(TRACE_LINE, line) else other).append(line)
+    return "".join(trace), "".join(other)
+
+
+def _git_bytes(args: list[str], *, env: dict, cwd: Path | str | None, stdin: bytes | None = None):
+    """As `_git`, for a listing: text mode would turn a carriage return in a key
+    or name into a line end and replace bytes that are not UTF-8."""
+    return subprocess.run(
+        ["git", *args],
+        capture_output=True,
+        env=env,
+        cwd=str(cwd) if cwd is not None else None,
+        input=stdin,
+    )
+
+
+def _listing(args: list[str], *, env: dict, cwd: Path | str | None, what: str) -> list[str]:
+    """The entries of a NUL-terminated git listing; [] when git finds none."""
+    result = _git_bytes(args, env=env, cwd=cwd)
+    # 1: nothing matched.
+    if result.returncode not in (0, 1):
+        raise FixedGitEnvRefusedError(f"{what} failed (exit {result.returncode}).", _TURN_OFF)
+    return [entry for entry in os.fsdecode(result.stdout).split("\0") if entry]
+
+
 def _require(result: subprocess.CompletedProcess, what: str) -> str:
     if result.returncode != 0:
         # git's own text is withheld: it can quote a remote location.
@@ -259,9 +322,12 @@ class PrivateRepository:
     """One private bare repository. Built by `open_private_repository`;
     unusable after it closes."""
 
-    def __init__(self, path: Path, env_factory: EnvFactory) -> None:
+    def __init__(
+        self, path: Path, env_factory: EnvFactory, partial: PartialClone | None = None
+    ) -> None:
         self.path = path
         self._env_factory = env_factory
+        self.partial = partial
 
     # -- network commands: each runs in the environment made for it ------------
 
@@ -281,6 +347,8 @@ class PrivateRepository:
         else:
             dest = source if source.startswith("refs/") else f"refs/heads/{source}"
             refspec = f"+{source}:{dest}"
+        if self.partial is not None and self.partial.by_name:
+            url = self.partial.name
         return self._network(
             env, ["fetch", "--no-tags", "--no-recurse-submodules", "--", url, refspec]
         )
@@ -314,10 +382,49 @@ class Checkout:
         self._git_cwd = git_cwd
         self._env_factory = env_factory
         self._temp_parent = temp_parent
+        self._hooks_off: tuple[str, ...] | None = None
 
-    def _run(self, args: list[str], *, stdin: str | None = None) -> subprocess.CompletedProcess:
+    def _run(
+        self, args: list[str], *, stdin: str | None = None, transports: str = ""
+    ) -> subprocess.CompletedProcess:
+        """One step on the checkout. git uses only the *transports* named in
+        GIT_ALLOW_PROTOCOL, which outranks every `protocol.*` setting of a
+        config; empty, so a step reaches no server, not even to fetch an object
+        a partial clone lacks."""
+        options = [*NO_EXECUTION_CONFIG, *self.config_hooks_off()]
         with self._env_factory(None) as env:
-            return _git([*NO_EXECUTION_CONFIG, *args], env=env, cwd=self._git_cwd, stdin=stdin)
+            env = {**env, "GIT_ALLOW_PROTOCOL": transports}
+            return _git([*options, *args], env=env, cwd=self._git_cwd, stdin=stdin)
+
+    def _git_runs_config_hooks(self) -> bool:
+        return check_git_version(git_cwd=self._git_cwd)[:2] >= _GIT_RUNS_CONFIG_HOOKS
+
+    def config_hooks_off(self) -> tuple[str, ...]:
+        """The git options that switch off, by name, every hook the checkout's
+        config defines; () with a git that runs none. A name `-c` cannot carry
+        is refused."""
+        if self._hooks_off is None:
+            names = []
+            if self._git_runs_config_hooks():
+                with self._env_factory(None) as env:
+                    keys = _listing(
+                        ["config", "-z", "--name-only", "--get-regexp", _HOOK_EVENT_KEYS],
+                        env=env,
+                        cwd=self._git_cwd,
+                        what="listing the hooks of the checkout's config",
+                    )
+                names = sorted({key.removeprefix("hook.").removesuffix(".event") for key in keys})
+            # git splits a `-c` argument at its first equals sign.
+            if any("=" in name for name in names):
+                raise FixedGitEnvRefusedError(
+                    "a hook in this checkout's config has a name with an equals sign, which "
+                    "cannot be switched off for one git command. Rename that hook.",
+                    _TURN_OFF,
+                )
+            self._hooks_off = tuple(
+                part for name in names for part in ("-c", f"hook.{name}.enabled=false")
+            )
+        return self._hooks_off
 
     def note_transport_settings(self) -> None:
         with self._env_factory(None) as env:
@@ -327,15 +434,44 @@ class Checkout:
         result = self._run(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"])
         return result.stdout.strip() if result.returncode == 0 else None
 
-    def transfer(self, remote: str, source: str, private: Path) -> subprocess.CompletedProcess:
+    def transfer(
+        self, remote: str, source: str, private: Path, *, carry_objects: bool = False
+    ) -> subprocess.CompletedProcess:
         """Bring what was fetched into *private* into the checkout, updating
-        FETCH_HEAD and the tracking ref the way a fetch of *remote* would."""
+        FETCH_HEAD and the tracking ref the way a fetch of *remote* would.
+        *carry_objects* copies the fetched objects as files first: a partial
+        clone's private repository cannot serve them to a fetch, which would
+        then only update the refs."""
+        if carry_objects:
+            self._carry_objects(private / "objects")
         alias = f"loadout-{uuid.uuid4().hex}"
-        config = ["-c", "protocol.file.allow=always", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+        config = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
         config += ["-c", f"remote.{alias}.url={private}"]
         for spec in self._fetch_refspecs(remote):
             config += ["-c", f"remote.{alias}.fetch={spec}"]
-        return self._run([*config, "fetch", "--no-recurse-submodules", "--", alias, source])
+        return self._run(
+            [*config, "fetch", "--no-recurse-submodules", "--", alias, source], transports="file"
+        )
+
+    def _carry_objects(self, source: Path) -> None:
+        """Copy the packs and loose objects in *source* into the checkout."""
+        with self._env_factory(None) as env:
+            target = _common_git_dir(self._git_cwd, env) / "objects"
+        found = [*source.glob("pack/pack-*"), *source.glob("[0-9a-f][0-9a-f]/*")]
+        try:
+            # An index is what makes its pack visible, so it goes in last.
+            for path in sorted(found, key=lambda p: p.suffix == ".idx"):
+                place = target / path.relative_to(source)
+                if path.suffix == ".keep" or place.exists():
+                    continue
+                place.parent.mkdir(parents=True, exist_ok=True)
+                draft = place.with_name(f"tmp_loadout_{uuid.uuid4().hex}")
+                shutil.copy2(path, draft)
+                os.replace(draft, place)
+        except OSError as exc:
+            raise FixedGitEnvRefusedError(
+                f"writing the fetched objects into the checkout failed ({type(exc).__name__})."
+            ) from exc
 
     def _fetch_refspecs(self, remote: str) -> list[str]:
         # A git config key, passed as one argument.
@@ -356,7 +492,7 @@ class Checkout:
             results.append(self._run(["config", f"branch.{branch}.remote", remote]))
             results.append(self._run(["config", f"branch.{branch}.merge", f"refs/heads/{branch}"]))
             recorded = all(r.returncode == 0 for r in results)
-        except OSError:
+        except (OSError, FixedGitEnvRefusedError):
             # The push has already succeeded, so this is not its failure.
             recorded = False
         if not recorded:
@@ -367,14 +503,26 @@ class Checkout:
             )
         return recorded
 
-    # -- the repository's own pre-push hook ------------------------------------
+    # -- the repository's own pre-push hooks ------------------------------------
 
     def run_pre_push_hook(
         self, remote: str, url: str, branch: str, oid: str, remote_oid: str | None
     ) -> subprocess.CompletedProcess | None:
-        """Run the checkout's pre-push hook with what `git push` would give it,
-        or None when there is no hook."""
-        hook = self.pre_push_hook()
+        """Run the checkout's pre-push hooks with what `git push` would give
+        them, or None when there is nothing to run."""
+        ran = self._run_pre_push_hooks(remote, url, branch, oid, remote_oid)
+        # A hook can have changed the config: its hooks are read anew.
+        self._hooks_off = None
+        return ran
+
+    def _run_pre_push_hooks(
+        self, remote: str, url: str, branch: str, oid: str, remote_oid: str | None
+    ) -> subprocess.CompletedProcess | None:
+        if self._git_runs_config_hooks():
+            if not self.has_pre_push_hook():
+                return None
+            return self._run_hooks_with_git(remote, url, self._hook_input(branch, oid, remote_oid))
+        hook = self._hook_file()
         if hook is None:
             return None
         stdin = self._hook_input(branch, oid, remote_oid)
@@ -407,8 +555,45 @@ class Checkout:
                     stdin=stdin,
                 )
 
-    def pre_push_hook(self) -> Path | None:
-        """The pre-push hook git runs for this checkout, or None."""
+    def _run_hooks_with_git(
+        self, remote: str, url: str, stdin: str
+    ) -> subprocess.CompletedProcess:
+        """`git hook run`: the hooks of the config, then the file. git sends what
+        they print to stderr; it is returned as stdout, which is never part of a
+        transcript of git's own lines. git's trace lines stay on stderr."""
+        with tempfile.TemporaryDirectory(prefix="loadout_hook_", dir=self._temp_parent) as temp:
+            lines = Path(temp) / "stdin"
+            lines.write_bytes(os.fsencode(stdin))
+            with self._env_factory(None) as env:
+                ran = _git(
+                    [
+                        "-c", "credential.helper=", "hook", "run", "--ignore-missing",
+                        f"--to-stdin={lines}", "pre-push", "--", remote, url,
+                    ],
+                    env=env,
+                    cwd=self._git_cwd,
+                    stdin="",
+                )
+        trace, printed = split_trace(ran.stderr)
+        return subprocess.CompletedProcess(ran.args, ran.returncode, ran.stdout + printed, trace)
+
+    def has_pre_push_hook(self) -> bool:
+        """True when git runs a pre-push hook for this checkout."""
+        if not self._git_runs_config_hooks():
+            return self._hook_file() is not None
+        # Without NO_EXECUTION_CONFIG: it would take the hook file out of the list.
+        with self._env_factory(None) as env:
+            listed = _git_bytes(["hook", "list", "-z", "pre-push"], env=env, cwd=self._git_cwd)
+        # 1: none. Another failure of the listing counts as a hook: asked before
+        # the hooks run, git then says what is wrong; asked after a push failed, it
+        # is not raised over that failure.
+        if listed.returncode not in (0, 1):
+            return True
+        entries = os.fsdecode(listed.stdout).split("\0")
+        return any(e and not e.startswith(("disabled\t", "event-disabled\t")) for e in entries)
+
+    def _hook_file(self) -> Path | None:
+        """The pre-push hook file git runs for this checkout, or None."""
         top = self._run(["rev-parse", "--show-toplevel"])
         root = Path(top.stdout.strip()) if top.returncode == 0 else Path(self._git_cwd or ".")
         # Without NO_EXECUTION_CONFIG: the question is where the hooks really are.
@@ -433,8 +618,13 @@ class Checkout:
 
 
 def _note_checkout_transport_settings(git_cwd: Path | None, env: dict) -> None:
-    listed = _git(["config", "--list", "--name-only"], env=env, cwd=git_cwd)
-    if any(_CHECKOUT_TRANSPORT_KEY_RE.match(key) for key in listed.stdout.splitlines()):
+    listed = _listing(
+        ["config", "-z", "--list", "--name-only"],
+        env=env,
+        cwd=git_cwd,
+        what="listing the checkout's config",
+    )
+    if any(_CHECKOUT_TRANSPORT_KEY_RE.match(key) for key in listed):
         print(
             "git: note -- the checkout's config has proxy or certificate settings; they are "
             f"not used on this path (set {CONFIG_SECTION}.{KEY_PROXY} or "
@@ -448,13 +638,90 @@ def _common_git_dir(git_cwd: Path | None, env: dict) -> Path:
     return (Path(git_cwd or ".") / _require(result, "locating the checkout's git directory")).resolve()
 
 
-def _refuse_partial_clone(git_cwd: Path | None, env: dict, common: Path) -> None:
-    configured = _git(["config", "--name-only", "--get-regexp", PARTIAL_CLONE_KEYS], env=env, cwd=git_cwd)
-    if configured.stdout.strip() or any((common / "objects" / "pack").glob("*.promisor")):
-        raise FixedGitEnvRefusedError(
-            "this checkout is a partial clone, which the fixed git environment does not serve.",
-            _TURN_OFF,
+def _refused_partial_clone(cause: str) -> FixedGitEnvRefusedError:
+    return FixedGitEnvRefusedError(f"this checkout is a partial clone {cause}", _TURN_OFF)
+
+
+def _promisor_remotes(entries: list[str]) -> tuple[set[str], dict[str, str]]:
+    """(the promisor remotes, their filters) in a `config -z` listing of
+    PARTIAL_CLONE_KEYS."""
+    names: set[str] = set()
+    filters: dict[str, str] = {}
+    for entry in entries:
+        key, newline, value = entry.partition("\n")
+        if key == "extensions.partialclone":
+            names.add(value)
+            continue
+        name, _, variable = key.removeprefix("remote.").rpartition(".")
+        if variable == "partialclonefilter":
+            filters[name] = value
+            names.add(name)
+        # A key with no value reads as true.
+        elif not newline or value.lower() not in ("", "false", "no", "off", "0"):
+            names.add(name)
+    return names, filters
+
+
+def read_partial_clone(
+    git_cwd: Path | None,
+    env_factory: EnvFactory,
+    remote: str,
+    fetch_urls: tuple[str, ...],
+    *,
+    temp_parent: str | None = None,
+) -> PartialClone | None:
+    """What a private repository needs to serve the checkout as a partial clone,
+    or None when it is not one. *fetch_urls* are the approved fetch addresses of
+    *remote*. Raises FixedGitEnvRefusedError, naming the cause and no value from
+    the config, when a promisor remote, address or filter cannot be used."""
+    with env_factory(None) as env:
+        entries = _listing(
+            ["config", "-z", "--get-regexp", PARTIAL_CLONE_KEYS],
+            env=env,
+            cwd=git_cwd,
+            what="listing the partial clone settings",
         )
+        common = _common_git_dir(git_cwd, env)
+    names, filters = _promisor_remotes(entries)
+    promised = any((common / "objects" / "pack").glob("*.promisor"))
+    if not names and not promised:
+        return None
+    url = fetch_urls[0]
+    if not url.lower().startswith(("http://", "https://")):
+        raise _refused_partial_clone(
+            "and the fetch address of the remote is not an http(s) address, so there is "
+            "nowhere to fetch its missing objects from. Give the remote an http(s) fetch "
+            "address on the approved host."
+        )
+    if promised and not filters:
+        raise _refused_partial_clone(
+            "with promisor packs and no filter in its config. Set "
+            "remote.<name>.partialclonefilter for its promisor remote."
+        )
+    if not all(_FILTER_RE.fullmatch(value) for value in filters.values()):
+        raise _refused_partial_clone(
+            "with a filter that is not served here. Served are blob:none, blob:limit=<size>, "
+            "tree:<depth> and object:type=<type>."
+        )
+    # The remote itself is approved already.
+    for name in sorted(names - {remote}):
+        try:
+            check_fetch_destination(name, anchor_url=url, git_cwd=git_cwd, temp_parent=temp_parent)
+        except DestinationDeniedError as exc:
+            cause = {
+                CATEGORY_OFF_HOST: "is on another host than the approved address",
+                CATEGORY_UNSUPPORTED_TRANSPORT: "uses a helper or a transport that is not allowed",
+            }.get(exc.category, "is not a configured remote with a usable address")
+            raise _refused_partial_clone(
+                f"with a promisor remote that {cause}. Point it at the approved host over "
+                f"http(s), or take its promisor setting out."
+            ) from exc
+    return PartialClone(
+        url=url,
+        name=f"loadout-{uuid.uuid4().hex}",
+        object_filter=filters.get(remote),
+        by_name=remote in names,
+    )
 
 
 def _quoted(value: str) -> str:
@@ -472,7 +739,10 @@ def _write_config(path: Path, wanted: list[tuple[str, str]], env: dict) -> None:
     entries = []
     for key, value in wanted:
         section, _, name = key.partition(".")
-        entries.append(f"[{section}]\n\t{name} = {_quoted(value)}\n")
+        subsection, dot, variable = name.rpartition(".")
+        if dot:
+            section = f"{section} {_quoted(subsection)}"
+        entries.append(f"[{section}]\n\t{variable} = {_quoted(value)}\n")
     draft = path / "config.new"
     handle = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(handle, "w", encoding="utf-8") as out:
@@ -489,16 +759,6 @@ def _write_config(path: Path, wanted: list[tuple[str, str]], env: dict) -> None:
             )
 
 
-def _refuse_config_hook(git_cwd: Path | None, env: dict) -> None:
-    listed = _git(["config", "-z", "--get-regexp", _HOOK_EVENT_KEYS], env=env, cwd=git_cwd)
-    if any(entry.partition("\n")[2] == "pre-push" for entry in listed.stdout.split("\0")):
-        raise FixedGitEnvRefusedError(
-            "this checkout defines a pre-push hook in its config, which the fixed git "
-            "environment does not run.",
-            _TURN_OFF,
-        )
-
-
 def _build(
     path: Path,
     git_cwd: Path | None,
@@ -506,12 +766,9 @@ def _build(
     env: dict,
     temp: Path,
     *,
-    for_push: bool,
+    partial: PartialClone | None,
 ) -> None:
     common = _common_git_dir(git_cwd, env)
-    _refuse_partial_clone(git_cwd, env, common)
-    if for_push:
-        _refuse_config_hook(git_cwd, env)
     object_format = _git(["config", "--get", "extensions.objectformat"], env=env, cwd=git_cwd)
     own = _own_env(env)
     template = temp / "template"
@@ -526,6 +783,11 @@ def _build(
         wanted.append(("http.proxy", settings.proxy))
     if settings.ca_file:
         wanted.append(("http.sslCAInfo", settings.ca_file))
+    if partial is not None:
+        wanted.append((f"remote.{partial.name}.url", partial.url))
+        wanted.append((f"remote.{partial.name}.promisor", "true"))
+        if partial.object_filter is not None:
+            wanted.append((f"remote.{partial.name}.partialclonefilter", partial.object_filter))
     _write_config(path, wanted, own)
 
     (path / "objects" / "info").mkdir(parents=True, exist_ok=True)
@@ -534,11 +796,13 @@ def _build(
         shutil.copyfile(common / "shallow", path / "shallow")
 
     # The checkout's ref tips, so a fetch asks only for what is missing.
-    listed = _git(
+    listed = _git_bytes(
         ["for-each-ref", "--format=create refs/borrowed/%(refname) %(objectname)"], env=env, cwd=git_cwd
     )
     if listed.returncode == 0 and listed.stdout:
-        _git([f"--git-dir={path}", "update-ref", "--stdin"], env=own, cwd=path, stdin=listed.stdout)
+        _git_bytes(
+            [f"--git-dir={path}", "update-ref", "--stdin"], env=own, cwd=path, stdin=listed.stdout
+        )
 
 
 @contextlib.contextmanager
@@ -548,16 +812,16 @@ def open_private_repository(
     env_factory: EnvFactory,
     *,
     temp_parent: str | None = None,
-    for_push: bool = False,
+    partial: PartialClone | None = None,
 ):
-    """A PrivateRepository for one step, removed on exit. *for_push* also
-    refuses what only a push depends on."""
+    """A PrivateRepository for one step, removed on exit. *partial* is what
+    `read_partial_clone` found."""
     temp = Path(tempfile.mkdtemp(prefix="loadout_private_git_", dir=temp_parent))
     try:
         path = temp / "repo.git"
         with env_factory(None) as env:
-            _build(path, git_cwd, settings, env, temp, for_push=for_push)
-        yield PrivateRepository(path, env_factory)
+            _build(path, git_cwd, settings, env, temp, partial=partial)
+        yield PrivateRepository(path, env_factory, partial)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
 
@@ -568,11 +832,13 @@ __all__ = [
     "Checkout",
     "ENABLE_ENV_VAR",
     "FixedGitEnvRefusedError",
+    "PartialClone",
     "PrivateRepository",
     "Settings",
     "announce",
     "load_settings",
     "open_private_repository",
+    "read_partial_clone",
     "require_supported_git",
     "without_proxy_secrets",
 ]

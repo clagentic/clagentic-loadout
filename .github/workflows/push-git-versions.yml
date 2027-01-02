@@ -1,0 +1,56 @@
+# Runs the push tests with a git that runs the hooks its config defines (2.54 or
+# newer), which a row of those tests needs.
+name: push-git-versions
+
+on:
+  pull_request:
+    paths:
+      - "src/clagentic_loadout/push/**"
+      - "tests/test_push_fixed_git_env.py"
+      - "tests/test_push_git_hermeticity.py"
+      - ".github/workflows/push-git-versions.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  push-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: git is 2.54 or newer
+        run: |
+          version="$(git version | awk '{print $3}')"
+          echo "::notice title=git version::$version"
+          test "$(printf '%s\n' 2.54 "$version" | sort -V | head -n 1)" = 2.54
+      - name: Install
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -e ".[dev]"
+          git config --global user.name "Example Author"
+          git config --global user.email "author@example.com"
+      - name: Push tests
+        env:
+          CLAGENTIC_LOADOUT_TEST_REQUIRE_NEW_GIT: "1"
+        run: |
+          status=0
+          "$RUNNER_TEMP/venv/bin/python" -m pytest \
+            tests/test_push_fixed_git_env.py tests/test_push_git_hermeticity.py \
+            --junitxml="$RUNNER_TEMP/junit.xml" || status=$?
+          "$RUNNER_TEMP/venv/bin/python" - "$RUNNER_TEMP/junit.xml" <<'EOF'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          suites = ET.parse(sys.argv[1]).getroot().iter("testsuite")
+          total = failed = skipped = 0
+          for suite in suites:
+              total += int(suite.get("tests", 0))
+              failed += int(suite.get("failures", 0)) + int(suite.get("errors", 0))
+              skipped += int(suite.get("skipped", 0))
+          passed = total - failed - skipped
+          print(f"::notice title=push tests::passed={passed} failed={failed} skipped={skipped}")
+          EOF
+          exit "$status"

@@ -22,6 +22,7 @@ import pytest
 import yaml
 
 from clagentic_loadout.push import git_push, private_repo, verb
+from clagentic_loadout.push.git_hermeticity import check_git_version
 from clagentic_loadout.push.remote_readback import RemoteReadbackError, read_remote_head
 from clagentic_loadout.transport import provider_config
 from tests._support.front_server import FrontServer, basic_password
@@ -44,8 +45,10 @@ _REPO = "some-owner/some-repo"
 _PROXY_ENV = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy")
 
 #: The GIT_ variables a step of a push may get: what git itself sets for a
-#: program it starts, and the fixed config selection.
+#: program it starts, the fixed config selection, and the transports a step on
+#: the checkout may use.
 STEP_VARIABLES = frozenset({
+    "GIT_ALLOW_PROTOCOL",
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_NOSYSTEM",
     "GIT_CONFIG_PARAMETERS",
@@ -56,9 +59,24 @@ STEP_VARIABLES = frozenset({
     "GIT_TERMINAL_PROMPT",
 })
 
+_GIT = check_git_version()[:2]
+#: Set where git must be new enough: a row that needs it then fails, not skips.
+_REQUIRE_NEW_GIT = "CLAGENTIC_LOADOUT_TEST_REQUIRE_NEW_GIT"
+
 pytestmark = pytest.mark.skipif(
-    not _http_backend_available(), reason="git http-backend is not installed on this host"
+    not _http_backend_available() and not os.environ.get(_REQUIRE_NEW_GIT),
+    reason="git http-backend is not installed on this host",
 )
+
+
+def _needs_git(*version: int) -> None:
+    """For a row about hooks a git config defines."""
+    if _GIT >= version:
+        return
+    said = f"needs git {'.'.join(map(str, version))}, this is {'.'.join(map(str, _GIT))}"
+    if os.environ.get(_REQUIRE_NEW_GIT):
+        pytest.fail(said)
+    pytest.skip(said)
 
 
 @dataclass
@@ -331,22 +349,34 @@ def test_the_hook_step_finds_only_its_own_temporary_files(
         re.sub(r"(loadout_(?:env|hook|push)_)[a-z0-9_]{8}", r"\1*", line)
         for line in record.read_text().splitlines()
     )
-    # The hook's own environment and the file its runner reads.
+    # The hook's own environment and the file its runner reads: the ref lines
+    # where git runs the hooks, else the alias's config.
+    runner_file = "stdin" if _GIT >= (2, 54) else "config"
     assert listing == [
         "./loadout_env_*",
         "./loadout_env_*/home",
         "./loadout_hook_*",
-        "./loadout_hook_*/config",
+        f"./loadout_hook_*/{runner_file}",
         "./loadout_push_*",
     ]
     assert host.server_ref("refs/heads/feature")
 
 
-@pytest.mark.parametrize("stream", ["", " 1>&2"], ids=["hook-stdout", "hook-stderr"])
+#: (what the hook does, a piece of each line of it that is shown)
+_REFUSING_HOOKS = {
+    "hook-stdout": ('echo "blocked for $2"', ["blocked for http://{at}/[REDACTED]"]),
+    "hook-stderr": ('echo "blocked for $2" 1>&2', ["blocked for http://{at}/[REDACTED]"]),
+    "silent-hook": ("true", []),
+    "a-line-like-one-of-git": ('echo "Pushing to there is closed" 1>&2', ["Pushing to there is closed"]),
+    "hook-cannot-sign-in": ('git ls-remote "$2"', ["terminal prompts disabled"]),
+}
+
+
+@pytest.mark.parametrize(("says", "shown"), _REFUSING_HOOKS.values(), ids=_REFUSING_HOOKS.keys())
 def test_a_refusing_hook_stops_the_push_and_reports_its_masked_output(
-    stream, host, setting_on, monkeypatch, capsys
+    says, shown, host, setting_on, monkeypatch, capsys
 ):
-    _script(host.repo / ".git/hooks/pre-push", f'echo "blocked for $2"{stream}\nexit 1')
+    _script(host.repo / ".git/hooks/pre-push", f"{says}\nexit 1")
 
     code = _push(host, monkeypatch)
 
@@ -354,7 +384,11 @@ def test_a_refusing_hook_stops_the_push_and_reports_its_masked_output(
     assert code == verb.EXIT_PUSH_FAILED, err
     envelope = json.loads(next(line for line in err.splitlines() if line.startswith("{")))
     assert envelope["sub_cause"] == "local-hook-rejected"
-    assert envelope["local_hook_lines"] == [f"blocked for http://{host.server.authority}/[REDACTED]"]
+    lines = envelope["local_hook_lines"]
+    assert len(lines) == len(shown), lines
+    for piece, line in zip(shown, lines):
+        assert piece.format(at=host.server.authority) in line
+    assert f"{private_repo.ENABLE_ENV_VAR}=0" in err
     assert host.url not in err and TOKEN not in err
     assert host.server_ref("refs/heads/feature") is None
     assert not any("receive-pack" in path and "service=" not in path for path in host.server.requests)
@@ -412,12 +446,17 @@ def _diverge(host: Host, tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "case",
     ["new-branch", "update", "linked-worktree", "hookspath", "up-to-date",
-     "not-fast-forward", "not-fast-forward-commit-present", "subdirectory"],
+     "not-fast-forward", "not-fast-forward-commit-present", "subdirectory",
+     "config-hook", "config-hook-linked-worktree", "config-hook-subdirectory"],
 )
 def test_the_hook_gets_what_git_itself_would_give_it(
     case, host, setting_on, tmp_path, monkeypatch, capsys
 ):
     repo = host.repo
+    in_config = case.startswith("config-hook")
+    if in_config:
+        _needs_git(2, 54)
+        case = case.removeprefix("config-hook").removeprefix("-")
     if case == "update":
         git(["push", "-q", str(host.bare), "feature"], repo)
         _commit(repo, "more.txt")
@@ -439,6 +478,10 @@ def test_the_hook_gets_what_git_itself_would_give_it(
         _recording_hook(repo / ".githooks" / "pre-push", record)
         (host.repo / ".git" / "info" / "exclude").write_text(".githooks/\n")
         git(["config", "core.hooksPath", ".githooks"], host.repo)
+    elif in_config:
+        _recording_hook(tmp_path / "recording", record)
+        git(["config", "hook.recording.command", str(tmp_path / "recording")], host.repo)
+        git(["config", "hook.recording.event", "pre-push"], host.repo)
     else:
         _recording_hook(host.repo / ".git" / "hooks" / "pre-push", record)
 
@@ -552,40 +595,317 @@ def test_the_result_equals_the_one_without_the_setting(shape, host, tmp_path, mo
     assert outcomes[0] == outcomes[1]
 
 
+# -- hooks the checkout's config defines --------------------------------------
+
+
+def _config_hook(host: Host, tmp_path: Path, name: str, event: str = "pre-push", code: int = 0):
+    """A hook of the config that logs its name, says it and ends with *code*."""
+    script = _script(
+        tmp_path / f"hook-{name}",
+        f'echo {name} >> "{tmp_path / "ran"}"\necho "said by {name}"\ncat >/dev/null 2>&1\nexit {code}',
+    )
+    git(["config", f"hook.{name}.command", str(script)], host.repo)
+    git(["config", "--add", f"hook.{name}.event", event], host.repo)
+
+
+def _file_hook(host: Host, tmp_path: Path, code: int = 0):
+    _script(
+        host.repo / ".git" / "hooks" / "pre-push",
+        f'echo file >> "{tmp_path / "ran"}"\necho "said by file"\nexit {code}',
+    )
+
+
+def _one_config_hook(host, tmp_path):
+    _config_hook(host, tmp_path, "one")
+
+
+def _config_order_then_the_file(host, tmp_path):
+    _file_hook(host, tmp_path)
+    _config_hook(host, tmp_path, "second")
+    _config_hook(host, tmp_path, "first")
+
+
+def _a_config_hook_fails(host, tmp_path):
+    _config_hook(host, tmp_path, "failing", code=3)
+    _config_hook(host, tmp_path, "later")
+    _file_hook(host, tmp_path)
+
+
+def _the_file_fails_beside_the_config(host, tmp_path):
+    _config_hook(host, tmp_path, "passing")
+    _file_hook(host, tmp_path, code=1)
+
+
+def _switched_off_by_name(host, tmp_path):
+    _config_hook(host, tmp_path, "off", code=1)
+    git(["config", "hook.off.enabled", "false"], host.repo)
+
+
+def _switched_off_for_the_event(host, tmp_path):
+    _config_hook(host, tmp_path, "off", code=1)
+    git(["config", "hook.pre-push.enabled", "false"], host.repo)
+
+
+def _hook_of_another_event(host, tmp_path):
+    _config_hook(host, tmp_path, "other", event="pre-commit", code=1)
+
+
+def _a_hook_adds_a_hook(host, tmp_path):
+    """The added one is for an event of the steps after the pre-push hooks."""
+    script = _script(
+        tmp_path / "hook-adder",
+        f'echo adder >> "{tmp_path / "ran"}"\ncat >/dev/null\n'
+        f'git config hook.late.command \'echo late >> "{tmp_path / "ran"}"; cat >/dev/null\'\n'
+        "git config hook.late.event reference-transaction",
+    )
+    git(["config", "hook.adder.command", str(script)], host.repo)
+    git(["config", "hook.adder.event", "pre-push"], host.repo)
+
+
+#: (arrangement, the git it needs, the hooks that ran, whether the push is refused)
+_CONFIG_HOOK_ROWS = {
+    "one-hook": (_one_config_hook, (2, 54), ["one"], False),
+    "config-order-then-the-file": (
+        _config_order_then_the_file, (2, 54), ["second", "first", "file"], False,
+    ),
+    "a-config-hook-fails": (_a_config_hook_fails, (2, 54), ["failing", "later", "file"], True),
+    "the-file-fails": (_the_file_fails_beside_the_config, (2, 54), ["passing", "file"], True),
+    "switched-off-by-name": (_switched_off_by_name, (2, 54), [], False),
+    "switched-off-for-the-event": (_switched_off_for_the_event, (2, 55), [], False),
+    "another-event": (_hook_of_another_event, (2, 54), [], False),
+    "added-by-a-hook": (_a_hook_adds_a_hook, (2, 54), ["adder"], False),
+}
+
+
 @pytest.mark.parametrize(
-    ("event", "refused"), [("pre-push", True), ("pre-commit", False)], ids=["pre-push", "another-event"]
+    ("arrange", "needs", "ran", "refused"),
+    _CONFIG_HOOK_ROWS.values(), ids=_CONFIG_HOOK_ROWS.keys(),
 )
-def test_a_pre_push_hook_defined_in_config_is_refused_for_a_push(
-    event, refused, host, setting_on, monkeypatch, capsys
+def test_the_pre_push_hooks_of_the_config_run_as_in_a_push(
+    arrange, needs, ran, refused, host, setting_on, tmp_path, monkeypatch, capsys
 ):
-    git(["config", "hook.check.command", "true"], host.repo)
-    git(["config", "hook.check.event", event], host.repo)
+    _needs_git(*needs)
+    arrange(host, tmp_path)
 
     code = _push(host, monkeypatch)
 
     _out, err = capsys.readouterr()
-    assert code == (verb.EXIT_HERMETICITY_FAILED if refused else verb.EXIT_OK), err
-    assert ("defines a pre-push hook in its config" in err) is refused
+    log = tmp_path / "ran"
+    assert (log.read_text().split() if log.exists() else []) == ran
+    assert code == (verb.EXIT_PUSH_FAILED if refused else verb.EXIT_OK), err
     assert (host.server_ref("refs/heads/feature") is None) is refused
+    if refused:
+        envelope = json.loads(next(line for line in err.splitlines() if line.startswith("{")))
+        assert envelope["sub_cause"] == "local-hook-rejected"
+        assert envelope["local_hook_lines"] == [f"said by {name}" for name in ran]
+        assert f"{private_repo.ENABLE_ENV_VAR}=0" in err
     # A fetch and a read-back run no pre-push hook.
+    log.unlink(missing_ok=True)
     git_push.git_fetch_with_token("origin", "main", TOKEN, host.repo)
     assert git_push.git_ls_remote_with_token("origin", "main", TOKEN, host.repo).returncode == 0
+    assert not log.exists()
 
 
-def test_a_partial_clone_is_refused_with_nothing_sent(host, setting_on, tmp_path, monkeypatch, capsys):
+def test_no_hook_of_the_config_runs_in_a_step_on_the_checkout(host, setting_on, tmp_path):
+    _needs_git(2, 54)
+    for event in ("reference-transaction", "pre-auto-gc", "post-index-change"):
+        _config_hook(host, tmp_path, f"on-{event}", event=event, code=1)
+    (tmp_path / "ran").unlink(missing_ok=True)
+
+    git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
+    git_push.git_fetch_with_token("origin", "main", TOKEN, host.repo)
+
+    assert not (tmp_path / "ran").exists()
+    assert host.server_ref("refs/heads/feature")
+
+
+@pytest.mark.parametrize("operation", ["push", "fetch"])
+def test_a_hook_name_that_cannot_be_switched_off_is_refused(operation, host, setting_on, tmp_path):
+    _needs_git(2, 54)
+    _config_hook(host, tmp_path, "a=b", event="pre-commit")
+
+    with pytest.raises(private_repo.FixedGitEnvRefusedError, match="equals sign") as refused:
+        if operation == "push":
+            git_push.git_push_with_token("origin", "feature", TOKEN, host.repo)
+        else:
+            git_push.git_fetch_with_token("origin", "main", TOKEN, host.repo)
+
+    assert "a=b" not in str(refused.value)
+    assert host.server.requests == []
+
+
+def test_a_git_without_config_hooks_neither_runs_nor_refuses_one(
+    host, setting_on, tmp_path, monkeypatch, capsys
+):
+    if _GIT >= (2, 54):
+        pytest.skip("this git runs the hooks of the config")
+    _config_hook(host, tmp_path, "unknown-to-git", code=1)
+    _file_hook(host, tmp_path)
+
+    code = _push(host, monkeypatch)
+
+    assert code == verb.EXIT_OK, capsys.readouterr().err
+    assert (tmp_path / "ran").read_text().split() == ["file"]
+    assert host.server_ref("refs/heads/feature")
+
+
+# -- partial clones -----------------------------------------------------------
+
+
+def _partial_clone(host: Host, tmp_path: Path, *options: str) -> Path:
+    """A partial clone of the served repository with three commits on main, each
+    with another version of a large and a small file."""
+    seed = tmp_path / "seed"
+    for number in (1, 2):
+        (seed / "large.txt").write_text(f"{number}\n" * 2000)
+        (seed / "small.txt").write_text(f"{number}\n")
+        git(["add", "large.txt", "small.txt"], seed)
+        git(["commit", "-q", "-m", f"feat: version {number}"], seed)
+    git(["push", "-q", str(host.bare), "main"], seed)
     clone = tmp_path / "partial"
-    git(["clone", "-q", "--filter=blob:none", f"file://{host.bare}", str(clone)], tmp_path)
-    git(["remote", "set-url", "origin", host.url], clone)
-    git(["checkout", "-q", "-b", "feature"], clone)
+    git(["clone", "-q", "-b", "main", *options, f"file://{host.bare}", str(clone)], tmp_path)
+    git(["config", "user.email", "author@example.com"], clone)
+    git(["config", "user.name", "Author"], clone)
+    return clone
 
-    with pytest.raises(private_repo.FixedGitEnvRefusedError, match="partial clone"):
-        git_push.git_fetch_with_token("origin", "main", TOKEN, clone)
-    code = _push(host, monkeypatch, repo=clone)
+
+def _commit_tree(repo: Path, tree: str, *parents: str) -> str:
+    args = [part for parent in parents for part in ("-p", parent)]
+    return git([*_AUTHOR, "commit-tree", tree, *args, "-m", "feat: made"], repo).stdout.strip()
+
+
+#: Each makes the commit to push without reading a file, so what the clone lacks
+#: it still lacks.
+_PUSH_SHAPES = {
+    "old-base": lambda repo: _commit_tree(repo, "HEAD~1^{tree}", "HEAD~1"),
+    "merge-commit": lambda repo: _commit_tree(
+        repo, "HEAD^{tree}", "HEAD", _commit_tree(repo, "HEAD~1^{tree}", "HEAD~1")
+    ),
+    "restored-missing-blob": lambda repo: _commit_tree(repo, "HEAD~1^{tree}", "HEAD"),
+}
+
+_CLONES = {
+    "blob-none": ("--filter=blob:none",),
+    "tree-zero": ("--filter=tree:0",),
+    "blob-limit": ("--filter=blob:limit=1k",),
+    "shallow-blob-none": ("--filter=blob:none", "--depth=2"),
+}
+
+
+@pytest.mark.parametrize("shape", _PUSH_SHAPES.values(), ids=_PUSH_SHAPES.keys())
+@pytest.mark.parametrize("options", _CLONES.values(), ids=_CLONES.keys())
+def test_a_partial_clone_gives_the_result_of_the_setting_off(
+    options, shape, host, tmp_path, monkeypatch, capsys
+):
+    clone = _partial_clone(host, tmp_path, *options)
+    git(["update-ref", "refs/heads/feature", shape(clone)], clone)
+    git(["remote", "set-url", "origin", host.url], clone)
+    # What a later fetch brings, on the server only: main by name, a commit by id.
+    other = tmp_path / "other"
+    git(["clone", "-q", "-b", "main", str(host.bare), str(other)], tmp_path)
+    (other / "large.txt").write_text("later\n" * 2000)
+    git([*_AUTHOR, "commit", "-q", "-a", "-m", "feat: later"], other)
+    by_id = git(["rev-parse", "HEAD"], other).stdout.strip()
+    (other / "large.txt").write_text("latest\n" * 2000)
+    git([*_AUTHOR, "commit", "-q", "-a", "-m", "feat: latest"], other)
+    latest = git(["rev-parse", "HEAD"], other).stdout.strip()
+    restore = _snapshot([clone, host.bare], tmp_path / "saved")
+
+    outcomes = []
+    for setting in ("0", "1"):
+        restore()
+        monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
+        git_push.git_push_with_token("origin", "feature", TOKEN, clone)
+        pushed = _outcome(host, clone, 0, "")
+        git(["push", "-q", str(host.bare), "main"], other)
+        fetched = []
+        for source, expected in ((by_id, by_id), ("main", latest)):
+            git_push.git_fetch_with_token("origin", source, TOKEN, clone)
+            fetched.append(git(["rev-parse", "FETCH_HEAD"], clone).stdout.strip())
+            assert fetched[-1] == expected
+        git(["fsck"], clone)
+        git(["fsck"], host.bare)
+        outcomes.append((pushed, fetched))
+
+    assert outcomes[0] == outcomes[1]
+    assert outcomes[1][0]["remote"] is not None
+
+
+def _other_host_promisor(clone: Path) -> None:
+    git(["remote", "add", "further", "http://other.invalid/some-owner/some-repo.git"], clone)
+    git(["config", "remote.further.promisor", "true"], clone)
+
+
+def _helper_promisor(clone: Path) -> None:
+    git(["remote", "add", "further", "helper::other.invalid"], clone)
+    git(["config", "remote.further.partialclonefilter", "blob:none"], clone)
+
+
+def _unconfigured_promisor(clone: Path) -> None:
+    git(["config", "core.repositoryformatversion", "1"], clone)
+    git(["config", "extensions.partialclone", "other.invalid"], clone)
+
+
+def _unknown_filter(clone: Path) -> None:
+    git(["config", "remote.origin.partialclonefilter", "other.invalid"], clone)
+
+
+def _no_filter(clone: Path) -> None:
+    git(["config", "--unset", "remote.origin.partialclonefilter"], clone)
+
+
+def _local_fetch_address(clone: Path) -> None:
+    url = git(["remote", "get-url", "origin"], clone).stdout.strip()
+    git(["config", "remote.origin.pushurl", url], clone)
+    git(["remote", "set-url", "origin", "/other.invalid"], clone)
+
+
+#: (arrangement, the cause the refusal names)
+_UNUSABLE_PARTIAL_ROWS = {
+    "other-host": (_other_host_promisor, "on another host"),
+    "helper-address": (_helper_promisor, "a helper or a transport"),
+    "not-a-remote": (_unconfigured_promisor, "not a configured remote"),
+    "unknown-filter": (_unknown_filter, "a filter that is not served"),
+    "packs-without-a-filter": (_no_filter, "no filter in its config"),
+    "local-fetch-address": (_local_fetch_address, "not an http(s) address"),
+}
+
+
+@pytest.mark.parametrize(
+    ("arrange", "cause"), _UNUSABLE_PARTIAL_ROWS.values(), ids=_UNUSABLE_PARTIAL_ROWS.keys()
+)
+def test_a_partial_clone_that_cannot_be_served_is_refused(arrange, cause, host, setting_on, tmp_path):
+    clone = _partial_clone(host, tmp_path, "--filter=blob:none")
+    git(["remote", "set-url", "origin", host.url], clone)
+    git(["update-ref", "refs/heads/feature", "HEAD"], clone)
+    arrange(clone)
+    calls = [lambda: git_push.git_push_with_token("origin", "feature", TOKEN, clone)]
+    # A fetch from a local address takes the path without the setting.
+    if arrange is not _local_fetch_address:
+        calls.append(lambda: git_push.git_fetch_with_token("origin", "main", TOKEN, clone))
+
+    for call in calls:
+        with pytest.raises(private_repo.FixedGitEnvRefusedError) as refused:
+            call()
+        said = str(refused.value)
+        assert "partial clone" in said and cause in said
+        assert f"{private_repo.ENABLE_ENV_VAR}=0" in said
+        assert "other.invalid" not in said
+    assert host.server.requests == []
+
+
+def test_a_full_clone_marked_as_partial_stays_on_the_private_path(
+    host, setting_on, monkeypatch, capsys
+):
+    git(["config", "remote.origin.promisor", "true"], host.repo)
+    git(["config", "remote.origin.partialclonefilter", "blob:none"], host.repo)
+
+    code = _push(host, monkeypatch)
 
     _out, err = capsys.readouterr()
-    assert code == verb.EXIT_HERMETICITY_FAILED, err
-    assert f"{private_repo.CONFIG_SECTION}.{private_repo.KEY_ENABLED}" in err
-    assert host.server.requests == []
+    assert code == verb.EXIT_OK, err
+    assert "from a private repository with a fixed hook and config environment" in err
+    assert host.server_ref("refs/heads/feature")
 
 
 def _fail_non_fast_forward(host, tmp_path):
@@ -603,16 +923,22 @@ def _fail_wrong_credential(host, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "arrange", [_fail_non_fast_forward, _fail_server_hook, _fail_wrong_credential],
-    ids=["non-fast-forward", "server-hook", "wrong-credential"],
+    ("arrange", "verbose"),
+    [(_fail_non_fast_forward, False), (_fail_server_hook, False), (_fail_wrong_credential, False),
+     (_fail_non_fast_forward, True)],
+    ids=["non-fast-forward", "server-hook", "wrong-credential", "verbose-with-the-setting-on"],
 )
-def test_a_failed_push_is_reported_the_same_way(arrange, host, tmp_path, monkeypatch, capsys):
+def test_a_failed_push_is_reported_the_same_way(
+    arrange, verbose, host, tmp_path, monkeypatch, capsys
+):
     token = arrange(host, tmp_path)
     reported = []
     for setting in ("0", "1"):
         monkeypatch.setenv(private_repo.ENABLE_ENV_VAR, setting)
         with pytest.raises(git_push.GitPushError) as excinfo:
-            git_push.git_push_with_token("origin", "feature", token, host.repo)
+            git_push.git_push_with_token(
+                "origin", "feature", token, host.repo, verbose=verbose and setting == "1"
+            )
         error = excinfo.value
         reported.append(
             (error.sub_cause, error.exit_code, error.reached_transport, error.reject_reason,
@@ -620,6 +946,12 @@ def test_a_failed_push_is_reported_the_same_way(arrange, host, tmp_path, monkeyp
         )
 
     assert reported[0] == reported[1]
+
+
+def test_trace_lines_are_told_from_what_a_hook_prints():
+    trace = "10:21:02.786402 git.c:463               trace: built-in: git hook run pre-push\n"
+
+    assert private_repo.split_trace(f"said\n{trace}by the hook\n") == (trace, "said\nby the hook\n")
 
 
 def _second_hook_refuses(host, second, tmp_path):
@@ -646,30 +978,44 @@ def _talking_hook_then_not_fast_forward(host, second, tmp_path):
     _second_is_not_fast_forward(host, second, tmp_path)
 
 
+def _second_hook_refuses_then_the_first_is_not_fast_forward(host, second, tmp_path):
+    _second_hook_refuses(host, second, tmp_path)
+    _diverge(host, tmp_path)
+
+
 def _second_is_missing(host, second, tmp_path):
     shutil.rmtree(second)
 
 
 #: Each row arranges for one of two push addresses to fail; *order* names the
-#: repositories behind the addresses.
+#: repositories behind the addresses, the last column what is reported otherwise
+#: with the setting on.
+_HOOK_SAID = {"hook_remedy": True}
 _TWO_ADDRESS_ROWS = [
-    ("pre-push-hook", _second_hook_refuses, ("some-repo", "second")),
-    ("server-hook", _second_server_hook_refuses, ("some-repo", "second")),
-    ("non-fast-forward", _second_is_not_fast_forward, ("some-repo", "second")),
-    ("talking-hook", _talking_hook_then_not_fast_forward, ("some-repo", "second")),
-    ("no-such-repository", _second_is_missing, ("some-repo", "second")),
-    ("first-address-fails", _second_is_missing, ("second", "some-repo")),
-    ("first-hook-refuses", _second_hook_refuses, ("second", "some-repo")),
-    ("first-not-fast-forward", _second_is_not_fast_forward, ("second", "some-repo")),
+    ("pre-push-hook", _second_hook_refuses, ("some-repo", "second"), _HOOK_SAID),
+    ("server-hook", _second_server_hook_refuses, ("some-repo", "second"), {}),
+    ("non-fast-forward", _second_is_not_fast_forward, ("some-repo", "second"), {}),
+    ("talking-hook", _talking_hook_then_not_fast_forward, ("some-repo", "second"), {}),
+    ("no-such-repository", _second_is_missing, ("some-repo", "second"), {}),
+    ("first-address-fails", _second_is_missing, ("second", "some-repo"), {}),
+    ("first-hook-refuses", _second_hook_refuses, ("second", "some-repo"), _HOOK_SAID),
+    ("first-not-fast-forward", _second_is_not_fast_forward, ("second", "some-repo"), {}),
+    (
+        "hook-refuses-then-another-failure",
+        _second_hook_refuses_then_the_first_is_not_fast_forward,
+        ("second", "some-repo"),
+        # Without the setting git's joined output gives the hook's label.
+        {"sub_cause": "non-fast-forward"},
+    ),
 ]
 
 
 @pytest.mark.parametrize(
-    ("arrange", "order"), [row[1:] for row in _TWO_ADDRESS_ROWS],
+    ("arrange", "order", "differs"), [row[1:] for row in _TWO_ADDRESS_ROWS],
     ids=[row[0] for row in _TWO_ADDRESS_ROWS],
 )
 def test_a_failure_among_push_addresses_is_reported_the_same_way(
-    arrange, order, host, tmp_path, monkeypatch, capsys
+    arrange, order, differs, host, tmp_path, monkeypatch, capsys
 ):
     second = host.bare.parent / "second.git"
     shutil.copytree(host.bare, second)
@@ -700,13 +1046,14 @@ def test_a_failure_among_push_addresses_is_reported_the_same_way(
                 "exit_code": error.exit_code,
                 "reached_transport": error.reached_transport,
                 "reject_reason": error.reject_reason,
+                "hook_remedy": f"{private_repo.ENABLE_ENV_VAR}=0" in str(error),
                 "first": ref(host.bare, "refs/heads/feature"),
                 "second": ref(second, "refs/heads/feature") if second.is_dir() else "",
                 "tracking": ref(host.repo, "refs/remotes/origin/feature"),
             }
         )
 
-    assert reported[0] == reported[1]
+    assert reported[1] == {**reported[0], **differs}
 
 
 @pytest.mark.parametrize(
@@ -1003,9 +1350,13 @@ def test_the_read_back_id_is_not_masked(host, setting_on, monkeypatch):
 # -- a failure after the push ------------------------------------------------
 
 
-@pytest.mark.parametrize("then_fails", [False, True], ids=["one-address", "then-a-failing-address"])
+@pytest.mark.parametrize(
+    ("then_fails", "failure"),
+    [(False, OSError), (True, OSError), (False, private_repo.FixedGitEnvRefusedError)],
+    ids=["one-address", "then-a-failing-address", "a-step-that-is-refused"],
+)
 def test_a_checkout_that_cannot_be_written_after_the_push_is_a_warning(
-    then_fails, host, setting_on, tmp_path, monkeypatch, capsys
+    then_fails, failure, host, setting_on, tmp_path, monkeypatch, capsys
 ):
     if then_fails:
         second = host.bare.parent / "second.git"
@@ -1018,7 +1369,7 @@ def test_a_checkout_that_cannot_be_written_after_the_push_is_a_warning(
 
     def unwritable(self, args, **kwargs):
         if args[0] == "update-ref" or (args[0] == "config" and args[1].startswith("branch.")):
-            raise OSError("no space left")
+            raise failure("no space left")
         return real(self, args, **kwargs)
 
     monkeypatch.setattr(private_repo.Checkout, "_run", unwritable)
@@ -1316,6 +1667,15 @@ def _harmless_config_variables(world: _World) -> None:
     _entry_of_a_parent_command("user.name=Someone")(world)
 
 
+def _entry(key: str):
+    """An extra header in the checkout's own config."""
+
+    def arrange(world: _World) -> None:
+        world.config(key.format(**_other_places(world)), "X-Extra: SENTINEL")
+
+    return arrange
+
+
 def _entry_pulled_in(place: str, key: str, value: str):
     """An entry in a file the checkout's config includes, or in the worktree's
     own config."""
@@ -1482,6 +1842,30 @@ _LOGIN_ROWS = {
     ),
     "home-include-one-level-up-push": ("push", "0", _include_from_home("~/../absent"), None),
     "home-include-absent-fetch-setting-on": ("fetch", "1", _include_from_home("~/absent"), None),
+    "extraheader-without-an-address-push": (
+        "push", "0", _entry("http.extraheader"), "http.extraheader in '.git/config'",
+    ),
+    "extraheader-without-an-address-push-setting-on": (
+        "push", "1", _entry("http.extraheader"), "http.extraheader in '.git/config'",
+    ),
+    "extraheader-push": (
+        "push", "0", _entry("http.{url}.extraheader"), "http.*.extraheader in '.git/config'",
+    ),
+    "extraheader-push-setting-on": (
+        "push", "1", _entry("http.{url}.extraheader"), "http.*.extraheader in '.git/config'",
+    ),
+    "worktree-extraheader-without-an-address-push": (
+        "push", "0", _entry_pulled_in("worktree", "http.extraheader", "X-Extra: yes"),
+        _HAZARD_SAID,
+    ),
+    "included-extraheader-without-an-address-fetch-setting-on": (
+        "fetch", "1", _entry_pulled_in("included", "http.extraheader", "X-Extra: yes"),
+        _HAZARD_SAID,
+    ),
+    "home-include-extraheader-without-an-address-read-back": (
+        "read-back", "0",
+        _include_from_home("~/../../pulled", "http.extraheader", "X-Extra: yes"), _HAZARD_SAID,
+    ),
     "key-with-a-carriage-return-push-setting-on": (
         "push", "1", _checkout_proxy("url.{url}a\rb.insteadOf"), _HAZARD_SAID,
     ),
@@ -1546,6 +1930,7 @@ def test_a_login_is_answered_for_the_approved_address_only(
         assert not failure
     else:
         assert said in failure
+        assert "X-Extra" not in failure
         assert "local-hook-rejected" not in failure
         assert world.proxy.address not in failure and "localhost" not in failure
         assert world.host.server_ref("refs/heads/feature") is None

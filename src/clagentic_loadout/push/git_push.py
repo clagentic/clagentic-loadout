@@ -782,22 +782,42 @@ def _credentialed_git_env(
 
 
 def _private_route(
-    remote: str, *, push: bool, action: str, git_cwd: Path | None, temp_parent: str | None
-) -> tuple[private_repo.Settings | None, tuple[str, ...]]:
-    """(settings, approved URLs) when this call uses a private repository;
-    (None, ()) when the setting is off; (None, local URLs) when it is on and the
-    approved destinations are local, which run as without the setting."""
+    remote: str,
+    *,
+    push: bool,
+    action: str,
+    git_cwd: Path | None,
+    temp_parent: str | None,
+    runs_steps: bool = True,
+) -> tuple[private_repo.Settings | None, tuple[str, ...], private_repo.PartialClone | None]:
+    """(settings, approved URLs, partial clone) when this call uses a private
+    repository; (None, (), None) when the setting is off; (None, local URLs,
+    None) when it is on and the approved destinations are local, which run as
+    without the setting. What the checkout cannot be served with is refused
+    here, before anything is sent."""
     settings = private_repo.load_settings()
     if not settings.enabled:
-        return None, ()
+        return None, (), None
     urls = approved_urls(remote, push=push, git_cwd=git_cwd, temp_parent=temp_parent)
     if all(is_local_destination(url) for url in urls):
         private_repo.announce(action, private=False)
-        return None, urls
+        return None, urls, None
     private_repo.require_supported_git(git_cwd)
     private_repo.announce(action, private=True)
-    private_repo.Checkout(git_cwd, _env_factory(temp_parent=temp_parent)).note_transport_settings()
-    return settings, urls
+    env_for = _env_factory(temp_parent=temp_parent)
+    checkout = private_repo.Checkout(git_cwd, env_for)
+    checkout.note_transport_settings()
+    # Refuses a hook of the config that cannot be switched off. A read runs no
+    # step that a hook could run in, and follows a push that has succeeded.
+    if runs_steps:
+        checkout.config_hooks_off()
+    fetch_urls = urls
+    if push:
+        fetch_urls = approved_urls(remote, push=False, git_cwd=git_cwd, temp_parent=temp_parent)
+    partial = private_repo.read_partial_clone(
+        git_cwd, env_for, remote, fetch_urls, temp_parent=temp_parent
+    )
+    return settings, urls, partial
 
 
 def _env_factory(
@@ -830,17 +850,19 @@ def _push_one_address(
     *,
     dry_run: bool,
     verbose: bool,
-) -> tuple[subprocess.CompletedProcess, bool]:
-    """Read the remote's current commit, run the pre-push hook, push. Returns the
-    outcome as `git push` prints it (the hook's output before the push's), and
-    whether the push itself ran."""
+) -> tuple[subprocess.CompletedProcess, bool, str]:
+    """Read the remote's current commit, run the pre-push hooks, push. Returns the
+    outcome as `git push` prints it (the hooks' output before the push's),
+    whether the push itself ran (False with exit 1 when a hook refused), and the
+    outcome's stderr without what --verbose and GIT_TRACE add to it: from git's
+    lines and, apart from them, from the hooks'."""
     hook = None
     if tip is not None:
         with open_repo() as repo, env_for(token) as env:
             listing = repo.ls_remote(env, url, branch)
         # 2: the remote has no such branch, which is not a failure.
         if listing.returncode not in (0, 2):
-            return listing, False
+            return listing, False, _without_verbose_lines(listing.stderr)
         remote_oid = next(
             (
                 line.split("\t")[0]
@@ -852,19 +874,22 @@ def _push_one_address(
         hook = checkout.run_pre_push_hook(remote, url, branch, tip, remote_oid)
         if hook is not None and hook.returncode != 0:
             # What `git push` itself ends with when its hook refuses.
-            refused = f"{hook.stderr}\n{_PUSH_FAILURE_SUMMARY_MARKER} to '{url}'\n"
-            return subprocess.CompletedProcess(hook.args, 1, hook.stdout, refused), False
+            summary = f"\n{_PUSH_FAILURE_SUMMARY_MARKER} to '{url}'\n"
+            refused = subprocess.CompletedProcess(hook.args, 1, hook.stdout, hook.stderr + summary)
+            return refused, False, private_repo.split_trace(hook.stderr)[1] + summary
     # Each push address gets its own private repository, prepared right before its push.
     with open_repo() as repo:
         if tip is not None:
             repo.set_branch(branch, tip)
         with env_for(token) as env:
             pushed = repo.push(env, url, branch, dry_run=dry_run, verbose=verbose)
+    said = _without_verbose_lines(pushed.stderr)
     if hook is not None:
+        said = private_repo.split_trace(hook.stderr)[1] + said
         pushed = subprocess.CompletedProcess(
             pushed.args, pushed.returncode, hook.stdout + pushed.stdout, hook.stderr + pushed.stderr
         )
-    return pushed, True
+    return pushed, True, said
 
 
 def _push_from_private_repo(
@@ -879,10 +904,13 @@ def _push_from_private_repo(
     verbose: bool,
     temp_parent: str | None,
     login: Login,
-) -> subprocess.CompletedProcess:
+    partial: private_repo.PartialClone | None,
+) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess, subprocess.CompletedProcess, bool]:
     """One push per approved URL, as git does. Returns the outcome shaped like
-    the single `git push` it stands for: the output of every address in order,
-    and the exit code of the failure.
+    the single `git push` it stands for (the output of every address in order,
+    and the exit code of the failure); the same without what --verbose adds; of
+    that, what belongs to the failure whose exit code is reported; and whether
+    that failure is a pre-push hook's refusal.
 
     Raises GitPushError when a later address cannot be prepared after an earlier
     one was already pushed to: that is a failed push, not a refusal."""
@@ -893,15 +921,17 @@ def _push_from_private_repo(
 
     def open_repo():
         return private_repo.open_private_repository(
-            git_cwd, settings, env_for, temp_parent=temp_parent, for_push=True
+            git_cwd, settings, env_for, temp_parent=temp_parent, partial=partial
         )
 
     tip = checkout.branch_tip(branch)
     outcomes = []
     sent = False
+    told: list[str] = []
+    refusals: list[bool] = []
     for url in urls:
         try:
-            outcome, pushed = _push_one_address(
+            outcome, pushed, lines = _push_one_address(
                 open_repo, checkout, env_for, remote, url, branch, tip, token,
                 dry_run=dry_run, verbose=verbose,
             )
@@ -941,20 +971,37 @@ def _push_from_private_repo(
                 outcome.stderr,
             )
         outcomes.append(outcome)
+        told.append(lines)
+        refusals.append(not pushed and outcome.returncode == 1)
         # git goes on after a rejected ref or a refusing hook (exit 1) and ends
         # at a fatal error.
         if outcome.returncode not in (0, 1):
             break
 
-    last = next((o for o in reversed(outcomes) if o.returncode != 0), outcomes[-1])
-    return private_repo.without_proxy_secrets(
-        subprocess.CompletedProcess(
-            last.args,
-            last.returncode,
-            "".join(o.stdout for o in outcomes),
-            "".join(o.stderr for o in outcomes),
-        ),
-        settings,
+    every = range(len(outcomes))
+    reported = next((i for i in reversed(every) if outcomes[i].returncode != 0), every[-1])
+    last = outcomes[reported]
+    hook_refused = refusals[reported]
+    # A hook's refusal is told by its own output; another failure is told by
+    # everything but the refusals at other addresses.
+    own = [reported] if hook_refused else [i for i in every if not refusals[i]]
+
+    def joined(indexes, stderr: list[str]) -> subprocess.CompletedProcess:
+        return private_repo.without_proxy_secrets(
+            subprocess.CompletedProcess(
+                last.args,
+                last.returncode,
+                "".join(outcomes[i].stdout for i in indexes),
+                "".join(stderr[i] for i in indexes),
+            ),
+            settings,
+        )
+
+    return (
+        joined(every, [o.stderr for o in outcomes]),
+        joined(every, told),
+        joined(own, told),
+        hook_refused,
     )
 
 
@@ -975,8 +1022,9 @@ def _hermeticity_preflight(action: str, git_cwd: Path | None, temp_parent: str |
             f"{', '.join(sorted(set(places)))}. The entry can stand in .git/config, in "
             f"a file it includes or in the worktree's own config; git reads each of them and there is no "
             f"environment variable that suppresses it. Remove the offending entry "
-            f"(credential.*, http.*.extraheader, includeIf.*, or url.*.insteadOf/"
-            f"pushInsteadOf) before retrying -- this check fails closed with no override."
+            f"(credential.*, http.extraheader, http.*.extraheader, includeIf.*, or "
+            f"url.*.insteadOf/pushInsteadOf) before retrying -- this check fails closed "
+            f"with no override."
         )
 
 
@@ -1025,7 +1073,7 @@ def git_fetch_with_token(
     always exist and must never be allowed to silently win).
     """
     _hermeticity_preflight(f"fetch {branch!r} from the tracking remote", git_cwd, temp_parent)
-    settings, urls = _private_route(
+    settings, urls, partial = _private_route(
         remote, push=False, action="the fetch", git_cwd=git_cwd, temp_parent=temp_parent
     )
     login = Login()
@@ -1048,13 +1096,15 @@ def git_fetch_with_token(
     else:
         env_for = _env_factory(temp_parent=temp_parent, addresses=urls, login=login)
         with private_repo.open_private_repository(
-            git_cwd, settings, env_for, temp_parent=temp_parent
+            git_cwd, settings, env_for, temp_parent=temp_parent, partial=partial
         ) as repo:
             with env_for(token) as env:
                 result = repo.fetch(env, urls[0], branch)
             if result.returncode == 0:
                 checkout = private_repo.Checkout(git_cwd, env_for, temp_parent=temp_parent)
-                result = checkout.transfer(remote, branch, repo.path)
+                result = checkout.transfer(
+                    remote, branch, repo.path, carry_objects=partial is not None
+                )
     if result.returncode != 0:
         # git's fetch diagnostics quote the remote URL, which regex redaction
         # cannot be trusted to mask in every form (a path or query credential);
@@ -1098,8 +1148,13 @@ def git_ls_remote_with_token(
     """
     wanted = "every ref" if ref is None else repr(ref)
     _hermeticity_preflight(f"read back {wanted} from the tracking remote", git_cwd, temp_parent)
-    settings, urls = _private_route(
-        remote, push=False, action="the remote read", git_cwd=git_cwd, temp_parent=temp_parent
+    settings, urls, partial = _private_route(
+        remote,
+        push=False,
+        action="the remote read",
+        git_cwd=git_cwd,
+        temp_parent=temp_parent,
+        runs_steps=False,
     )
     login = Login()
     if settings is None:
@@ -1124,7 +1179,7 @@ def git_ls_remote_with_token(
     else:
         env_for = _env_factory(temp_parent=temp_parent, addresses=urls, login=login)
         with private_repo.open_private_repository(
-            git_cwd, settings, env_for, temp_parent=temp_parent
+            git_cwd, settings, env_for, temp_parent=temp_parent, partial=partial
         ) as repo:
             with env_for(token) as env:
                 result = repo.ls_remote(env, urls[0], ref)
@@ -1155,9 +1210,19 @@ _GIT_OWN_LINE_RE = re.compile(
     r"|remote:(?: |\Z)"
     r"|Everything up-to-date\Z"
     r"|[Bb]ranch '"
-    r"|\d\d:\d\d:\d\d\.\d+ \S+\s+trace: "
+    rf"|{private_repo.TRACE_LINE}"
     r")"
 )
+
+#: Lines that `git push -v` and GIT_TRACE add to a push's stderr.
+_VERBOSE_LINE_RE = re.compile(rf"(?:{private_repo.TRACE_LINE}|Pushing to |POST git-)")
+
+
+def _without_verbose_lines(stderr: str) -> str:
+    """*stderr* of git's own push without what --verbose adds to it."""
+    return "".join(
+        line for line in stderr.splitlines(keepends=True) if not _VERBOSE_LINE_RE.match(line)
+    )
 
 #: What a "To <location>" line must reduce to once the remote locations are
 #: replaced; any other text after "To " is not a location git printed.
@@ -1266,7 +1331,7 @@ def git_push_with_token(
     than none (module docstring).
     """
     _hermeticity_preflight(f"push {branch!r} to the tracking remote", git_cwd, temp_parent)
-    settings, urls = _private_route(
+    settings, urls, partial = _private_route(
         remote, push=True, action="the push", git_cwd=git_cwd, temp_parent=temp_parent
     )
 
@@ -1289,10 +1354,11 @@ def git_push_with_token(
         )
     else:
         environment = contextlib.nullcontext((None, []))
+    hook_refused = False
     with environment as (env, options):
         refspec = f"{branch}:{branch}"
         if settings is not None:
-            result = _push_from_private_repo(
+            result, said, cause, hook_refused = _push_from_private_repo(
                 settings,
                 urls,
                 remote,
@@ -1303,6 +1369,7 @@ def git_push_with_token(
                 verbose=verbose,
                 temp_parent=temp_parent,
                 login=login,
+                partial=partial,
             )
         else:
             push_cmd = ["git", *options, "push", "--set-upstream"]
@@ -1319,6 +1386,7 @@ def git_push_with_token(
                 env=env,
                 cwd=str(git_cwd) if git_cwd is not None else None,
             )
+            said = cause = result
 
         if dry_run:
             # DRY-RUN TRANSCRIPT (lr-68039e): surfaced UNCONDITIONALLY,
@@ -1340,15 +1408,19 @@ def git_push_with_token(
             # classifier or extractor keys on. GitPushError.__init__ (not
             # this function) is what redacts every field before it is ever
             # stored on the raised object -- see that class's own docstring.
-            sub_cause = _classify_push_failure(result.stderr, result.stdout)
+            sub_cause = _classify_push_failure(cause.stderr, cause.stdout)
             explanation = login.explanation(result.stderr)
             # A declined login hides nothing of a pre-push hook that git runs.
             # Without one, the lines ahead of git's summary are git's own.
-            hidden = login.declined and private_repo.Checkout(
+            hidden = login.declined and not private_repo.Checkout(
                 git_cwd, _env_factory(temp_parent=temp_parent)
-            ).pre_push_hook() is None
+            ).has_pre_push_hook()
             if hidden and sub_cause == SUB_CAUSE_LOCAL_HOOK_REJECTED:
                 sub_cause = SUB_CAUSE_UNKNOWN
+            # Known on the private path, where the hooks are a step of their own:
+            # one refused, though it printed nothing to tell by.
+            if hook_refused and sub_cause == SUB_CAUSE_UNKNOWN:
+                sub_cause = SUB_CAUSE_LOCAL_HOOK_REJECTED
 
             # A 403 means the host accepted the credential's authentication,
             # so a wrong-platform credential is excluded: no mismatch hint.
@@ -1390,7 +1462,7 @@ def git_push_with_token(
             masked_local_hook_lines = tuple(
                 _mask(line)
                 for line in (
-                    [] if hidden else _extract_local_hook_lines(result.stderr, result.stdout)
+                    [] if hidden else _extract_local_hook_lines(said.stderr, said.stdout)
                 )
             )
             reached_transport = _has_to_line(result.stderr)
@@ -1420,7 +1492,12 @@ def git_push_with_token(
                 f" refspec={refspec!r}{reason_note}]"
             )
             remedy_note = ""
-            if sub_cause == SUB_CAUSE_NON_FAST_FORWARD:
+            if hook_refused:
+                remedy_note = (
+                    f" A pre-push hook refused the push. To push once without the fixed git "
+                    f"environment, set {private_repo.ENABLE_ENV_VAR}=0."
+                )
+            elif sub_cause == SUB_CAUSE_NON_FAST_FORWARD:
                 remedy_note = f" {NON_FAST_FORWARD_HINT}"
             elif sub_cause == SUB_CAUSE_PERMISSION_DENIED:
                 remedy_note = f" {PERMISSION_DENIED_HINT}"

@@ -345,6 +345,28 @@ def _key_with_a_carriage_return(repo, tmp_path, monkeypatch):
     _git(["config", "url.elsewhere\rmore.insteadOf", "https://git-host.example.com/"], repo)
 
 
+def _extraheader(key: str, place: str):
+    """An extra header under *key*: in the checkout's config, in a file it
+    includes, or in the worktree's own config."""
+
+    def arrange(repo, tmp_path, monkeypatch):
+        entry = [key, "X-Extra: SENTINEL"]
+        if place == "local":
+            _git(["config", *entry], repo)
+        elif place == "included":
+            _git(["config", "--file", str(tmp_path / "included"), *entry], repo)
+            _include(repo, tmp_path / "included")
+        else:
+            _git(["config", "extensions.worktreeConfig", "true"], repo)
+            _git(["config", "--worktree", *entry], repo)
+
+    return arrange
+
+
+_ANY_ADDRESS = "http.extraheader"
+_ONE_ADDRESS = "http.https://git-host.example.com/.extraheader"
+
+
 #: (arrangement, what is found and where, or None when git cannot read the config)
 _CHECKOUT_CONFIG_ROWS = {
     "no-config-file": (_no_config_file, []),
@@ -359,6 +381,24 @@ _CHECKOUT_CONFIG_ROWS = {
     "worktree-config": (_worktree_entry, ["credential.* in '.git/config.worktree'"]),
     "key-with-a-carriage-return": (
         _key_with_a_carriage_return, ["url.*.insteadOf in '.git/config'"],
+    ),
+    "extraheader-without-an-address-in-the-config": (
+        _extraheader(_ANY_ADDRESS, "local"), ["http.extraheader in '.git/config'"],
+    ),
+    "extraheader-without-an-address-in-an-included-file": (
+        _extraheader(_ANY_ADDRESS, "included"), ["http.extraheader in '{tmp}/included'"],
+    ),
+    "extraheader-without-an-address-in-the-worktree-config": (
+        _extraheader(_ANY_ADDRESS, "worktree"), ["http.extraheader in '.git/config.worktree'"],
+    ),
+    "extraheader-with-an-address-in-the-config": (
+        _extraheader(_ONE_ADDRESS, "local"), ["http.*.extraheader in '.git/config'"],
+    ),
+    "extraheader-with-an-address-in-an-included-file": (
+        _extraheader(_ONE_ADDRESS, "included"), ["http.*.extraheader in '{tmp}/included'"],
+    ),
+    "extraheader-with-an-address-in-the-worktree-config": (
+        _extraheader(_ONE_ADDRESS, "worktree"), ["http.*.extraheader in '.git/config.worktree'"],
     ),
     "syntax-error": (_syntax_error, None),
     "syntax-error-in-an-included-file": (_syntax_error_in_an_included_file, None),

@@ -1,9 +1,10 @@
 """merge.ci_status — the CI-status gate decision (CI-status-gate slice;
 HEAD-scoping fix; check-run evaluation fix).
 
-CONTEXT: this repo (and any repo with no CI runners wired up by design)
-legitimately has ZERO CI evidence at a PR's HEAD. Observed directly on a
-Forgejo PR: the combined-status endpoint returned an empty state — this is
+CONTEXT: many repos have no CI runner wired up by design, and so has a pull
+request of this repository that does not change the push code (its one
+workflow runs for those that do). Such a PR legitimately has ZERO CI evidence
+at its HEAD. Observed directly on a Forgejo PR: the combined-status endpoint returned an empty state — this is
 expected, not a gate failure. A CI-status gate that fails closed on an EMPTY
 result would falsely refuse every merge in a no-runner-by-design repo.
 

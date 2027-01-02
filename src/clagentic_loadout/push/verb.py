@@ -458,7 +458,7 @@ EXIT_STRAY_MERGE_COMMIT = 29
 EXIT_HOST_DENIED = 31
 #: The resolved git version on this host is below push.git_hermeticity.
 #: MIN_GIT_VERSION, or the config the checkout pulls in cannot be read or carries a
-#: hermeticity hazard (a credential.* entry, an
+#: hermeticity hazard (a credential.* entry, an http.extraheader or
 #: http.*.extraheader entry, an includeIf.* directive, or a url.*.insteadOf/
 #: pushInsteadOf rule) that environment
 #: isolation alone cannot neutralize (push.git_hermeticity.

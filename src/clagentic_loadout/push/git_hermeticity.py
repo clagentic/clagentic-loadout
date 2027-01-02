@@ -86,7 +86,9 @@ hazards cannot be neutralized by environment isolation alone:
   - `credential.helper` at repo-local scope (also multi-valued).
   - `http.<url>.extraheader` — exactly where CI runners (GitHub Actions,
     GitLab) write a token into repo-local config; leaks into stderr on a
-    401/403 if not caught upstream of the redaction choke point.
+    401/403 if not caught upstream of the redaction choke point. The form
+    without an address, `http.extraheader`, goes to every host and is the
+    same hazard.
   - `includeIf.gitdir` / `includeIf.onbranch` / `includeIf.hasconfig`
     (git 2.13+) — can load arbitrary config from anywhere on the
     filesystem, making repo-local config a channel for indirection to a
@@ -117,9 +119,9 @@ git subprocess runs, and this package's credentialed callers
 (`push.git_push.git_push_with_token` / `git_fetch_with_token`) FAIL CLOSED
 when any hazard is found, or when the config cannot be read — see
 `RepoLocalConfigHazardError`. A caller that needs a legitimate
-`http.<url>.extraheader` in the checkout (e.g. a CI runner's own token
-injection, wholly unrelated to this package's minted-token path) must not
-route that repo through this package's credentialed push at all; there is no
+`http.extraheader` or `http.<url>.extraheader` in the checkout (e.g. a CI
+runner's own token injection, wholly unrelated to this package's minted-token
+path) must not route that repo through this package's credentialed push at all; there is no
 bypass flag, because the operator constraint this module is built against —
 ambient credentials may always exist, and must never be allowed to silently
 win — applies exactly as much to a hazard a caller insists is benign as to one
@@ -146,8 +148,9 @@ import tempfile
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-#: Per-command configuration under which a git command runs no hook and no
-#: fsmonitor helper, whatever any config file says.
+#: Per-command configuration under which a git command runs no hook file and no
+#: fsmonitor helper, whatever any config file says. It does not stop the hooks a
+#: config defines, which git runs from 2.54 on.
 NO_EXECUTION_CONFIG = (
     "-c",
     f"core.hooksPath={os.devnull}",
@@ -189,7 +192,8 @@ _GIT_CONFIG_INJECTION_RE = re.compile(r"^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$")
 #: `http.<url>.extraheader` is a hazard shape whose key is not a fixed
 #: prefix -- the URL segment varies per remote. Matched as "starts with
 #: http., ends with .extraheader", case-insensitively (git config keys are
-#: case-insensitive for the section/variable name).
+#: case-insensitive for the section/variable name). The form without an
+#: address is one fixed key, compared as such in `_hazard_category`.
 _HTTP_EXTRAHEADER_RE = re.compile(r"^http\..*\.extraheader$", re.IGNORECASE)
 
 #: `url.<base>.insteadOf` / `url.<base>.pushInsteadOf` (pre-merge security
@@ -224,9 +228,9 @@ class GitVersionTooOldError(Exception):
 class RepoLocalConfigHazardError(Exception):
     """Raised when the config the checkout pulls in cannot be read, or carries
     one of the four unsuppressable hermeticity hazards (see module docstring):
-    a repo-local `credential.*` entry, an `http.<url>.extraheader` entry, an
-    `includeIf.*` directive, or a `url.<base>.insteadOf`/
-    `url.<base>.pushInsteadOf` redirect rule. Fail-closed by design -- see
+    a repo-local `credential.*` entry, an `http.extraheader` or
+    `http.<url>.extraheader` entry, an `includeIf.*` directive, or a
+    `url.<base>.insteadOf`/`url.<base>.pushInsteadOf` redirect rule. Fail-closed by design -- see
     module docstring for why there is no override flag."""
 
 
@@ -361,7 +365,7 @@ def check_repo_local_config_hazards(
     (`isolated_git_env`).
 
     Returns a tuple of hazard CATEGORY labels (`credential.*`,
-    `http.*.extraheader`, `includeIf.*`, `url.*.insteadOf`,
+    `http.extraheader`, `http.*.extraheader`, `includeIf.*`, `url.*.insteadOf`,
     `url.*.pushInsteadOf`) -- never the key and never the VALUE: either can
     carry a credential. *places*, when given, gets "<category> in <file>" for
     each, the file as git names it.
@@ -408,6 +412,8 @@ def _hazard_category(key: str) -> str | None:
         return "credential.*"
     if key.startswith("includeif."):
         return "includeIf.*"
+    if key == "http.extraheader":
+        return "http.extraheader"
     if _HTTP_EXTRAHEADER_RE.match(key):
         return "http.*.extraheader"
     if _URL_INSTEADOF_RE.match(key):
