@@ -211,7 +211,7 @@ def test_install_sh_pep668_no_pipx_no_uv_selects_venv_tier(tmp_path: Path) -> No
     assert "reusing existing venv" not in result.stderr
 
 
-@pytest.mark.usefixtures("copied_releases")
+@pytest.mark.usefixtures("stand_in_install")
 def test_install_sh_venv_tier_symlink_refresh_is_idempotent(tmp_path: Path) -> None:
     """Two consecutive real (non-dry-run) venv-tier installs of this
     checkout into the same data dir must both succeed, and the second run
@@ -1129,12 +1129,21 @@ def _tree_listing(root: Path) -> list[str]:
     return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
 
 
+def _assert_stand_in_pip_cache_is_in(data_dir: Path) -> None:
+    """A stand-in pip writes no cache, so what it was handed shows where a real one
+    would have written."""
+    handed = (data_dir / "venv" / "stand-in-pip-cache").read_text()
+    assert Path(handed).is_relative_to(data_dir), handed
+
+
 @pytest.mark.parametrize("via_env", [False, True], ids=["flag", "env"])
-@pytest.mark.usefixtures("offline_packages")
-def test_install_sh_no_seed_config_leaves_home_untouched(tmp_path: Path, via_env: bool) -> None:
+def test_install_sh_no_seed_config_leaves_home_untouched(
+    tmp_path: Path, via_env: bool, request: pytest.FixtureRequest
+) -> None:
     """--no-seed-config (or CLAGENTIC_LOADOUT_NO_SEED_CONFIG=1) with the venv
     installer and all three dir flags writes nothing under HOME: no seeded
     config.yaml and no pip cache. Console scripts still land in --bin-dir."""
+    request.getfixturevalue("stand_in_install" if via_env else "offline_packages")
     home = tmp_path / "empty-home"
     home.mkdir()
     bin_dir = tmp_path / "bin"
@@ -1165,15 +1174,18 @@ def test_install_sh_no_seed_config_leaves_home_untouched(tmp_path: Path, via_env
         [str(bin_dir / "loadout-merge"), "--help"], capture_output=True, text=True, env=env
     )
     assert help_run.returncode == 0, help_run.stderr
+    if via_env:
+        _assert_stand_in_pip_cache_is_in(tmp_path / "data")
 
 
 @pytest.mark.parametrize("no_cache_value", ["0", "1"])
-@pytest.mark.usefixtures("offline_packages")
 def test_install_sh_no_seed_config_ignores_pip_no_cache_dir(
-    tmp_path: Path, no_cache_value: str
+    tmp_path: Path, no_cache_value: str, request: pytest.FixtureRequest
 ) -> None:
     """pip reads PIP_NO_CACHE_DIR=0 as caching enabled, so the relocation of
     the cache into --data-dir must not be skipped on any nonempty value."""
+    stand_in = no_cache_value == "1"
+    request.getfixturevalue("stand_in_install" if stand_in else "offline_packages")
     home = tmp_path / "empty-home"
     home.mkdir()
     env = dict(os.environ)
@@ -1194,6 +1206,8 @@ def test_install_sh_no_seed_config_ignores_pip_no_cache_dir(
 
     assert result.returncode == 0, result.stderr
     assert _tree_listing(home) == []
+    if stand_in:
+        _assert_stand_in_pip_cache_is_in(tmp_path / "data")
 
 
 @pytest.mark.usefixtures("stand_in_install")
@@ -1516,7 +1530,7 @@ def _shim_run(
     )
 
 
-@pytest.mark.usefixtures("copied_releases")
+@pytest.mark.usefixtures("stand_in_install")
 def test_install_sh_failed_git_status_still_exports_head_and_says_so(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
     source = git_source(tmp_path, "src-status")

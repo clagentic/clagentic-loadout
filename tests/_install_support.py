@@ -111,7 +111,7 @@ exit 97
 """
 
 # Writes the source's declared console scripts, in the wrapper form pip uses, and
-# builds and fetches nothing.
+# builds and fetches nothing. Records the cache directory it was handed.
 _STAND_IN_PIP = """#!/bin/sh
 bin="$(dirname "$0")"
 for source in "$@"; do :; done
@@ -120,6 +120,7 @@ if [ "$1" != install ] || [ ! -f "$source/pyproject.toml" ]; then
     exit 97
 fi
 printf '%s' "$source" > "$bin/../stand-in-source"
+printf '%s' "${PIP_CACHE_DIR-}" > "$bin/../stand-in-pip-cache"
 sed -n '/^\\[project\\.scripts\\]/,/^\\[build-system\\]/s/^\\([A-Za-z0-9_-]*\\)[ \\t]*=.*/\\1/p' \\
     "$source/pyproject.toml" |
 while read -r name; do

@@ -38,6 +38,12 @@ def _porcelain(src: Path) -> str:
     ).stdout
 
 
+def _live_record(layout: _Layout) -> SourceCommit:
+    """The live release's record through the product's reader: a stand-in release
+    has no installed command to ask."""
+    return get_source_commit(layout.live)
+
+
 def _read_installed(layout: _Layout) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(layout.live / "bin" / "clagentic-loadout"), "--source-commit"],
@@ -45,17 +51,14 @@ def _read_installed(layout: _Layout) -> subprocess.CompletedProcess[str]:
     )
 
 
-@pytest.mark.usefixtures("copied_releases")
+@pytest.mark.usefixtures("stand_in_install")
 def test_clean_checkout_records_full_sha_and_clean(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     src = git_source(tmp_path, "src")
     result = layout.install(src)
     assert result.returncode == 0, result.stderr
 
-    read = _read_installed(layout)
-
-    assert read.returncode == 0, read.stderr
-    assert read.stdout == f"commit={_head(src)}\ndirty=false\n"
+    assert _live_record(layout) == SourceCommit(_head(src), "false")
     assert len(_head(src)) == 40
 
 
@@ -82,17 +85,14 @@ def test_dirty_checkout_release_is_head_only_and_records_clean(tmp_path: Path) -
     assert edited and all("EDITED_AFTER_COMMIT" not in p.read_text() for p in edited)
 
 
-@pytest.mark.usefixtures("copied_releases")
+@pytest.mark.usefixtures("stand_in_install")
 def test_non_git_source_reports_unknown_and_exits_zero(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     result = layout.install(source_copy(tmp_path, "plain"))
     assert result.returncode == 0, result.stderr
     assert "not from a commit export" in result.stderr
 
-    read = _read_installed(layout)
-
-    assert read.returncode == 0, read.stderr
-    assert read.stdout == "commit=unknown\ndirty=unknown\n"
+    assert _live_record(layout) == SourceCommit("unknown", "unknown")
 
 
 @pytest.mark.usefixtures("offline_packages")
@@ -152,14 +152,14 @@ def test_install_leaves_source_checkout_status_unchanged(tmp_path: Path) -> None
     assert _porcelain(src) == before == ""
 
 
-@pytest.mark.usefixtures("copied_releases")
+@pytest.mark.usefixtures("stand_in_install")
 def test_reinstall_of_clean_sha_keeps_the_record(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     src = git_source(tmp_path, "src")
     assert layout.install(src).returncode == 0
     assert layout.install(src).returncode == 0
 
-    assert _read_installed(layout).stdout == f"commit={_head(src)}\ndirty=false\n"
+    assert _live_record(layout) == SourceCommit(_head(src), "false")
 
 
 def test_reader_without_record_is_unknown_and_does_not_raise(tmp_path: Path) -> None:
@@ -185,7 +185,7 @@ def test_invalid_utf8_record_reads_as_unknown_and_exits_zero(tmp_path: Path, mon
     assert capsys.readouterr().out == "commit=unknown\ndirty=unknown\n"
 
 
-@pytest.mark.usefixtures("copied_releases")
+@pytest.mark.usefixtures("stand_in_install")
 def test_exported_release_id_and_record_do_not_depend_on_checkout_dirt(tmp_path: Path) -> None:
     for dirty in (False, True):
         root = tmp_path / f"d{int(dirty)}"
@@ -197,7 +197,7 @@ def test_exported_release_id_and_record_do_not_depend_on_checkout_dirt(tmp_path:
         assert layout.install(src).returncode == 0
 
         assert layout.live_release() == _head(src)[:12]
-        assert _read_installed(layout).stdout == f"commit={_head(src)}\ndirty=false\n"
+        assert _live_record(layout) == SourceCommit(_head(src), "false")
 
 
 def test_umbrella_flag_prints_record_and_exits_zero(capsys) -> None:
