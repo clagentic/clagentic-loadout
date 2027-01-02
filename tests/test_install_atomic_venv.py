@@ -19,6 +19,7 @@ import subprocess
 import threading
 from pathlib import Path
 
+import pytest
 from test_install_script import (
     CHECKOUT,
     INSTALL_SH,
@@ -27,7 +28,7 @@ from test_install_script import (
 )
 
 from _install_support import git_source as _git_source
-from _install_support import installable_source
+from _install_support import installable_source, installer_functions
 from _install_support import source_copy as _source_copy
 
 class _Layout:
@@ -81,6 +82,7 @@ class _Layout:
         assert done.returncode == 0, done.stderr
 
 
+@pytest.mark.usefixtures("copied_releases")
 def test_first_install_migrates_real_directory_venv(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     legacy = layout.data / "venv"
@@ -100,6 +102,7 @@ def test_first_install_migrates_real_directory_venv(tmp_path: Path) -> None:
     layout.assert_bin_links_work()
 
 
+@pytest.mark.usefixtures("copied_releases")
 def test_second_install_switches_atomically_keeps_previous_and_prunes(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     legacy = layout.data / "venv"
@@ -125,6 +128,7 @@ def test_second_install_switches_atomically_keeps_previous_and_prunes(tmp_path: 
     layout.assert_bin_links_work()
 
 
+@pytest.mark.usefixtures("copied_releases")
 def test_failed_build_leaves_live_venv_untouched(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     good = layout.install(_source_copy(tmp_path, "src-good"))
@@ -143,6 +147,7 @@ def test_failed_build_leaves_live_venv_untouched(tmp_path: Path) -> None:
     layout.assert_bin_links_work()
 
 
+@pytest.mark.usefixtures("copied_releases")
 def test_failed_verification_leaves_live_venv_untouched(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     good = layout.install(_source_copy(tmp_path, "src-good"))
@@ -165,6 +170,7 @@ def test_failed_verification_leaves_live_venv_untouched(tmp_path: Path) -> None:
     layout.assert_bin_links_work()
 
 
+@pytest.mark.usefixtures("copied_releases")
 def test_console_script_never_fails_during_a_reinstall(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     first = layout.install(_source_copy(tmp_path, "src-1"))
@@ -206,13 +212,20 @@ def test_console_script_never_fails_during_a_reinstall(tmp_path: Path) -> None:
 def test_default_caller_shape_home_set_no_flags(tmp_path: Path) -> None:
     """HOME set, no flags, as the post-merge step invokes it: the venv tier is
     selected (no pipx/uv, PEP 668 interpreter) and the bin dir, data dir and
-    console-script names are the documented defaults."""
+    console-script names are the documented defaults.
+
+    This is the run's one install from the network, as a user does it: no folder
+    of packages and no pip cache, so a package that can no longer be fetched
+    fails here. Without network it fails."""
     stub_python = _fake_externally_managed_python(tmp_path)
     env = _restricted_path_env(tmp_path, extra_bin_dirs=(stub_python.parent,))
     home = tmp_path / "home"
     home.mkdir()
     env["HOME"] = str(home)
-    for var in ("CLAGENTIC_LOADOUT_HOME", "CLAGENTIC_LOADOUT_BIN_DIR", "PIP_CACHE_DIR"):
+    for var in (
+        "CLAGENTIC_LOADOUT_HOME", "CLAGENTIC_LOADOUT_BIN_DIR",
+        "PIP_CACHE_DIR", "XDG_CACHE_HOME", "PIP_NO_INDEX", "PIP_FIND_LINKS",
+    ):
         env.pop(var, None)
 
     # The installer's default source is the checkout it lives in; run the tracked-files
@@ -225,7 +238,9 @@ def test_default_caller_shape_home_set_no_flags(tmp_path: Path) -> None:
         env=env,
     )
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, (
+        f"the install from the network failed; this test needs network access:\n{result.stderr}"
+    )
     data = home / ".local" / "share" / "clagentic" / "loadout"
     assert (data / "venv").is_symlink()
     assert os.readlink(data / "venv").startswith("venvs/")
@@ -254,6 +269,7 @@ def _live_python(layout: _Layout, code: str) -> str:
     return done.stdout.strip()
 
 
+@pytest.mark.usefixtures("offline_packages")
 def test_release_is_built_from_the_commit_not_from_untracked_or_ignored_files(
     tmp_path: Path,
 ) -> None:
@@ -288,6 +304,7 @@ def test_release_is_built_from_the_commit_not_from_untracked_or_ignored_files(
     assert list(scratch.iterdir()) == [], "the export directory outlived the install"
 
 
+@pytest.mark.usefixtures("copied_releases")
 def test_clean_commit_reuses_its_verified_release(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     src = _git_source(tmp_path, "src-clean")
@@ -305,6 +322,7 @@ def test_clean_commit_reuses_its_verified_release(tmp_path: Path) -> None:
     assert layout.releases() == [release_1]
 
 
+@pytest.mark.usefixtures("offline_packages")
 def test_missing_declared_script_fails_verification_and_release_is_rebuilt(
     tmp_path: Path,
 ) -> None:
@@ -329,6 +347,55 @@ def test_missing_declared_script_fails_verification_and_release_is_rebuilt(
     layout.assert_bin_links_work()
 
 
+def _verify(release: Path, call: str) -> subprocess.CompletedProcess[str]:
+    """Run the installer's own verification shell on *release*."""
+    names = sorted(
+        line.split("=")[0].strip()
+        for line in (CHECKOUT / "pyproject.toml").read_text().split("[project.scripts]")[1]
+        .split("[build-system]")[0].splitlines()
+        if "=" in line
+    )
+    body = installer_functions("_scripts_answer_help", "_verify_release")
+    return subprocess.run(
+        ["/bin/sh", "-c",
+         f'PROG=install.sh; SCRIPT_NAMES="{" ".join(names)}"; SCRIPT_NAMES_DECLARED=1\n'
+         f'{body}\n{call}', "sh", str(release)],
+        capture_output=True, text=True,
+    )
+
+
+def test_a_script_that_fails_is_named_and_an_older_release_is_checked_one_by_one(
+    tmp_path: Path, copied_releases: None
+) -> None:
+    layout = _Layout(tmp_path)
+    src = _git_source(tmp_path, "src-verify")
+    assert layout.install(src).returncode == 0
+    broken = layout.data / "venvs" / layout.live_release()
+    with next(broken.glob("lib/python*/site-packages/clagentic_loadout/transcript/verb.py")).open("a") as module:
+        module.write("raise RuntimeError('broken script module')\n")
+
+    second = layout.install(src)
+
+    assert second.returncode == 0, second.stderr
+    assert f"verification failed: {broken}/bin/loadout-transcript --help did not exit 0." in second.stderr
+    release = layout.data / "venvs" / layout.live_release()
+    assert release != broken
+
+    answer = '_scripts_answer_help "$1/bin/python3" "$1"/bin/loadout-*'
+    assert _verify(release, answer).returncode == 0, "the check with one load gave no answer"
+    # A release from before that check: no answer, and verified script by script.
+    check = next(release.glob("lib/python*/site-packages/clagentic_loadout/_install_check.py"))
+    check.write_text(check.read_text().replace("def help_scripts(", "def absent("))
+    assert _verify(release, answer).returncode == 1
+    older = _verify(release, '_verify_release "$1"')
+    assert older.returncode == 0, older.stderr
+
+    (release / "bin" / "loadout-merge").chmod(0o644)
+    refused = _verify(release, '_verify_release "$1"')
+    assert refused.returncode == 1
+    assert f"declared script {release}/bin/loadout-merge is missing." in refused.stderr
+
+
 def _check_install(layout: _Layout, *flags: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(layout.live / "bin" / "clagentic-loadout"), "--check-install", *flags],
@@ -345,6 +412,7 @@ def _uninstall_from_release(layout: _Layout, release: str, *dists: str) -> None:
     )
 
 
+@pytest.mark.usefixtures("offline_packages")
 def test_release_missing_declared_dependency_is_refused_and_live_untouched(
     tmp_path: Path,
 ) -> None:
@@ -381,6 +449,7 @@ def test_release_missing_declared_dependency_is_refused_and_live_untouched(
     assert layout.releases() == releases_before
 
 
+@pytest.mark.usefixtures("copied_releases")
 def test_reused_release_missing_a_dependency_is_never_switched_live_as_is(
     tmp_path: Path,
 ) -> None:
@@ -400,6 +469,7 @@ def test_reused_release_missing_a_dependency_is_never_switched_live_as_is(
     assert _live_python(layout, "import jsonschema, referencing") == ""
 
 
+@pytest.mark.usefixtures("copied_releases")
 def test_check_install_verb_lists_dependencies_on_a_complete_release(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     assert layout.install(_source_copy(tmp_path, "src-complete")).returncode == 0
@@ -416,6 +486,7 @@ def test_check_install_verb_lists_dependencies_on_a_complete_release(tmp_path: P
         assert name in plain.stdout.lower()
 
 
+@pytest.mark.usefixtures("copied_releases")
 def test_check_install_verb_names_a_dependency_that_does_not_import(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     assert layout.install(_source_copy(tmp_path, "src-broken-dep")).returncode == 0

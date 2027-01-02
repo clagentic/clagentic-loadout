@@ -897,6 +897,60 @@ def processes_ended(request, tmp_path):
             )
 
 
+@pytest.fixture(scope="session")
+def _stand_in_builder_dir(tmp_path_factory):
+    from _install_support import stand_in_builder
+
+    return stand_in_builder(tmp_path_factory.mktemp("stand-in-builder"))
+
+
+@pytest.fixture
+def stand_in_install(monkeypatch, _stand_in_builder_dir):
+    """For a test about what the installer writes beside the release: installs run
+    the installer script with a stand-in for pip and the environment builder
+    (_install_support.stand_in_builder), so nothing is built or fetched."""
+    monkeypatch.setenv("PATH", f"{_stand_in_builder_dir}{os.pathsep}{os.environ['PATH']}")
+
+
+def _run_temp(request, tmp_path_factory):
+    """The temp directory of the whole run, which all its workers share: under
+    several workers the base temp is per worker and its parent is the run's."""
+    base = tmp_path_factory.getbasetemp()
+    return base.parent if hasattr(request.config, "workerinput") else base
+
+
+@pytest.fixture(scope="session")
+def _package_folder_dir(request, tmp_path_factory):
+    from _install_support import package_folder
+
+    return package_folder(_run_temp(request, tmp_path_factory) / "packages")
+
+
+@pytest.fixture(scope="session")
+def _copying_builder_dir(request, tmp_path_factory, _package_folder_dir):
+    from _install_support import copying_builder, package_template
+
+    template = package_template(_run_temp(request, tmp_path_factory) / "template", _package_folder_dir)
+    return copying_builder(tmp_path_factory.mktemp("copying-builder"), template)
+
+
+@pytest.fixture
+def offline_packages(monkeypatch, _package_folder_dir):
+    """For a test that does a real install: pip takes dependencies and build
+    requirements from a folder built once per run, and reaches no index."""
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+    monkeypatch.setenv("PIP_FIND_LINKS", str(_package_folder_dir))
+
+
+@pytest.fixture
+def copied_releases(monkeypatch, offline_packages, _copying_builder_dir):
+    """For a test about releases rather than what pip does: installs run the
+    installer script whole and each release is a complete copy of the run's one
+    real install (_install_support.copying_builder). Code that differs from it is
+    built for real, from the folder of packages."""
+    monkeypatch.setenv("PATH", f"{_copying_builder_dir}{os.pathsep}{os.environ['PATH']}")
+
+
 @pytest.fixture
 def scratch_tmp(tmp_path, monkeypatch):
     """A per-test directory standing in for the per-process TMPDIR, so tests can

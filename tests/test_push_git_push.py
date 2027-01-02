@@ -1041,7 +1041,22 @@ def _fixture_cannot_lock_ref(tmp_path: Path) -> str:
     srv = d / "srv.git"
     _run_git(["init", "-q", "--bare", str(srv)], d, env=env)
     hookdir = srv / "hooks"
-    (hookdir / "pre-receive").write_text("#!/bin/sh\nsleep 2\nexit 0\n")
+    # Ordered by what each push has done, not by time, so a loaded host cannot
+    # turn the two around: the first push is held until the second has read the
+    # refs and reached the hook, the second until the first has made the ref.
+    (hookdir / "pre-receive").write_text(
+        "#!/bin/sh\n"
+        "n=0\n"
+        "if mkdir first 2>/dev/null; then\n"
+        "    while [ ! -e second ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done\n"
+        "else\n"
+        "    : > second\n"
+        "    while ! git rev-parse -q --verify refs/heads/widget >/dev/null && [ $n -lt 600 ]; do\n"
+        "        sleep 0.1; n=$((n+1))\n"
+        "    done\n"
+        "fi\n"
+        "exit 0\n"
+    )
     (hookdir / "pre-receive").chmod(0o755)
 
     wc_a = d / "wcA"
@@ -1064,7 +1079,9 @@ def _fixture_cannot_lock_ref(tmp_path: Path) -> str:
         ["git", "push", "origin", "HEAD:refs/heads/widget"],
         cwd=str(wc_a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
     )
-    time.sleep(0.3)
+    deadline = time.monotonic() + 60
+    while not (srv / "first").is_dir() and time.monotonic() < deadline:
+        time.sleep(0.05)
     proc_b = subprocess.run(
         ["git", "push", "origin", "HEAD:refs/heads/widget"],
         cwd=str(wc_b), capture_output=True, text=True, env=env,

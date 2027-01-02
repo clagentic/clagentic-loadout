@@ -21,11 +21,9 @@ empty/unset by design -- exactly the environment lr-e8cc's fix targets), so
 
 from __future__ import annotations
 
-import fcntl
 import os
 import shutil
 import subprocess
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -81,48 +79,6 @@ def _restricted_path_env(tmp_path: Path, extra_bin_dirs: tuple[Path, ...] = ()) 
 
 
 CHECKOUT = INSTALL_SH.parent.parent
-
-
-@pytest.fixture
-def shared_venv_data_dir(
-    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
-) -> Iterator[Path]:
-    """A data dir whose venv is built once per pytest run, not once per test.
-
-    A real venv-tier install builds a full virtualenv and pip-installs this
-    checkout into it, which is the dominant cost of this file. Tests that only
-    inspect what an install wrote OUTSIDE the venv (symlinks, config.yaml,
-    skills) point their own per-test HOME and bin dir at this shared data dir;
-    install.sh then takes its "reusing existing venv" path and re-installs the
-    same checkout in place, which leaves the venv equivalent for the next test.
-    A test whose assertions depend on a fresh venv build uses its own data dir.
-
-    The location is the base temp shared by every xdist worker, so the whole
-    run builds one venv rather than one per worker. An exclusive file lock is
-    held for the duration of each test that uses it: pip rewrites the venv in
-    place on every install, and two workers doing that at once would corrupt
-    it."""
-    base = tmp_path_factory.getbasetemp()
-    shared_root = (base.parent if hasattr(request.config, "workerinput") else base) / "shared-venv"
-    shared_root.mkdir(exist_ok=True)
-    data_dir = shared_root / "data"
-    built_marker = shared_root / "built"
-    with open(shared_root / ".lock", "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not built_marker.exists():
-            home = shared_root / "home"
-            home.mkdir(exist_ok=True)
-            result = _run(
-                "--installer", "venv",
-                "--source", str(installable_source()),
-                "--data-dir", str(data_dir),
-                "--bin-dir", str(shared_root / "bin"),
-                "--skills-dir", str(shared_root / "skills"),
-                env={**os.environ, "HOME": str(home)},
-            )
-            assert result.returncode == 0, result.stderr
-            built_marker.write_text("built\n")
-        yield data_dir
 
 
 def _fake_externally_managed_python(tmp_path: Path) -> Path:
@@ -185,7 +141,9 @@ def test_install_sh_unknown_flag_is_usage_error(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("flag", ["--channel", "--promote"])
-def test_install_sh_channel_name_with_trailing_newline_is_usage_error(tmp_path: Path, flag: str) -> None:
+def test_install_sh_channel_name_with_trailing_newline_is_usage_error(
+    tmp_path: Path, flag: str
+) -> None:
     result = _run("--installer", "venv", flag, "foo\n", "--data-dir", str(tmp_path / "data"),
                   "--bin-dir", str(tmp_path / "bin"), "--print-plan", tmp_path=tmp_path)
     assert result.returncode == 1
@@ -197,11 +155,9 @@ def test_install_sh_channel_name_with_trailing_newline_is_usage_error(tmp_path: 
     not (shutil.which("pipx") or shutil.which("uv") or shutil.which("pip3") or shutil.which("pip")),
     reason="no installer (pipx/uv/pip) available in this test environment",
 )
-def test_install_sh_dry_run_resolves_a_plan_without_installing(tmp_path: Path, shared_venv_data_dir: Path) -> None:
-    # The venv tier builds its venv even under --dry-run, so point it at the
-    # shared one to avoid a fresh build when auto-detect lands on that tier.
+def test_install_sh_dry_run_resolves_a_plan_without_installing(tmp_path: Path) -> None:
     env = _env_with_scratch_home(tmp_path)
-    env["CLAGENTIC_LOADOUT_HOME"] = str(shared_venv_data_dir)
+    env["CLAGENTIC_LOADOUT_HOME"] = str(tmp_path / "data")
     result = _run("--dry-run", env=env, script=installable_source() / "scripts" / "install.sh")
     assert result.returncode == 0, result.stderr
     assert "installer=" in result.stderr
@@ -255,6 +211,7 @@ def test_install_sh_pep668_no_pipx_no_uv_selects_venv_tier(tmp_path: Path) -> No
     assert "reusing existing venv" not in result.stderr
 
 
+@pytest.mark.usefixtures("copied_releases")
 def test_install_sh_venv_tier_symlink_refresh_is_idempotent(tmp_path: Path) -> None:
     """Two consecutive real (non-dry-run) venv-tier installs of this
     checkout into the same data dir must both succeed, and the second run
@@ -596,7 +553,7 @@ def test_install_sh_auto_detect_data_dir_without_bin_dir_fails_fast(tmp_path: Pa
     assert _no_local_created(scratch_root)
 
 
-def test_install_sh_venv_tier_data_dir_and_bin_dir_flags_succeed(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+def test_install_sh_venv_tier_data_dir_and_bin_dir_flags_succeed(tmp_path: Path) -> None:
     """Both --data-dir and --bin-dir given, HOME empty: the venv tier's base
     dir and symlink-target dir are both compensated, so the guard must not
     fire."""
@@ -609,7 +566,7 @@ def test_install_sh_venv_tier_data_dir_and_bin_dir_flags_succeed(tmp_path: Path,
 
     fake_source = tmp_path / "some-checkout"
     fake_source.mkdir()
-    data_dir = shared_venv_data_dir
+    data_dir = tmp_path / "data"
     bin_dir = tmp_path / "explicit-bin-dir"
 
     result = subprocess.run(
@@ -629,7 +586,7 @@ def test_install_sh_venv_tier_data_dir_and_bin_dir_flags_succeed(tmp_path: Path,
     assert "HOME is empty or unset" not in result.stderr
 
 
-def test_install_sh_venv_tier_data_dir_and_clagentic_bin_dir_env_succeed(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+def test_install_sh_venv_tier_data_dir_and_clagentic_bin_dir_env_succeed(tmp_path: Path) -> None:
     """Same as above but via the CLAGENTIC_LOADOUT_BIN_DIR env-var form
     instead of --bin-dir, HOME empty."""
     env = dict(os.environ)
@@ -639,7 +596,7 @@ def test_install_sh_venv_tier_data_dir_and_clagentic_bin_dir_env_succeed(tmp_pat
 
     fake_source = tmp_path / "some-checkout"
     fake_source.mkdir()
-    data_dir = shared_venv_data_dir
+    data_dir = tmp_path / "data"
     bin_dir = tmp_path / "explicit-bin-dir-env"
     env["CLAGENTIC_LOADOUT_HOME"] = str(data_dir)
     env["CLAGENTIC_LOADOUT_BIN_DIR"] = str(bin_dir)
@@ -659,14 +616,15 @@ def test_install_sh_venv_tier_data_dir_and_clagentic_bin_dir_env_succeed(tmp_pat
     assert "HOME is empty or unset" not in result.stderr
 
 
-def test_install_sh_bin_dir_flag_overrides_venv_symlink_target(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_bin_dir_flag_overrides_venv_symlink_target(tmp_path: Path) -> None:
     """A real (non-dry-run) venv-tier install with HOME set but --bin-dir
     forced to a different directory: console_scripts must land in the
     --bin-dir target, not the HOME-derived default, proving the override is
     actually wired into DEFAULT_BIN_DIR (not just accepted by argument
     parsing)."""
     checkout = installable_source()
-    data_dir = shared_venv_data_dir
+    data_dir = tmp_path / "data"
     bin_dir = tmp_path / "custom-bin"
     fake_home = tmp_path / "home"
     fake_home.mkdir()
@@ -704,31 +662,29 @@ def _config_yaml_path(fake_home: Path) -> Path:
 
 
 def _run_venv_install(
-    data_dir: Path, tmp_path: Path, fake_home: Path, *extra_args: str
+    tmp_path: Path, fake_home: Path, *extra_args: str
 ) -> subprocess.CompletedProcess[str]:
-    """A real (non-dry-run) install via the venv tier -- avoids depending on
-    pipx/uv/an installable pip in the CI/sandbox environment (which may be
-    PEP-668-externally-managed with neither pipx nor uv present), mirroring
-    how the pre-existing real-install tests in this file already install.
-    `data_dir` is passed in so callers can share one session-built venv."""
+    """A non-dry-run install via the venv tier -- avoids depending on pipx/uv/an
+    installable pip (the host may be PEP-668-externally-managed with neither)."""
     checkout = installable_source()
     bin_dir = tmp_path / "bin"
     env = {**os.environ, "HOME": str(fake_home)}
     return _run(
         "--installer", "venv",
         "--source", str(checkout),
-        "--data-dir", str(data_dir),
+        "--data-dir", str(tmp_path / "data"),
         "--bin-dir", str(bin_dir),
         *extra_args,
         env=env,
     )
 
 
-def test_install_sh_seeds_git_host_base_url_when_supplied(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_seeds_git_host_base_url_when_supplied(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "https://git.example.com")
+    result = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "https://git.example.com")
     assert result.returncode == 0, result.stderr
 
     config_path = _config_yaml_path(fake_home)
@@ -739,11 +695,12 @@ def test_install_sh_seeds_git_host_base_url_when_supplied(tmp_path: Path, shared
     assert "seeded forgejo.base_url" in result.stderr
 
 
-def test_install_sh_config_file_and_dir_have_safe_perms(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_config_file_and_dir_have_safe_perms(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "https://git.example.com")
+    result = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "https://git.example.com")
     assert result.returncode == 0, result.stderr
 
     config_path = _config_yaml_path(fake_home)
@@ -751,11 +708,12 @@ def test_install_sh_config_file_and_dir_have_safe_perms(tmp_path: Path, shared_v
     assert oct(config_path.parent.stat().st_mode)[-3:] == "700"
 
 
-def test_install_sh_writes_template_when_no_url_supplied(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_writes_template_when_no_url_supplied(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+    result = _run_venv_install(tmp_path, fake_home)
     assert result.returncode == 0, result.stderr
 
     content = _config_yaml_path(fake_home).read_text()
@@ -766,16 +724,17 @@ def test_install_sh_writes_template_when_no_url_supplied(tmp_path: Path, shared_
     assert "wrote a commented forgejo.base_url TEMPLATE" in result.stderr
 
 
-def test_install_sh_does_not_clobber_existing_real_value(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_does_not_clobber_existing_real_value(tmp_path: Path) -> None:
     """Re-running the installer with no --git-host-base-url must NOT
     overwrite a previously-seeded (or hand-edited) real value."""
     fake_home = tmp_path / "home"
     fake_home.mkdir()
 
-    first = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "https://first.example.com")
+    first = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "https://first.example.com")
     assert first.returncode == 0, first.stderr
 
-    second = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+    second = _run_venv_install(tmp_path, fake_home)
     assert second.returncode == 0, second.stderr
     assert "already has a forgejo.base_url set" in second.stderr
 
@@ -784,16 +743,17 @@ def test_install_sh_does_not_clobber_existing_real_value(tmp_path: Path, shared_
     assert "https://second" not in content
 
 
-def test_install_sh_explicit_flag_replaces_existing_real_value(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_explicit_flag_replaces_existing_real_value(tmp_path: Path) -> None:
     """An explicit --git-host-base-url THIS run is consent to replace a
     prior real value -- only the no-flag re-run case is protected."""
     fake_home = tmp_path / "home"
     fake_home.mkdir()
 
-    first = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "https://first.example.com")
+    first = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "https://first.example.com")
     assert first.returncode == 0, first.stderr
 
-    second = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "https://second.example.com")
+    second = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "https://second.example.com")
     assert second.returncode == 0, second.stderr
 
     content = _config_yaml_path(fake_home).read_text()
@@ -801,11 +761,12 @@ def test_install_sh_explicit_flag_replaces_existing_real_value(tmp_path: Path, s
     assert "https://first.example.com" not in content
 
 
-def test_install_sh_git_host_base_url_env_var_override(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_git_host_base_url_env_var_override(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     checkout = installable_source()
-    data_dir = shared_venv_data_dir
+    data_dir = tmp_path / "data"
     bin_dir = tmp_path / "bin"
     env = {
         **os.environ,
@@ -826,7 +787,8 @@ def test_install_sh_git_host_base_url_env_var_override(tmp_path: Path, shared_ve
     assert "https://env.example.com" in content
 
 
-def test_install_sh_preserves_other_config_sections(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_preserves_other_config_sections(tmp_path: Path) -> None:
     """Seeding forgejo: must not clobber an unrelated pre-existing
     top-level section in the same config.yaml (e.g. credentials:)."""
     fake_home = tmp_path / "home"
@@ -837,7 +799,7 @@ def test_install_sh_preserves_other_config_sections(tmp_path: Path, shared_venv_
         "credentials:\n  token_provider_forgejo: command\n"
     )
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "https://git.example.com")
+    result = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "https://git.example.com")
     assert result.returncode == 0, result.stderr
 
     content = _config_yaml_path(fake_home).read_text()
@@ -847,7 +809,8 @@ def test_install_sh_preserves_other_config_sections(tmp_path: Path, shared_venv_
     assert "https://git.example.com" in content
 
 
-def test_install_sh_migrates_legacy_git_host_section_to_forgejo(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_migrates_legacy_git_host_section_to_forgejo(tmp_path: Path) -> None:
     """Compat shim (lr-08b451): a pre-existing legacy `git_host:` section is
     recognized on the read side (idempotency check finds its real value and
     refuses to clobber it without an explicit flag) and, once the installer
@@ -862,13 +825,13 @@ def test_install_sh_migrates_legacy_git_host_section_to_forgejo(tmp_path: Path, 
         "git_host:\n  base_url: 'https://legacy.example.com'\n"
     )
 
-    no_flag_result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+    no_flag_result = _run_venv_install(tmp_path, fake_home)
     assert no_flag_result.returncode == 0, no_flag_result.stderr
     assert "already has a forgejo.base_url set" in no_flag_result.stderr
     content = _config_yaml_path(fake_home).read_text()
     assert "https://legacy.example.com" in content
 
-    migrate_result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "https://migrated.example.com")
+    migrate_result = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "https://migrated.example.com")
     assert migrate_result.returncode == 0, migrate_result.stderr
     content = _config_yaml_path(fake_home).read_text()
     assert "forgejo:" in content
@@ -876,7 +839,8 @@ def test_install_sh_migrates_legacy_git_host_section_to_forgejo(tmp_path: Path, 
     assert "git_host:" not in content
 
 
-def test_install_sh_git_host_base_url_yaml_single_quote_escaped(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_git_host_base_url_yaml_single_quote_escaped(tmp_path: Path) -> None:
     """A URL value is written as a single-quoted YAML scalar with an
     embedded single quote doubled per YAML escaping rules -- never
     interpolated unescaped, and never a shell-injection vector since it is
@@ -885,23 +849,25 @@ def test_install_sh_git_host_base_url_yaml_single_quote_escaped(tmp_path: Path, 
     fake_home.mkdir()
 
     tricky_value = "https://example.com/it's-a-path"
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", tricky_value)
+    result = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", tricky_value)
     assert result.returncode == 0, result.stderr
 
     content = _config_yaml_path(fake_home).read_text()
     assert "it''s-a-path" in content
 
 
-def test_install_sh_dry_run_does_not_seed_config(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_dry_run_does_not_seed_config(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "https://git.example.com", "--dry-run")
+    result = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "https://git.example.com", "--dry-run")
     assert result.returncode == 0, result.stderr
     assert not _config_yaml_path(fake_home).exists()
 
 
-def test_install_sh_refuses_symlink_at_config_target_read_side(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_refuses_symlink_at_config_target_read_side(tmp_path: Path) -> None:
     """bobbie.sast.5: a symlink at the config.yaml target path pointing at
     a REGULAR file must be refused outright, before the file is read to
     preserve existing sections -- POSIX -f/-e follow a symlink, so an
@@ -923,7 +889,7 @@ def test_install_sh_refuses_symlink_at_config_target_read_side(tmp_path: Path, s
     config_path = _config_yaml_path(fake_home)
     config_path.symlink_to(attacker_target)
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "https://git.example.com")
+    result = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "https://git.example.com")
     assert result.returncode == 0, result.stderr
     assert "is a symlink" in result.stderr
     assert "refusing to read through or write through it" in result.stderr
@@ -941,7 +907,8 @@ def test_install_sh_refuses_symlink_at_config_target_read_side(tmp_path: Path, s
     assert "ATTACKER_MARKER_SENTINEL" in attacker_target.read_text()
 
 
-def test_install_sh_refuses_symlink_at_config_target_dangling(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_refuses_symlink_at_config_target_dangling(tmp_path: Path) -> None:
     """Same refusal for a DANGLING symlink (target does not exist) -- -L is
     checked independently of -e/-f, so this must refuse identically rather
     than falling through to "file does not exist, write a fresh one"."""
@@ -953,7 +920,7 @@ def test_install_sh_refuses_symlink_at_config_target_dangling(tmp_path: Path, sh
     config_path = _config_yaml_path(fake_home)
     config_path.symlink_to(tmp_path / "does-not-exist.yaml")
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "https://git.example.com")
+    result = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "https://git.example.com")
     assert result.returncode == 0, result.stderr
     assert "is a symlink" in result.stderr
     assert config_path.is_symlink()
@@ -1001,11 +968,12 @@ def test_install_sh_whitespace_only_data_dir_is_treated_as_unset(tmp_path: Path)
     assert not any(p.name.strip() == "" for p in scratch_root.rglob("*"))
 
 
-def test_install_sh_whitespace_only_git_host_base_url_writes_template(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_whitespace_only_git_host_base_url_writes_template(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--git-host-base-url", "   ")
+    result = _run_venv_install(tmp_path, fake_home, "--git-host-base-url", "   ")
     assert result.returncode == 0, result.stderr
 
     content = _config_yaml_path(fake_home).read_text()
@@ -1018,11 +986,12 @@ def test_install_sh_whitespace_only_git_host_base_url_writes_template(tmp_path: 
 # ---------------------------------------------------------------------------
 
 
-def test_install_sh_installs_loadout_init_skill_to_home_default(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_installs_loadout_init_skill_to_home_default(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+    result = _run_venv_install(tmp_path, fake_home)
     assert result.returncode == 0, result.stderr
 
     skill_file = fake_home / ".claude" / "skills" / "loadout-init" / "SKILL.md"
@@ -1030,12 +999,13 @@ def test_install_sh_installs_loadout_init_skill_to_home_default(tmp_path: Path, 
     assert "installed skill loadout-init" in result.stderr
 
 
-def test_install_sh_skills_dir_flag_overrides_home_default(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_skills_dir_flag_overrides_home_default(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     custom_skills_dir = tmp_path / "custom-skills"
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--skills-dir", str(custom_skills_dir))
+    result = _run_venv_install(tmp_path, fake_home, "--skills-dir", str(custom_skills_dir))
     assert result.returncode == 0, result.stderr
 
     skill_file = custom_skills_dir / "loadout-init" / "SKILL.md"
@@ -1044,11 +1014,12 @@ def test_install_sh_skills_dir_flag_overrides_home_default(tmp_path: Path, share
     assert not default_location.exists()
 
 
-def test_install_sh_skills_dir_env_var_override(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_skills_dir_env_var_override(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     checkout = installable_source()
-    data_dir = shared_venv_data_dir
+    data_dir = tmp_path / "data"
     bin_dir = tmp_path / "bin"
     custom_skills_dir = tmp_path / "env-skills"
     env = {
@@ -1069,23 +1040,25 @@ def test_install_sh_skills_dir_env_var_override(tmp_path: Path, shared_venv_data
     assert (custom_skills_dir / "loadout-init" / "SKILL.md").is_file()
 
 
-def test_install_sh_skill_install_is_idempotent(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_skill_install_is_idempotent(tmp_path: Path) -> None:
     """Re-running the installer replaces the skill's own subdirectory
     cleanly rather than erroring or duplicating content."""
     fake_home = tmp_path / "home"
     fake_home.mkdir()
 
-    first = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+    first = _run_venv_install(tmp_path, fake_home)
     assert first.returncode == 0, first.stderr
 
-    second = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+    second = _run_venv_install(tmp_path, fake_home)
     assert second.returncode == 0, second.stderr
 
     skill_file = fake_home / ".claude" / "skills" / "loadout-init" / "SKILL.md"
     assert skill_file.is_file()
 
 
-def test_install_sh_skill_install_does_not_touch_other_skills_in_same_dir(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_skill_install_does_not_touch_other_skills_in_same_dir(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     skills_dir = fake_home / ".claude" / "skills"
@@ -1093,18 +1066,19 @@ def test_install_sh_skill_install_does_not_touch_other_skills_in_same_dir(tmp_pa
     other_skill_dir.mkdir(parents=True)
     (other_skill_dir / "SKILL.md").write_text("unrelated skill content\n")
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+    result = _run_venv_install(tmp_path, fake_home)
     assert result.returncode == 0, result.stderr
 
     assert (other_skill_dir / "SKILL.md").read_text() == "unrelated skill content\n"
     assert (skills_dir / "loadout-init" / "SKILL.md").is_file()
 
 
-def test_install_sh_dry_run_does_not_install_skills(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_dry_run_does_not_install_skills(tmp_path: Path) -> None:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--dry-run")
+    result = _run_venv_install(tmp_path, fake_home, "--dry-run")
     assert result.returncode == 0, result.stderr
 
     # --dry-run exits before the actual install command (and every step
@@ -1113,7 +1087,8 @@ def test_install_sh_dry_run_does_not_install_skills(tmp_path: Path, shared_venv_
     assert "--dry-run -- not executing." in result.stderr
 
 
-def test_install_sh_skill_install_skipped_when_home_empty_and_no_override(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_skill_install_skipped_when_home_empty_and_no_override(tmp_path: Path) -> None:
     """HOME empty and no --skills-dir/CLAGENTIC_LOADOUT_SKILLS_DIR override:
     skill install is a soft skip (not a hard failure) as long as some OTHER
     override (e.g. --data-dir/--bin-dir for the venv tier itself) already
@@ -1129,7 +1104,7 @@ def test_install_sh_skill_install_skipped_when_home_empty_and_no_override(tmp_pa
     env.pop("UV_TOOL_BIN_DIR", None)
 
     checkout = installable_source()
-    data_dir = shared_venv_data_dir
+    data_dir = tmp_path / "data"
     bin_dir = tmp_path / "bin"
 
     result = subprocess.run(
@@ -1155,9 +1130,8 @@ def _tree_listing(root: Path) -> list[str]:
 
 
 @pytest.mark.parametrize("via_env", [False, True], ids=["flag", "env"])
-def test_install_sh_no_seed_config_leaves_home_untouched(
-    tmp_path: Path, shared_venv_data_dir: Path, via_env: bool
-) -> None:
+@pytest.mark.usefixtures("offline_packages")
+def test_install_sh_no_seed_config_leaves_home_untouched(tmp_path: Path, via_env: bool) -> None:
     """--no-seed-config (or CLAGENTIC_LOADOUT_NO_SEED_CONFIG=1) with the venv
     installer and all three dir flags writes nothing under HOME: no seeded
     config.yaml and no pip cache. Console scripts still land in --bin-dir."""
@@ -1172,7 +1146,7 @@ def test_install_sh_no_seed_config_leaves_home_untouched(
     args = [
         "--installer", "venv",
         "--source", str(installable_source()),
-        "--data-dir", str(shared_venv_data_dir),
+        "--data-dir", str(tmp_path / "data"),
         "--bin-dir", str(bin_dir),
         "--skills-dir", str(skills_dir),
     ]
@@ -1194,8 +1168,9 @@ def test_install_sh_no_seed_config_leaves_home_untouched(
 
 
 @pytest.mark.parametrize("no_cache_value", ["0", "1"])
+@pytest.mark.usefixtures("offline_packages")
 def test_install_sh_no_seed_config_ignores_pip_no_cache_dir(
-    tmp_path: Path, shared_venv_data_dir: Path, no_cache_value: str
+    tmp_path: Path, no_cache_value: str
 ) -> None:
     """pip reads PIP_NO_CACHE_DIR=0 as caching enabled, so the relocation of
     the cache into --data-dir must not be skipped on any nonempty value."""
@@ -1210,7 +1185,7 @@ def test_install_sh_no_seed_config_ignores_pip_no_cache_dir(
     result = _run(
         "--installer", "venv",
         "--source", str(installable_source()),
-        "--data-dir", str(shared_venv_data_dir),
+        "--data-dir", str(tmp_path / "data"),
         "--bin-dir", str(tmp_path / "bin"),
         "--skills-dir", str(tmp_path / "skills"),
         "--no-seed-config",
@@ -1221,7 +1196,8 @@ def test_install_sh_no_seed_config_ignores_pip_no_cache_dir(
     assert _tree_listing(home) == []
 
 
-def test_install_sh_default_still_seeds_config(tmp_path: Path, shared_venv_data_dir: Path) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_default_still_seeds_config(tmp_path: Path) -> None:
     """Without the flag the seeding step runs exactly as before."""
     home = tmp_path / "home"
     home.mkdir()
@@ -1231,7 +1207,7 @@ def test_install_sh_default_still_seeds_config(tmp_path: Path, shared_venv_data_
     result = _run(
         "--installer", "venv",
         "--source", str(installable_source()),
-        "--data-dir", str(shared_venv_data_dir),
+        "--data-dir", str(tmp_path / "data"),
         "--bin-dir", str(tmp_path / "bin"),
         "--skills-dir", str(tmp_path / "skills"),
         env=env,
@@ -1254,15 +1230,14 @@ def _fresh_home(tmp_path: Path) -> Path:
     return fake_home
 
 
-def test_install_sh_groups_file_seeds_value_and_resolver_reads_it(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_groups_file_seeds_value_and_resolver_reads_it(tmp_path: Path) -> None:
     from clagentic_loadout.rules.groups import FROM_CONFIG, resolve_groups_location
 
     fake_home = _fresh_home(tmp_path)
     groups = tmp_path / "x" / "groups.yaml"
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--groups-file", str(groups))
+    result = _run_venv_install(tmp_path, fake_home, "--groups-file", str(groups))
     assert result.returncode == 0, result.stderr
 
     config_path = _config_yaml_path(fake_home)
@@ -1272,9 +1247,8 @@ def test_install_sh_groups_file_seeds_value_and_resolver_reads_it(
     assert location.origin == FROM_CONFIG
 
 
-def test_install_sh_without_groups_file_leaves_existing_values(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_without_groups_file_leaves_existing_values(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
     config_dir = _config_yaml_path(fake_home).parent
     config_dir.mkdir(parents=True)
@@ -1282,7 +1256,7 @@ def test_install_sh_without_groups_file_leaves_existing_values(
         "forgejo:\n  base_url: 'https://git.example.com'\nrules:\n  groups_file: '/tmp/a/groups.yaml'\n"
     )
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+    result = _run_venv_install(tmp_path, fake_home)
     assert result.returncode == 0, result.stderr
 
     content = _config_yaml_path(fake_home).read_text()
@@ -1290,22 +1264,22 @@ def test_install_sh_without_groups_file_leaves_existing_values(
     assert "groups_file: '/tmp/a/groups.yaml'" in content
 
 
-def test_install_sh_without_groups_file_writes_no_rules_section(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_without_groups_file_writes_no_rules_section(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+    result = _run_venv_install(tmp_path, fake_home)
     assert result.returncode == 0, result.stderr
     assert "rules:" not in _config_yaml_path(fake_home).read_text()
 
 
+@pytest.mark.usefixtures("stand_in_install")
 @pytest.mark.parametrize(
     "flag,key,name",
     [("--groups-file", "groups_file", "groups"), ("--consumers-file", "consumers_file", "consumers")],
 )
 def test_install_sh_rules_file_replaces_prior_value_and_keeps_other_keys(
-    tmp_path: Path, shared_venv_data_dir: Path, flag: str, key: str, name: str
+    tmp_path: Path, flag: str, key: str, name: str
 ) -> None:
     fake_home = _fresh_home(tmp_path)
     config_dir = _config_yaml_path(fake_home).parent
@@ -1316,7 +1290,7 @@ def test_install_sh_rules_file_replaces_prior_value_and_keeps_other_keys(
         "forgejo:\n  base_url: 'https://git.example.com'\n"
     )
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, flag, f"/tmp/b/{name}.yaml")
+    result = _run_venv_install(tmp_path, fake_home, flag, f"/tmp/b/{name}.yaml")
     assert result.returncode == 0, result.stderr
 
     content = _config_yaml_path(fake_home).read_text()
@@ -1329,9 +1303,8 @@ def test_install_sh_rules_file_replaces_prior_value_and_keeps_other_keys(
     assert f"seeded rules.{key}" in result.stderr
 
 
-def test_install_sh_groups_file_keeps_nested_key_and_sets_direct_child(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_groups_file_keeps_nested_key_and_sets_direct_child(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
     config_dir = _config_yaml_path(fake_home).parent
     config_dir.mkdir(parents=True)
@@ -1340,7 +1313,7 @@ def test_install_sh_groups_file_keeps_nested_key_and_sets_direct_child(
         "forgejo:\n  base_url: 'https://git.example.com'\n"
     )
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--groups-file", "/tmp/b/groups.yaml")
+    result = _run_venv_install(tmp_path, fake_home, "--groups-file", "/tmp/b/groups.yaml")
     assert result.returncode == 0, result.stderr
 
     content = _config_yaml_path(fake_home).read_text()
@@ -1350,13 +1323,12 @@ def test_install_sh_groups_file_keeps_nested_key_and_sets_direct_child(
     assert "base_url: 'https://git.example.com'" in content
 
 
-def test_install_sh_groups_file_missing_path_notices_and_exits_zero(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_groups_file_missing_path_notices_and_exits_zero(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
     missing = tmp_path / "nowhere" / "groups.yaml"
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--groups-file", str(missing))
+    result = _run_venv_install(tmp_path, fake_home, "--groups-file", str(missing))
     assert result.returncode == 0, result.stderr
 
     assert f"groups_file: '{missing}'" in _config_yaml_path(fake_home).read_text()
@@ -1364,13 +1336,12 @@ def test_install_sh_groups_file_missing_path_notices_and_exits_zero(
     assert len(notices) == 1
 
 
-def test_install_sh_groups_file_skipped_by_no_seed_config(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_groups_file_skipped_by_no_seed_config(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
 
     result = _run_venv_install(
-        shared_venv_data_dir, tmp_path, fake_home, "--groups-file", "/tmp/x/groups.yaml", "--no-seed-config"
+        tmp_path, fake_home, "--groups-file", "/tmp/x/groups.yaml", "--no-seed-config"
     )
     assert result.returncode == 0, result.stderr
     assert not _config_yaml_path(fake_home).exists()
@@ -1395,9 +1366,10 @@ def test_install_sh_dry_run_reports_groups_file_without_writing(tmp_path: Path) 
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("stand_in_install")
 @pytest.mark.parametrize("flag,key", [("--consumers-file", "consumers_file"), ("--groups-file", "groups_file")])
 def test_install_sh_seed_with_inline_mapping_reports_not_seeded(
-    tmp_path: Path, shared_venv_data_dir: Path, flag: str, key: str
+    tmp_path: Path, flag: str, key: str
 ) -> None:
     fake_home = _fresh_home(tmp_path)
     config_dir = _config_yaml_path(fake_home).parent
@@ -1406,7 +1378,7 @@ def test_install_sh_seed_with_inline_mapping_reports_not_seeded(
         "forgejo:\n  base_url: 'https://git.example.com'\nrules: {other: keep}\n"
     )
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, flag, "/tmp/x/map.yaml")
+    result = _run_venv_install(tmp_path, fake_home, flag, "/tmp/x/map.yaml")
     assert result.returncode == 0, result.stderr
 
     content = _config_yaml_path(fake_home).read_text()
@@ -1418,9 +1390,8 @@ def test_install_sh_seed_with_inline_mapping_reports_not_seeded(
     assert f"{key}: '/tmp/x/map.yaml'" in result.stderr
 
 
-def test_install_sh_consumers_file_second_run_changes_nothing(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_consumers_file_second_run_changes_nothing(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
     config_dir = _config_yaml_path(fake_home).parent
     config_dir.mkdir(parents=True)
@@ -1429,22 +1400,21 @@ def test_install_sh_consumers_file_second_run_changes_nothing(
     (config_dir / "config.yaml").write_text("forgejo:\n  base_url: 'https://git.example.com'\n")
     args = ("--consumers-file", "/tmp/x/consumers.yaml")
 
-    first = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, *args)
+    first = _run_venv_install(tmp_path, fake_home, *args)
     assert first.returncode == 0, first.stderr
     before = _config_yaml_path(fake_home).read_bytes()
 
-    second = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, *args)
+    second = _run_venv_install(tmp_path, fake_home, *args)
     assert second.returncode == 0, second.stderr
     assert _config_yaml_path(fake_home).read_bytes() == before
 
 
-def test_install_sh_both_flags_seed_one_rules_section(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_both_flags_seed_one_rules_section(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
 
     result = _run_venv_install(
-        shared_venv_data_dir, tmp_path, fake_home,
+        tmp_path, fake_home,
         "--groups-file", "/tmp/x/groups.yaml", "--consumers-file", "/tmp/x/consumers.yaml",
     )
     assert result.returncode == 0, result.stderr
@@ -1455,10 +1425,11 @@ def test_install_sh_both_flags_seed_one_rules_section(
     assert "\n  consumers_file: '/tmp/x/consumers.yaml'\n" in content
 
 
+@pytest.mark.usefixtures("stand_in_install")
 @pytest.mark.parametrize("rules_line", ["rules:  # note", "rules: {}", "rules:   {}  # note"])
 @pytest.mark.parametrize("flag,key", [("--consumers-file", "consumers_file"), ("--groups-file", "groups_file")])
 def test_install_sh_seed_with_inline_rules_line_writes_no_second_block(
-    tmp_path: Path, shared_venv_data_dir: Path, rules_line: str, flag: str, key: str
+    tmp_path: Path, rules_line: str, flag: str, key: str
 ) -> None:
     fake_home = _fresh_home(tmp_path)
     config_dir = _config_yaml_path(fake_home).parent
@@ -1467,7 +1438,7 @@ def test_install_sh_seed_with_inline_rules_line_writes_no_second_block(
         f"forgejo:\n  base_url: 'https://git.example.com'\n{rules_line}\n"
     )
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, flag, "/tmp/x/map.yaml")
+    result = _run_venv_install(tmp_path, fake_home, flag, "/tmp/x/map.yaml")
     assert result.returncode == 0, result.stderr
 
     content = _config_yaml_path(fake_home).read_text()
@@ -1476,13 +1447,12 @@ def test_install_sh_seed_with_inline_rules_line_writes_no_second_block(
     assert "base_url: 'https://git.example.com'" in content
 
 
-def test_install_sh_consumers_file_missing_path_notices_and_exits_zero(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_consumers_file_missing_path_notices_and_exits_zero(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
     missing = tmp_path / "nowhere" / "consumers.yaml"
 
-    result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home, "--consumers-file", str(missing))
+    result = _run_venv_install(tmp_path, fake_home, "--consumers-file", str(missing))
     assert result.returncode == 0, result.stderr
 
     assert f"consumers_file: '{missing}'" in _config_yaml_path(fake_home).read_text()
@@ -1490,13 +1460,12 @@ def test_install_sh_consumers_file_missing_path_notices_and_exits_zero(
     assert len(notices) == 1
 
 
-def test_install_sh_consumers_file_skipped_by_no_seed_config(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_consumers_file_skipped_by_no_seed_config(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
 
     result = _run_venv_install(
-        shared_venv_data_dir, tmp_path, fake_home, "--consumers-file", "/tmp/x/consumers.yaml", "--no-seed-config"
+        tmp_path, fake_home, "--consumers-file", "/tmp/x/consumers.yaml", "--no-seed-config"
     )
     assert result.returncode == 0, result.stderr
     assert not _config_yaml_path(fake_home).exists()
@@ -1547,9 +1516,8 @@ def _shim_run(
     )
 
 
-def test_install_sh_failed_git_status_still_exports_head_and_says_so(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("copied_releases")
+def test_install_sh_failed_git_status_still_exports_head_and_says_so(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
     source = git_source(tmp_path, "src-status")
     sha = subprocess.run(
@@ -1557,17 +1525,16 @@ def test_install_sh_failed_git_status_still_exports_head_and_says_so(
     ).stdout.strip()
     fail_status = 'for a in "$@"; do [ "$a" = status ] && exit 128; done'
 
-    result = _shim_run(shared_venv_data_dir, tmp_path, fake_home, fail_status, "git", source)
+    result = _shim_run(tmp_path / "data", tmp_path, fake_home, fail_status, "git", source)
     assert result.returncode == 0, result.stderr
     assert "git status failed (exit 128)" in result.stderr
     assert "not in this release" in result.stderr
-    record = shared_venv_data_dir / "venvs" / sha[:12] / "clagentic-loadout-source-commit"
+    record = tmp_path / "data" / "venvs" / sha[:12] / "clagentic-loadout-source-commit"
     assert record.read_text() == f"commit={sha}\ndirty=false\n"
 
 
-def test_install_sh_template_only_config_is_byte_identical_on_repeat(
-    tmp_path: Path, shared_venv_data_dir: Path
-) -> None:
+@pytest.mark.usefixtures("stand_in_install")
+def test_install_sh_template_only_config_is_byte_identical_on_repeat(tmp_path: Path) -> None:
     fake_home = _fresh_home(tmp_path)
     config = _config_yaml_path(fake_home)
     config.parent.mkdir(parents=True)
@@ -1578,11 +1545,12 @@ def test_install_sh_template_only_config_is_byte_identical_on_repeat(
     config.write_text(original)
 
     for _ in range(2):
-        result = _run_venv_install(shared_venv_data_dir, tmp_path, fake_home)
+        result = _run_venv_install(tmp_path, fake_home)
         assert result.returncode == 0, result.stderr
         assert config.read_text() == original
 
 
+@pytest.mark.usefixtures("stand_in_install")
 @pytest.mark.parametrize(
     "flag,value,awk_marker,label",
     [
@@ -1593,7 +1561,7 @@ def test_install_sh_template_only_config_is_byte_identical_on_repeat(
     ],
 )
 def test_install_sh_failed_awk_rewrite_leaves_config_untouched(
-    tmp_path: Path, shared_venv_data_dir: Path, flag: str, value: str, awk_marker: str, label: str
+    tmp_path: Path, flag: str, value: str, awk_marker: str, label: str
 ) -> None:
     fake_home = _fresh_home(tmp_path)
     config = _config_yaml_path(fake_home)
@@ -1604,7 +1572,7 @@ def test_install_sh_failed_awk_rewrite_leaves_config_untouched(
     config.write_text(original)
     fail_rewrite = f'case "$*" in *"{awk_marker}"*) exit 2;; esac'
 
-    result = _shim_run(shared_venv_data_dir, tmp_path, fake_home, fail_rewrite, "awk", installable_source(), flag, value)
+    result = _shim_run(tmp_path / "data", tmp_path, fake_home, fail_rewrite, "awk", installable_source(), flag, value)
     assert result.returncode == 0, result.stderr
     assert config.read_text() == original
     assert f"{label} not seeded" in result.stderr

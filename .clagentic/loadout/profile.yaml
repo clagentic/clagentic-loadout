@@ -38,8 +38,11 @@ paths:
   ".crew/**": {class: internal}
 # What `clagentic-loadout test run` executes; see docs/repo-test.md.
 test:
-  full: [python3, -m, pytest, "--junitxml={junit}"]
-  files: [python3, -m, pytest, "--junitxml={junit}"]
-  # The installer tests build and install the package with pip, which resolves
-  # build requirements from the package index.
+  # One worker per core (pytest-xdist), and the slowest tests listed at the end.
+  # Set as an ini override so that what PYTEST_ADDOPTS says comes after it and
+  # wins: "-n 2" or "-n 0" there changes the number of workers.
+  full: [python3, -m, pytest, "--override-ini=addopts=-n auto --dist worksteal --durations=25", "--junitxml={junit}"]
+  files: [python3, -m, pytest, "--override-ini=addopts=-n auto --dist worksteal --durations=25", "--junitxml={junit}"]
+  # One installer test installs from the package index, as a user does, and the
+  # folder of packages the other real installs use is downloaded once per run.
   network: true

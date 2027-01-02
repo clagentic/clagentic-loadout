@@ -44,7 +44,7 @@ Repository = "https://github.com/clagentic/clagentic-loadout"
 Documentation = "https://github.com/clagentic/clagentic-loadout#readme"
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "ruff>=0.6"]
+dev = ["pytest>=8.0", "pytest-xdist>=3.5", "ruff>=0.6"]
 
 [project.scripts]
 clagentic-loadout = "clagentic_loadout.cli:main"

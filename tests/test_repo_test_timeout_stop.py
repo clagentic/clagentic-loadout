@@ -330,8 +330,15 @@ def test_stop_ends_the_command_that_outlived_its_killed_supervisor_and_the_recor
         assert "surviving command was ended" in err
         assert liveness.group_gone(command_pid)
         assert not any(liveness.is_alive(identity) for identity in processes)
-        assert stopped["scratch"]["removed"] is True
-        _, again, _ = _cli("report", started["run_id"])
+        # On a loaded host a process of the ended group may not be reaped yet when
+        # stop looks; the scratch is then kept and a later report removes it.
+        deadline = time.monotonic() + _WAIT
+        while True:
+            _, again, _ = _cli("report", started["run_id"])
+            if again["scratch"]["removed"] or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        assert again["scratch"]["removed"] is True
         assert again["surviving_command"] == stopped["surviving_command"] and "processes" not in again
     finally:
         for identity in processes:

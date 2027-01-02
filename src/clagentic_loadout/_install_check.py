@@ -16,6 +16,10 @@ checked with no change here.
 Run it as ``python -I -m clagentic_loadout._install_check [--json]`` to check
 the interpreter you name (``-I`` keeps the working directory and user site off
 the import path).
+
+:func:`help_scripts` is the installer's other check of a release: every console
+script answers ``--help``. It is called with ``python -c`` rather than ``-I -m``
+so that the scripts see the same environment as when they are started by hand.
 """
 
 from __future__ import annotations
@@ -23,8 +27,11 @@ from __future__ import annotations
 import importlib
 import importlib.metadata as metadata
 import json
+import os
 import pkgutil
 import re
+import runpy
+import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 
@@ -33,6 +40,10 @@ PACKAGE = "clagentic_loadout"
 #: Exit code of the read-only check when the install is incomplete. Outside the
 #: 0-27 range the verbs own; 64 is the umbrella's usage error.
 EXIT_INSTALL_INCOMPLETE = 65
+
+#: The last output of :func:`help_scripts` when every script answered. The
+#: installer reads anything else as "not established" and starts them one by one.
+SCRIPTS_ANSWERED = "all-scripts-answered-help"
 
 _NAME = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 
@@ -194,6 +205,64 @@ def check_install(package: str = PACKAGE, validator_probe: bool = True) -> Insta
             )
 
     return InstallCheck(package, dependencies, len(module_names), failures)
+
+
+def _load_package(package: str) -> bool:
+    """Import every module of *package*, for the forks to share. False when one
+    fails to import, so that the script that needs it is then started as its own
+    process and refused under its own name.
+
+    A script run in a fork finds the modules already imported, so an import cycle
+    that fails only when a script's module is the first one imported is not seen
+    here; the test suite starts every console script as its own process."""
+    try:
+        names, walk_errors = _own_modules(package)
+    except Exception:  # the caller then starts the scripts one by one, which reports it
+        return False
+    return not walk_errors and not any(_import_error(name) for name in names)
+
+
+def _names_this_interpreter(script: str) -> bool:
+    with open(script, "rb") as handle:
+        first = handle.readline()
+    return first.rstrip(b"\n") == b"#!" + os.fsencode(sys.executable)
+
+
+def _answers_help(script: str) -> bool:
+    """Whether ``script --help`` ends with 0. A script naming this interpreter
+    runs in a fork of this process; any other is started as its own process."""
+    if not _names_this_interpreter(script):
+        done = subprocess.run(
+            [script, "--help"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        return done.returncode == 0
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid == 0:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, 1)
+        os.dup2(devnull, 2)
+        sys.argv = [script, "--help"]
+        sys.path[0] = os.path.dirname(script)
+        runpy.run_path(script, run_name="__main__")
+        # Nothing on the way out catches this or what the script raises, so the
+        # child ends as the interpreter ends a script of its own.
+        sys.exit(0)
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+
+
+def help_scripts(scripts: list[str], package: str = PACKAGE) -> int:
+    """Run each of *scripts* with ``--help``, loading the package they share once.
+    Returns 0 and prints :data:`SCRIPTS_ANSWERED` when every one ended with 0,
+    else 1 without saying which: the installer finds and names it by starting the
+    scripts one by one."""
+    if not (hasattr(os, "fork") and _load_package(package)):
+        return 1
+    if not all(_answers_help(script) for script in scripts):
+        return 1
+    print(SCRIPTS_ANSWERED)
+    return 0
 
 
 def render(result: InstallCheck, as_json: bool) -> str:
