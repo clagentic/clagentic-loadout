@@ -85,6 +85,7 @@ _ROWS = {
         {"tests/test_release.py": "def test_release(built_release):\n    pass\n"},
         {"release"},
     ),
+    "a workflow nothing names": ({".github/workflows/made-up.yml": "x"}, set()),
     "a file nothing names": (
         {"src/pkg/orphan.json": "[]"},
         "src/pkg/orphan.json: no test reaches it",

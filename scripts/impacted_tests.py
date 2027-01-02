@@ -19,6 +19,8 @@ The rules, all read from the files and none from a list of test names:
   anchored at this repository;
 - documentation takes the test files that name its file, and those checks;
 - test files that install or copy a release run only when the installer changes;
+- a file under .github/ that no Python file names takes those checks only, since no
+  test can say anything about it;
 - anything these rules cannot answer takes every test.
 """
 
@@ -292,6 +294,8 @@ def select(paths: list[str], read, changes: dict[str, str]) -> Selection:
             naming = {p for p, text in texts.items() if named.search(text)}
             if CONFTEST in naming:
                 return everything(f"{path}: named by conftest.py")
+            if not naming and path.startswith(".github/"):
+                continue  # only the host of the repository reads it
             direct = {p for p in naming if _is_test_file(p)}
             found, through_conftest = _walk(importers, naming - direct, left_out)
             found |= direct - left_out
