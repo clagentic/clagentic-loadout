@@ -32,6 +32,7 @@ from pathlib import Path
 
 import pytest
 
+from clagentic_loadout import release_check
 from clagentic_loadout._version import get_version
 from clagentic_loadout.acquire import verb as acquire_verb
 from clagentic_loadout.ci import verb as ci_verb
@@ -88,6 +89,7 @@ _ARGPARSE_VERBS = [
     ("merge", merge_verb.main, "--version"),
     ("close-pr", merge_close_verb.main, "--version"),
     ("tag-release", merge_tag_release_verb.main, "--version"),
+    ("release-check", release_check.main, "--version"),
     ("merge-procedure", merge_procedure_verb.main, "--version"),
     ("reviewer-login", reviewer_login_verb.main, "--version"),
     ("git-host-api", git_host_api.main, "--version"),
@@ -216,7 +218,7 @@ def test_umbrella_help_exits_ok_and_lists_verbs(capsys) -> None:
     rc = umbrella_main(["--help"])
     assert rc == 0
     out = capsys.readouterr().out
-    for expected in ("push", "merge", "review", "reviewer-login", "git-host-api", "stage-body", "provision-allowlist", "doctor", "test", "lint", "build", "record", "spec", "interface", "update", "ci rerun", "ci cancel", "session layer", "session launch", "transcript", "branches", "config show", "config set", "release dispatch", "release detect", "wait poll", "wait scoped-test", "workflow-dispatch", "workfile", "--check-install"):
+    for expected in ("push", "merge", "review", "reviewer-login", "git-host-api", "stage-body", "provision-allowlist", "doctor", "test", "lint", "build", "record", "spec", "interface", "update", "ci rerun", "ci cancel", "session layer", "session launch", "transcript", "branches", "config show", "config set", "release dispatch", "release detect", "release-check", "wait poll", "wait scoped-test", "workflow-dispatch", "workfile", "--check-install"):
         assert expected in out, f"umbrella --help missing verb listing for {expected!r}"
 
 
@@ -288,6 +290,7 @@ def test_umbrella_group_usage_error_names_group(group: str, extra: list[str], ca
         ["ruling"],
         ["profile"],
         ["profile", "brief"],
+        ["release-check"],
         ["rules"],
         ["reviewer-login"],
         ["git-host-api"],

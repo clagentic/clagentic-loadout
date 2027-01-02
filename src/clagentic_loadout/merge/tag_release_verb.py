@@ -20,6 +20,12 @@ tag must not already exist. Refusals that need no host (a name that is not
 v-prefixed semver, a commit that is not a full 40-hex sha) are made before the
 platform guard and the credential. Every refusal names the resolved value.
 
+Last, the rules ``release_check.judge`` holds: the version is newer than the last
+one of its channel (the caller names it with ``--last-version``, otherwise it is
+read from the host's tags), and what the caller gave beside it (the product's
+version, the channel, the page text) is in order. The result names the rules
+that were not checked because nothing was given for them.
+
 After creation the tag is read back from the host and must resolve to the
 commit; otherwise the verb fails with its own exit code. ``--dry-run`` runs every
 check and prints the plan, and writes nothing.
@@ -29,9 +35,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 
+from clagentic_loadout import release_check
 from clagentic_loadout._version import get_version
 from clagentic_loadout.merge import forgejo_backend, github_backend, tag_backend
 from clagentic_loadout.merge.authority import (
@@ -125,14 +131,13 @@ EXIT_CALLER_INVOKER_MISMATCH = 48
 #: The Forgejo address is not the configured git host; refused before any token
 #: is minted.
 EXIT_HOST_DENIED = 49
+#: A release rule is not met; every fault is named.
+EXIT_NOT_IN_ORDER = 50
+#: A --text file cannot be read or is no text.
+EXIT_TEXT_UNREADABLE = 51
 
-#: v-prefixed semantic version with an optional dot-separated prerelease. Numeric
-#: parts carry no leading zero. Build metadata is not accepted: a tag name with
-#: '+' is not a form the release detector reads.
-TAG_NAME_RE = re.compile(
-    r"\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
-    r"(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?\Z"
-)
+#: The form of a tag name, shared with the release rules.
+TAG_NAME_RE = release_check.TAG_NAME_RE
 
 #: The pull-request number handed to the authority seam: a tag has no PR.
 _NO_PR = 0
@@ -218,7 +223,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "a full-sha commit on the repository's default branch. Runs the same "
             "namespace and merge-authority gate a merge would, refuses an "
             "existing tag, a non-semver name, a non-full sha or an off-default-"
-            "branch commit before any write, then creates the tag through the "
+            "branch commit before any write, and a version that is not newer than "
+            "the last one of its channel, then creates the tag through the "
             "GitHub or Forgejo API and reads it back. Does not bump versions, "
             "write changelogs or publish artifacts."
         ),
@@ -280,6 +286,36 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "is lightweight.",
     )
     parser.add_argument("--message", default=None, help="Annotated tag message (with --annotated).")
+    parser.add_argument(
+        "--product-version",
+        help="The version in the product's own file; refused unless it is the tag's. "
+        f"{release_check.NONE} when there is no such file.",
+    )
+    parser.add_argument(
+        "--channel",
+        choices=(release_check.STABLE, release_check.PRERELEASE),
+        help="Where the release goes; a prerelease is refused on the stable channel. "
+        "Without it the last version is read for the channel the tag's form names.",
+    )
+    parser.add_argument(
+        "--last-version",
+        help="The last version of the channel, for example to tag a maintenance version "
+        f"of an older line ({release_check.NONE} for a first release). Without it the "
+        "newest version tag of the channel is read from the host.",
+    )
+    parser.add_argument(
+        "--text",
+        action="append",
+        metavar="FILE",
+        help="The text of the release page as a file; refused when too long. "
+        "Repeatable; the files are joined.",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=release_check.DEFAULT_LIMIT,
+        help="Longest text in characters (default: %(default)s, a GitHub release page).",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -380,6 +416,8 @@ def _run(
         _fail(f"attested-identity resolution FAILED -- {exc}", EXIT_CALLER_INVOKER_MISMATCH)
     role = args.role if args.role is not None else attested_identity.subject
     bind_caller(role, caller_explicit=True, identity=attested_identity)
+    # Only now, so that a refused caller has no file read for it.
+    product_version, last_version, text = _given_for_the_rules(args)
 
     git_host_base = _resolve_git_host_base(args.git_host_base_url)
 
@@ -429,8 +467,30 @@ def _run(
             )
         if host.tag_exists(args.tag):
             _fail(f"tag {args.tag!r} already exists in {owner}/{repo}", EXIT_TAG_EXISTS)
+        if args.last_version is None:
+            last_version = release_check.newest_of_channel(
+                host.list_tags(), args.channel or release_check.channel_of(args.tag)
+            )
     except GateFactUnavailableError as exc:
         _fail(str(exc), EXIT_HOST_FACT_UNAVAILABLE)
+
+    # 5. The release rules, on everything at once.
+    verdict = release_check.judge(
+        args.tag,
+        product_version=product_version,
+        channel=args.channel,
+        last_version=last_version,
+        # The host has just said that the tag is not there.
+        existing_tags=(),
+        text=text,
+        limit=args.limit,
+    )
+    if verdict.faults:
+        _fail(
+            f"not in order, nothing written: "
+            f"{'; '.join(message for _rule, message in verdict.faults)}",
+            EXIT_NOT_IN_ORDER,
+        )
 
     annotated = bool(args.annotated)
     plan = {
@@ -440,6 +500,7 @@ def _run(
         "annotated": annotated,
         "default_branch": default_branch,
         "platform": args.platform,
+        "not_checked": [rule for rule, _reason in verdict.not_checked],
     }
     if args.dry_run:
         print(
@@ -451,7 +512,7 @@ def _run(
         print(json.dumps({**plan, "dry_run": True, **provider_fields(attested_identity)}))
         return EXIT_OK
 
-    # 5. Create, then read back.
+    # 6. Create, then read back.
     print(
         f"tag-release: creating tag {args.tag!r} at {args.commit} in {owner}/{repo} "
         f"(platform={args.platform!r})",
@@ -486,6 +547,27 @@ def _run(
         )
     )
     return EXIT_OK
+
+
+def _given_for_the_rules(args: argparse.Namespace) -> tuple[str | None, str | None, str | None]:
+    """The product version, last version and text the caller gave for the release
+    rules, refused here when they are unusable: before any credential or call."""
+    none = release_check.NONE
+    if args.product_version == "" or args.last_version == "":
+        raise MergeUsageError(f"an empty value was given; for what does not exist, say {none}")
+    last_version = None if args.last_version in (None, none) else args.last_version
+    if last_version is not None and not release_check.is_version(last_version):
+        raise MergeUsageError(f"--last-version {last_version!r} is no semantic version")
+    if args.limit < 1:
+        raise MergeUsageError("--limit has to be a positive number")
+    try:
+        text = release_check.read_text(args.text) if args.text else None
+    except ValueError as exc:
+        raise MergeUsageError(str(exc)) from exc
+    except release_check.UnreadableInputError as exc:
+        _fail(str(exc), EXIT_TEXT_UNREADABLE)
+    product_version = None if args.product_version == none else args.product_version
+    return product_version, last_version, text
 
 
 def _read_back(host: tag_backend.TagHost, tag: str, commit: str) -> Readback:

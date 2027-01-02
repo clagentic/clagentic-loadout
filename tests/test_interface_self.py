@@ -89,6 +89,7 @@ UMBRELLA_VERB_EXIT_MODULES: dict[str, tuple[tuple[str, str], ...]] = {
         ("merge/branches_verb.py", "branches_"),
         ("workflow/exits.py", "workflow_dispatch_"),
         ("workfile/exits.py", "workfile_"),
+        ("release_check.py", "release_check_"),
     ),
 }
 

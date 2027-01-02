@@ -16,6 +16,8 @@ Reads reuse the existing default-branch readers of ``merge.github_backend`` and
 ``merge.forgejo_backend``; every HTTP call goes through the same redirect-guarded
 transports those modules use. A read that cannot be completed raises
 ``GateFactUnavailableError``; a write that fails raises ``MergeExecutionError``.
+The list of all tags is read through ``transport.list_paging``, which refuses a
+list it cannot read whole.
 """
 
 from __future__ import annotations
@@ -29,7 +31,8 @@ from typing import Any, Callable
 
 from clagentic_loadout.merge import forgejo_backend, github_backend
 from clagentic_loadout.merge.errors import GateFactUnavailableError, MergeExecutionError
-from clagentic_loadout.transport import git_host_api
+from clagentic_loadout.platform_detect import PLATFORM_FORGEJO, PLATFORM_GITHUB
+from clagentic_loadout.transport import git_host_api, list_paging
 from clagentic_loadout.transport.github_client import GITHUB_API_BASE, request_json
 from clagentic_loadout.transport.redirect_guard import no_redirect_opener
 
@@ -55,6 +58,7 @@ class TagHost:
     branch's history; a commit the host does not know is simply not reachable.
     ``create_tag`` returns the host's identifier for what it created, and
     ``tag_commit`` resolves an existing tag to the commit it points at.
+    ``list_tags`` is the name of every tag, all pages.
     """
 
     host: str
@@ -63,6 +67,28 @@ class TagHost:
     tag_exists: Callable[[str], bool]
     create_tag: Callable[[str, str, str | None], str]
     tag_commit: Callable[[str], str]
+    list_tags: Callable[[], list[str]]
+
+
+def _tag_names(
+    platform: str, owner: str, repo: str, *, token: str, forgejo_base: str, opener
+) -> list[str]:
+    """Every tag name of the repository, or GateFactUnavailableError."""
+    fetch = list_paging.page_fetcher(
+        platform,
+        f"/repos/{owner}/{repo}/tags",
+        "",
+        token=token,
+        forgejo_base=forgejo_base,
+        opener=opener,
+    )
+    try:
+        tags = list_paging.read_all(
+            fetch, key="name", key_type=str, noun="tag", plural="tags", what="tags"
+        )
+    except list_paging.LIST_READ_ERRORS as exc:
+        raise GateFactUnavailableError(f"cannot read the tags of {owner}/{repo}: {exc}") from exc
+    return [item["name"] for item in tags]
 
 
 def github_tag_host(owner: str, repo: str, *, token: str, opener=None) -> TagHost:
@@ -161,6 +187,9 @@ def github_tag_host(owner: str, repo: str, *, token: str, opener=None) -> TagHos
         tag_exists=lambda tag: ref(tag) is not None,
         create_tag=create_tag,
         tag_commit=tag_commit,
+        list_tags=lambda: _tag_names(
+            PLATFORM_GITHUB, owner, repo, token=token, forgejo_base="", opener=opener
+        ),
     )
 
 
@@ -238,6 +267,9 @@ def forgejo_tag_host(api_base: str, owner: str, repo: str, *, token: str, opener
         tag_exists=lambda tag: read_tag(tag) is not None,
         create_tag=create_tag,
         tag_commit=tag_commit,
+        list_tags=lambda: _tag_names(
+            PLATFORM_FORGEJO, owner, repo, token=token, forgejo_base=api_base, opener=opener
+        ),
     )
 
 

@@ -13,11 +13,12 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from clagentic_loadout.merge import tag_release_verb as verb
+from clagentic_loadout.transport import attestation
 from clagentic_loadout.transport.credential_provider import CredentialProviderError
 from clagentic_loadout.transport.git_host_api import DEFAULT_GIT_HOST_BASE_URL
 
@@ -67,6 +68,8 @@ class _Host:
         create_status: int = 201,
         tag_object_status: int = 201,
         readback_commit: str | None = None,
+        page_size: int = 100,
+        tag_list_status: int = 200,
     ):
         self.platform = platform
         self.tags: dict[str, tuple[str, str]] = {t: (c, "commit") for t, c in (tags or {}).items()}
@@ -74,6 +77,8 @@ class _Host:
         self.create_status = create_status
         self.tag_object_status = tag_object_status
         self.readback_commit = readback_commit
+        self.page_size = page_size
+        self.tag_list_status = tag_list_status
         self.calls: list[tuple[str, str, dict | None]] = []
 
     @property
@@ -93,11 +98,19 @@ class _Host:
         )
         assert path.startswith(prefix), f"unexpected path {path!r} for {self.platform}"
         route = path[len(prefix):]
-        handler = self._github if self.platform == "github" else self._forgejo
-        status, payload = handler(method, route, body)
+        if route == "/tags" and method == "GET":
+            status, payload = self._tag_list(int(parse_qs(urlsplit(url).query)["page"][0]))
+        else:
+            handler = self._github if self.platform == "github" else self._forgejo
+            status, payload = handler(method, route, body)
         if status >= 300:
             raise _http_error(url, status)
         return _Response(status, payload)
+
+    def _tag_list(self, page: int):
+        """One page of the tag listing, the same shape on both platforms."""
+        names = list(self.tags)[(page - 1) * self.page_size : page * self.page_size]
+        return self.tag_list_status, [{"name": name} for name in names]
 
     def _reachability(self, route: str) -> tuple[bool, str]:
         branch, commit = route[len("/compare/"):].split("...")
@@ -195,12 +208,13 @@ def _argv(platform: str, *, tag: str = _TAG, commit: str = _COMMIT, extra: tuple
     ]
 
 
-def _run(argv, host=None, *, tokens=None, authority=None):
+def _run(argv, host=None, *, tokens=None, authority=None, **kwargs):
     code = verb.main(
         argv,
         token_provider=tokens if tokens is not None else _Tokens(),
         authority_provider=authority if authority is not None else _Authority(True),
         opener=host,
+        **kwargs,
     )
     return code
 
@@ -399,6 +413,81 @@ class TestCreateFailure:
         host = _Host("forgejo", create_status=404)
         assert _run(_argv("forgejo"), host) == verb.EXIT_HOST_UNSUPPORTED
         assert urlsplit(DEFAULT_GIT_HOST_BASE_URL).netloc in capsys.readouterr().err
+
+
+#: Tags the host holds for the release rules: both channels, and names that are
+#: no version.
+_RELEASED = ("v1.0.0", "v2.0.0-beta.9", "v1.9.0", "nightly", "v3")
+
+#: (id, tag, host tags, extra argv, expected code, what stderr names). A text
+#: file's name in argv is replaced by its path.
+_RULES = [
+    ("older-than-the-last-stable", "v1.5.0", _RELEASED, (), verb.EXIT_NOT_IN_ORDER, "'1.9.0'"),
+    ("older-than-the-last-prerelease", "v2.0.0-beta.2", _RELEASED, (), verb.EXIT_NOT_IN_ORDER,
+     "'2.0.0-beta.9'"),
+    ("newer-by-number-not-by-text", "v1.10.0", _RELEASED, (), verb.EXIT_OK, None),
+    ("stable-after-its-prereleases", "v2.0.0", _RELEASED, (), verb.EXIT_OK, None),
+    ("older-line-with-its-last-named", "v1.0.1", _RELEASED, ("--last-version", "1.0.0"),
+     verb.EXIT_OK, None),
+    ("not-newer-than-the-named-one", "v1.0.1", _RELEASED, ("--last-version", "v1.0.1"),
+     verb.EXIT_NOT_IN_ORDER, "'1.0.1'"),
+    ("channel-names-whose-last-is-read", "v1.5.0", _RELEASED, ("--channel", "prerelease"),
+     verb.EXIT_NOT_IN_ORDER, "'2.0.0-beta.9'"),
+    ("prerelease-to-stable", "v3.0.0-rc.1", _RELEASED, ("--channel", "stable"),
+     verb.EXIT_NOT_IN_ORDER, "stable channel"),
+    ("another-product-version", _TAG, (), ("--product-version", "0.2.0"), verb.EXIT_NOT_IN_ORDER,
+     "'0.2.0'"),
+    ("text-too-long", _TAG, (), ("--text", "long.md", "--limit", "5"), verb.EXIT_NOT_IN_ORDER,
+     "6 characters"),
+    ("two-faults-in-one-run", _TAG, (), ("--product-version", "0.2.0", "--text", "long.md",
+     "--limit", "5"), verb.EXIT_NOT_IN_ORDER, ("6 characters", "'0.2.0'")),
+    ("all-given-and-in-order", _TAG, (), ("--product-version", "0.1.0", "--channel", "stable",
+     "--last-version", "none", "--text", "long.md"), verb.EXIT_OK, None),
+    ("unreadable-text", _TAG, (), ("--text", "absent.md"), verb.EXIT_TEXT_UNREADABLE, "absent.md"),
+    ("refused-caller-reads-no-file", _TAG, (), ("--role", "merger", "--text", "absent.md"),
+     verb.EXIT_CALLER_INVOKER_MISMATCH, "merger"),
+    ("last-version-no-version", _TAG, (), ("--last-version", "latest"), verb.EXIT_USAGE, "latest"),
+]
+
+
+class TestReleaseRules:
+    @pytest.mark.parametrize("dry_run", [(), ("--dry-run",)], ids=["create", "dry-run"])
+    @pytest.mark.parametrize("tag, tags, extra, code, named", [r[1:] for r in _RULES],
+                             ids=[r[0] for r in _RULES])
+    def test_rules_apply_before_any_write(
+        self, tag, tags, extra, code, named, dry_run, tmp_path, capsys
+    ):
+        (tmp_path / "long.md").write_text("123456", encoding="utf-8")
+        extra = tuple(str(tmp_path / a) if a.endswith(".md") else a for a in extra)
+        host = _Host("github", tags={t: _COMMIT for t in tags})
+        argv = _argv("github", tag=tag, extra=(*extra, *dry_run))
+        # A row that names a role runs as another identity than it names.
+        identity = attestation.Identity("builder", attestation.SOURCE_CONFIGURED)
+        kwargs = {"identity_provider": lambda: identity} if "--role" in extra else {}
+        assert _run(argv, host, **kwargs) == code
+        if code != verb.EXIT_OK:
+            err = capsys.readouterr().err
+            for part in named if isinstance(named, tuple) else (named,):
+                assert part in err
+            assert host.writes == []
+
+    @pytest.mark.parametrize("platform", _PLATFORMS)
+    def test_the_newest_tag_is_found_on_a_later_page(self, platform, capsys):
+        host = _Host(platform, tags={t: _COMMIT for t in ("v0.1.1", "v0.1.2", "v0.9.0")},
+                     page_size=1)
+        assert _run(_argv(platform, tag="v0.2.0"), host) == verb.EXIT_NOT_IN_ORDER
+        assert "'0.9.0'" in capsys.readouterr().err
+        assert host.writes == []
+
+    @pytest.mark.parametrize("platform", _PLATFORMS)
+    def test_unreadable_tag_list_refuses_before_any_write(self, platform):
+        host = _Host(platform, tag_list_status=500)
+        assert _run(_argv(platform), host) == verb.EXIT_HOST_FACT_UNAVAILABLE
+        assert host.writes == []
+
+    def test_the_result_names_what_was_not_checked(self, capsys):
+        assert _run(_argv("github"), _Host("github")) == verb.EXIT_OK
+        assert _envelope(capsys)["not_checked"] == ["product-version", "channel", "text-length"]
 
 
 class TestDryRun:

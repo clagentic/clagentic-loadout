@@ -1,0 +1,41 @@
+# Runs release-check as a release in another repository would: fetched at one
+# full commit id, nothing installed, no credential. See docs/verbs.md.
+name: release-check
+
+on:
+  pull_request:
+    paths:
+      - "src/clagentic_loadout/release_check.py"
+      - ".github/workflows/release-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  release-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the command at one commit
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git init --quiet "$RUNNER_TEMP/release-check"
+          git -C "$RUNNER_TEMP/release-check" fetch --quiet --depth 1 \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$COMMIT"
+          git -C "$RUNNER_TEMP/release-check" checkout --quiet FETCH_HEAD
+      - name: A text in order, and one over the limit
+        run: |
+          cd "$RUNNER_TEMP"
+          check() {
+            python3 -I release-check/src/clagentic_loadout/release_check.py \
+              --tag v1.1.0 --product-version 1.1.0 --channel stable \
+              --last-version 1.0.0 --existing-tags none --text "$1"
+          }
+          printf 'A short text.\n' > in-order.md
+          head -c 125001 /dev/zero | tr '\0' x > too-long.md
+          check in-order.md
+          status=0
+          check too-long.md || status=$?
+          echo "exit status: $status"
+          test "$status" -eq 170
