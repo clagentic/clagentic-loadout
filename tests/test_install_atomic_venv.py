@@ -83,11 +83,11 @@ class _Layout:
         assert done.returncode == 0, done.stderr
 
 
-@pytest.mark.usefixtures("copied_releases")
+@pytest.mark.usefixtures("stand_in_install")
 def test_first_install_migrates_real_directory_venv(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     legacy = layout.data / "venv"
-    subprocess.run(["python3", "-m", "venv", str(legacy)], check=True)
+    legacy.mkdir(parents=True)
     (legacy / "legacy-marker").write_text("old\n")
 
     result = layout.install(_source_copy(tmp_path))
@@ -103,11 +103,11 @@ def test_first_install_migrates_real_directory_venv(tmp_path: Path) -> None:
     layout.assert_bin_links_work()
 
 
-@pytest.mark.usefixtures("copied_releases")
+@pytest.mark.usefixtures("stand_in_install")
 def test_second_install_switches_atomically_keeps_previous_and_prunes(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     legacy = layout.data / "venv"
-    subprocess.run(["python3", "-m", "venv", str(legacy)], check=True)
+    legacy.mkdir(parents=True)
 
     first = layout.install(_source_copy(tmp_path, "src-1"))
     assert first.returncode == 0, first.stderr
@@ -321,7 +321,7 @@ def test_release_is_built_from_the_commit_not_from_untracked_or_ignored_files(
     assert list(scratch.iterdir()) == [], "the export directory outlived the install"
 
 
-@pytest.mark.usefixtures("copied_releases")
+@pytest.mark.usefixtures("stand_in_install")
 def test_clean_commit_reuses_its_verified_release(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     src = _git_source(tmp_path, "src-clean")
@@ -351,7 +351,7 @@ def test_clean_commit_reuses_its_verified_release(tmp_path: Path) -> None:
     assert (layout.data / "venvs" / release_1 / "bin" / "loadout-push").is_file()
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("stand_in_install")
 def test_missing_declared_script_fails_verification_and_release_is_rebuilt(
     tmp_path: Path,
 ) -> None:

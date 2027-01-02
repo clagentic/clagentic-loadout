@@ -91,7 +91,7 @@ def _head(src: Path) -> str:
     return out.stdout.strip()[:12]
 
 
-@pytest.mark.usefixtures("offline_packages")
+@pytest.mark.usefixtures("stand_in_install")
 def test_ac1_switch_keeps_previous_release(host: _Host, tmp_path: Path, capsys) -> None:
     src_a = git_source(tmp_path, "src-a")
     rc, first, err = host.run(capsys, source=src_a)
@@ -345,7 +345,7 @@ def test_configured_channel_and_force_flag(host: _Host, tmp_path: Path, capsys) 
     assert host.live() == _head(src)
 
 
-@pytest.mark.usefixtures("copied_releases")
+@pytest.mark.usefixtures("stand_in_install")
 def test_prune_keeps_live_previous_live_and_channel_releases(
     host: _Host, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
 ) -> None:

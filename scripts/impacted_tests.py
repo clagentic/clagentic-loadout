@@ -47,6 +47,8 @@ EVERYTHING_PATHS = (
     "pyproject.toml",
     ".clagentic/loadout/profile.yaml",
     "scripts/impacted_tests.py",
+    # The selection is built on it.
+    "src/clagentic_loadout/spec/import_graph.py",
 )
 # What the tests that install a release are about; their helpers are found by code.
 INSTALLER_PATHS = (
