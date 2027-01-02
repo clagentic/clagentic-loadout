@@ -99,6 +99,10 @@ _ROWS = {
         "src/pkg/lonely.py: no test reaches it",
     ),
     "conftest": ({"tests/conftest.py": ""}, "tests/conftest.py: changes"),
+    "what the selection is built on": (
+        {"src/clagentic_loadout/spec/import_graph.py": "X = 1\n"},
+        "src/clagentic_loadout/spec/import_graph.py: changes",
+    ),
     "the package list": ({"pyproject.toml": "x"}, "pyproject.toml: changes"),
     "deleted": ({"src/pkg/lonely.py": None}, "src/pkg/lonely.py: deleted or renamed"),
     "not python": ({"src/pkg/alpha.py": "def (\n"}, "src/pkg/alpha.py: not valid Python"),
