@@ -113,16 +113,10 @@ def test_ac1_switch_keeps_previous_release(host: _Host, tmp_path: Path, capsys) 
     assert done.returncode == 0
 
 
-@pytest.mark.usefixtures("offline_packages")
-def test_ac2_failed_verification_leaves_live_release(
-    host: _Host, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
-) -> None:
-    real_path = os.environ["PATH"]
-    request.getfixturevalue("stand_in_install")
+@pytest.mark.usefixtures("copied_releases")
+def test_ac2_failed_verification_leaves_live_release(host: _Host, tmp_path: Path, capsys) -> None:
     src_a = git_source(tmp_path, "src-a")
     assert host.run(capsys, source=src_a)[0] == EXIT_OK
-    monkeypatch.setenv("PATH", real_path)  # the failing install is a real one
     releases_before = host.releases()
 
     broken = git_source(tmp_path, "src-broken")

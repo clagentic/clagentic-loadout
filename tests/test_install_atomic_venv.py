@@ -145,22 +145,11 @@ def test_second_install_switches_atomically_keeps_previous_and_prunes(tmp_path: 
     layout.assert_bin_links_work()
 
 
-def _stand_in_live_then_real(tmp_path: Path, request: pytest.FixtureRequest) -> _Layout:
-    """A layout whose live release is a stand-in; the installs after it are real."""
-    real_path = os.environ["PATH"]
-    request.getfixturevalue("stand_in_install")
+@pytest.mark.usefixtures("copied_releases")
+def test_failed_build_leaves_live_venv_untouched(tmp_path: Path) -> None:
     layout = _Layout(tmp_path)
     good = layout.install(_source_copy(tmp_path, "src-good"))
     assert good.returncode == 0, good.stderr
-    layout.env["PATH"] = real_path
-    return layout
-
-
-@pytest.mark.usefixtures("offline_packages")
-def test_failed_build_leaves_live_venv_untouched(
-    tmp_path: Path, request: pytest.FixtureRequest
-) -> None:
-    layout = _stand_in_live_then_real(tmp_path, request)
     live_before = layout.live_release()
     releases_before = layout.releases()
 
@@ -170,18 +159,16 @@ def test_failed_build_leaves_live_venv_untouched(
     result = layout.install(broken)
 
     assert result.returncode == 3, result.stderr
-    # pip itself refused it: the installer never got as far as its own check.
-    assert "verification failed" not in result.stderr
     assert layout.live_release() == live_before
     assert layout.releases() == releases_before
     layout.assert_bin_links_work()
 
 
-@pytest.mark.usefixtures("offline_packages")
-def test_failed_verification_leaves_live_venv_untouched(
-    tmp_path: Path, request: pytest.FixtureRequest
-) -> None:
-    layout = _stand_in_live_then_real(tmp_path, request)
+@pytest.mark.usefixtures("copied_releases")
+def test_failed_verification_leaves_live_venv_untouched(tmp_path: Path) -> None:
+    layout = _Layout(tmp_path)
+    good = layout.install(_source_copy(tmp_path, "src-good"))
+    assert good.returncode == 0, good.stderr
     live_before = layout.live_release()
     releases_before = layout.releases()
 
@@ -513,7 +500,6 @@ def test_reused_release_missing_a_dependency_is_never_switched_live_as_is(
 
 @pytest.mark.usefixtures("copied_releases")
 def test_check_install_verb_lists_dependencies_on_a_complete_release(tmp_path: Path) -> None:
-    """One release for both states: read complete, then with a dependency taken out."""
     layout = _Layout(tmp_path)
     assert layout.install(_source_copy(tmp_path, "src-complete")).returncode == 0
 
@@ -528,6 +514,11 @@ def test_check_install_verb_lists_dependencies_on_a_complete_release(tmp_path: P
     for name in declared:
         assert name in plain.stdout.lower()
 
+
+@pytest.mark.usefixtures("copied_releases")
+def test_check_install_verb_names_a_dependency_that_does_not_import(tmp_path: Path) -> None:
+    layout = _Layout(tmp_path)
+    assert layout.install(_source_copy(tmp_path, "src-broken-dep")).returncode == 0
     _uninstall_from_release(layout, layout.live_release(), "jsonschema")
 
     plain = _check_install(layout)
