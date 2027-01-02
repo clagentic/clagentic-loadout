@@ -105,6 +105,12 @@ def _release_dispatch_main(argv: list[str]) -> int:
     return release_dispatch_main(argv)
 
 
+def _release_check_main(argv: list[str]) -> int:
+    from clagentic_loadout.release_check import main as release_check_main
+
+    return release_check_main(argv)
+
+
 def _release_detect_main(argv: list[str]) -> int:
     from clagentic_loadout.release.detector import main as release_detect_main
 
@@ -284,6 +290,10 @@ _SIMPLE_VERBS: dict[str, tuple[str, Callable[[list[str]], int]]] = {
     "changeset": (
         "Classify a change as docs-only or code (classify); state its net test:code ratio (ratio).",
         _changeset_main,
+    ),
+    "release-check": (
+        "Say whether a release's tag, version, channel and page text are in order.",
+        _release_check_main,
     ),
     "rules": ("Print the group rules that apply to a repository.", _rules_main),
     "merge": ("Run the merge-gate chain, then merge a PR.", _merge_main),

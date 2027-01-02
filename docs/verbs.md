@@ -4676,6 +4676,134 @@ identity, `49` the Forgejo address is not the
 [configured git host](integration.md#credentialed-requests-go-to-the-configured-git-host)
 (no token was minted).
 
+### `clagentic-loadout release-check` — is a release in order
+
+`clagentic_loadout.release_check`. Says, before a release takes its first step
+that cannot be taken back, whether its tag, version, channel and page text are in
+order. It is given everything it judges: it asks no host, needs no credential and
+writes nothing. It does not make the text, find the version, prove what a runner
+may do or finish a release that failed half way.
+
+```
+clagentic-loadout release-check --tag v1.1.0 --product-version 1.1.0 \
+    --channel stable --last-version 1.0.0 \
+    --existing-tags tags.txt --text notes.md
+```
+
+**Every input has to be given.** For what does not exist, give the word `none`.
+
+| Input | Holds | `none` |
+|---|---|---|
+| `--tag` | the tag the release will make | not accepted |
+| `--product-version` | the version in the product's own file | the product has no such file |
+| `--channel` | `stable` or `prerelease` | not accepted |
+| `--last-version` | the last version of that channel | a first release |
+| `--existing-tags` | a file, one tag per line: the output of `git tag -l` or `git ls-remote --tags` | there is no tag |
+| `--text` (repeatable) | the text of the release page, as a file; several files are joined | there is no page |
+
+A tag file that names no tag is refused, because a listing that did not work
+leaves such a file behind. A shallow checkout has no tags; list the remote's.
+
+| Rule | Not in order when |
+|---|---|
+| `tag-form` | the tag is not `vMAJOR.MINOR.PATCH` with an optional `-prerelease` (build metadata is not accepted) |
+| `tag-free` | the tag already exists |
+| `product-version` | the product's version is not the tag's |
+| `newer-version` | the version is not newer than the last one, by the precedence of semantic versioning |
+| `channel` | a prerelease goes to the stable channel |
+| `text-length` | the text is longer than `--limit` characters (default 125000, what a GitHub release page takes) |
+
+All faults are named in one run. When the tag itself is malformed, the rules that
+need its version are not judged. The result is one JSON object on stdout
+(`in_order`, `tag`, `channel`, `text_length`, `limit`, `faults`, `checked`,
+`not_checked`); the same in sentences goes to stderr.
+
+Exit codes: `0` in order, `1` usage error, `170` not in order, `171` a file that
+was given cannot be read or is no text.
+
+**A prerelease is checked with the text the next stable release will carry**:
+give `--text` once for each prerelease since the last stable version and once for
+this one. A text that has grown too long then shows a release before it matters.
+
+#### Calling it in a release
+
+The command needs Python 3.10 or newer and nothing installed. A release on a
+hosted runner fetches this repository at one commit, named in full, and starts
+the file. Raise the commit by a pull request; do not name a branch or a tag.
+
+```
+git init --quiet "$RUNNER_TEMP/release-check"
+git -C "$RUNNER_TEMP/release-check" fetch --quiet --depth 1 \
+    https://github.com/clagentic/clagentic-loadout <full commit id>
+git -C "$RUNNER_TEMP/release-check" checkout --quiet FETCH_HEAD
+python3 -I "$RUNNER_TEMP/release-check/src/clagentic_loadout/release_check.py" \
+    --tag v1.1.0 ...
+```
+
+**Without a tool that makes the text**, run those lines in the release workflow
+before the step that makes the tag. `loadout-tag-release` applies the rules
+itself.
+
+**With semantic-release**, the text does not exist before the tool starts, so the
+check is the last of the steps that make it. Those run before the commit, the tag
+and the publishing, and an error there ends the run. Save this as
+`release-check.cjs`:
+
+```js
+const { execFileSync } = require("node:child_process");
+const { mkdtempSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+
+const checked = new Set();
+
+module.exports.generateNotes = ({ script, earlierTexts = [] }, context) => {
+  const { cwd, env, branch, lastRelease, nextRelease } = context;
+  // After a commit in prepare, semantic-release makes the notes again and
+  // appends them to the first ones, so each tag is checked once.
+  if (checked.has(nextRelease.gitTag)) return;
+  checked.add(nextRelease.gitTag);
+
+  const dir = mkdtempSync(join(tmpdir(), "release-check-"));
+  writeFileSync(join(dir, "notes.md"), nextRelease.notes || "");
+  const tags = execFileSync("git", ["tag", "-l"], { cwd, env, encoding: "utf8" });
+  // A tag that exists is an older version being given another channel: only
+  // its text is new.
+  const isNew = !tags.split("\n").includes(nextRelease.gitTag);
+  if (isNew && tags) writeFileSync(join(dir, "tags.txt"), tags);
+
+  execFileSync("python3", [
+    "-I", script,
+    "--tag", nextRelease.gitTag,
+    "--product-version", "none", // package.json is not written yet
+    "--channel", branch.prerelease ? "prerelease" : "stable",
+    "--last-version", (isNew && lastRelease?.version) || "none",
+    "--existing-tags", isNew && tags ? join(dir, "tags.txt") : "none",
+    ...earlierTexts.flatMap((file) => ["--text", file]),
+    "--text", join(dir, "notes.md"),
+  ], { cwd, env, stdio: "inherit" });
+};
+```
+
+and list it in the release configuration after every other plugin that makes
+notes:
+
+```js
+plugins: [
+  "@semantic-release/commit-analyzer",
+  "@semantic-release/release-notes-generator",
+  ["./release-check.cjs", { script: process.env.RELEASE_CHECK }],
+  "@semantic-release/changelog",
+  "@semantic-release/git",
+  // then the publishing plugins
+],
+```
+
+`RELEASE_CHECK` is the path of `release_check.py` fetched above. For a
+prerelease, put the files of the earlier prereleases' texts in `earlierTexts`;
+the workflow collects them before semantic-release starts. A `tagFormat` other
+than `v${version}` fails `tag-form`.
+
 ### `clagentic-loadout ci` — re-run or cancel one CI run
 
 `clagentic_loadout.ci`. Recovers a pull request stuck at the merge gate by a CI
