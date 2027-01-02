@@ -86,7 +86,9 @@ class _Listener:
         port = self._server.server_address[1]
         self.url = f"http://127.0.0.1:{port}/some-owner/some-repo.git"
         self.base = f"http://127.0.0.1:{port}/"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
 
     def __enter__(self) -> "_Listener":
         self._thread.start()
@@ -432,7 +434,9 @@ class _AuthenticatedGitServer:
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.authority = f"127.0.0.1:{self._server.server_address[1]}"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        )
 
     def __enter__(self) -> "_AuthenticatedGitServer":
         self._thread.start()
