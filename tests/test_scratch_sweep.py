@@ -326,9 +326,18 @@ def test_a_look_that_passes_the_bound_removes_nothing(monkeypatch: pytest.Monkey
     assert old.is_dir()
 
 
-@pytest.mark.parametrize("fault", ["replaced by a link", "no child can be started", "the child fails"])
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [
+        ("replaced by a link", "could not be removed"),
+        ("no child can be started", "could not be removed"),
+        ("the child fails", "could not be removed"),
+        # The bound again, seen first by the child: a parent that looks late.
+        ("the child's own alarm ends it", "time bound"),
+    ],
+)
 def test_a_deletion_that_cannot_happen_touches_nothing_and_raises_nothing(
-    monkeypatch: pytest.MonkeyPatch, base: Path, tmp_path: Path, fault: str
+    monkeypatch: pytest.MonkeyPatch, base: Path, tmp_path: Path, fault: str, reason: str
 ) -> None:
     chosen = _dir(base, "chosen", "a")
     target = _dir(tmp_path, "target", "kept")
@@ -344,10 +353,12 @@ def test_a_deletion_that_cannot_happen_touches_nothing_and_raises_nothing(
         monkeypatch.setattr(scratch_sweep, "_in_use", replace)
     elif fault == "no child can be started":
         monkeypatch.setattr(scratch_sweep, "sys", SimpleNamespace(executable=str(tmp_path / "absent")))
-    else:
+    elif fault == "the child fails":
         monkeypatch.setattr(scratch_sweep, "_DELETE", "raise SystemExit(3)")
+    else:
+        monkeypatch.setattr(scratch_sweep, "_DELETE", "import os, signal; os.kill(os.getpid(), signal.SIGALRM)")
 
-    assert scratch_sweep.sweep() == "scratch sweep: removed 0, kept 1 (could not be removed 1)"
+    assert scratch_sweep.sweep() == f"scratch sweep: removed 0, kept 1 ({reason} 1)"
     assert os.path.lexists(chosen) and (target / "kept").exists()
 
 
