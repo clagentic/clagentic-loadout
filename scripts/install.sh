@@ -46,9 +46,15 @@
 # release -- repointed at it with a single rename(2). The --bin-dir
 # console-script symlinks target DATA_DIR/venv/bin/<name>, so they never change
 # and a verb being executed while an install runs sees either the old release
-# or the new one, never a half-written one. The previous release is kept for
-# processes still running from it; older ones are pruned. A failed build or
-# verification leaves the live venv untouched (exit 3).
+# or the new one, never a half-written one. A failed build or verification leaves
+# the live venv untouched (exit 3).
+#
+# Pruning: processes may still run from a release that was replaced, so a release
+# nothing points at stays for 24 hours, counted from the install or promotion
+# that first found it unused (noted in the file clagentic-loadout-unused-since in
+# its folder). It is not removed by itself: a later install or promotion that
+# switches a link removes it. A call that runs longer than 24 hours after its
+# release was replaced can still lose its files.
 #
 # Source commit record: each venv-tier release also gets a small file,
 # clagentic-loadout-source-commit, in its venv root holding commit=<full sha or
@@ -65,9 +71,9 @@
 # --promote NAME builds nothing: it repoints DATA_DIR/venv at channel NAME's
 # current release (the same atomic switch; the replaced live release is kept as
 # previous) and records nothing about any build -- naming the build that passed
-# on the channel is the caller's. Pruning keeps the live release, the previous
-# live release (recorded in DATA_DIR/previous-live) and every channel's current
-# release. Skill install, config seeding and the permission rule copy from the
+# on the channel is the caller's. The live release, the previous live release
+# (recorded in DATA_DIR/previous-live) and every channel's current release are
+# pointed at and never pruned. Skill install, config seeding and the permission rule copy from the
 # source checkout, so a live install runs them and a channel install or a
 # promotion (binaries only) does not. To refresh them after a promotion, run a
 # live install (no --channel, no --promote) from a checkout at the promoted
@@ -1130,15 +1136,6 @@ _link_release() {
     esac
 }
 
-# 0 when release $1 is the live release or the current release of any channel.
-_release_in_use() {
-    [ "$(_link_release "$DATA_DIR/venv")" = "$1" ] && return 0
-    for _iu_link in "$DATA_DIR"/venv-*; do
-        [ "$(_link_release "$_iu_link")" = "$1" ] && return 0
-    done
-    return 1
-}
-
 # Record release $1 as the previous live release, so a later channel install
 # (which does not switch live) still keeps it when it prunes.
 _record_previous_live() {
@@ -1151,8 +1148,12 @@ _record_previous_live() {
 }
 
 # Keep the releases passed as $1 and $2, the live release, the previous live
-# release and every channel's current release; remove every other release venv.
-# In-progress builds (dot-prefixed) and non-directories are never touched.
+# release and every channel's current release. Every other release venv may still
+# have processes running from it: it gets a note, and is removed by a prune that
+# finds the note older than 24 hours. A kept release loses its note, so the time
+# starts anew when it is unused again. An age, not a search for processes: a
+# search differs between systems and does not see every process. In-progress
+# builds (dot-prefixed) and non-directories are never touched.
 _prune_releases() {
     _keep_a="$1"
     _keep_b="$2"
@@ -1169,13 +1170,24 @@ _prune_releases() {
         [ -d "$_entry" ] || continue
         [ -L "$_entry" ] && continue
         _ename="${_entry##*/}"
-        if [ "$_ename" = "$_keep_a" ] || [ "$_ename" = "$_keep_b" ] \
-            || [ "$_ename" = "$_keep_live" ] || [ "$_ename" = "$_keep_prev" ]; then
+        _note="$_entry/clagentic-loadout-unused-since"
+        case " $_keep_a $_keep_b $_keep_live $_keep_prev $_keep_channels " in
+            *" $_ename "*)
+                if [ -e "$_note" ] && ! rm -f "$_note" 2>/dev/null; then
+                    echo "$PROG: warning: could not remove $_note; venvs/$_ename may be pruned early once unused again." >&2
+                fi
+                continue
+                ;;
+        esac
+        if [ ! -e "$_note" ]; then
+            if ! touch "$_note" 2>/dev/null; then
+                echo "$PROG: warning: could not write $_note; venvs/$_ename is kept." >&2
+            fi
             continue
         fi
-        case " $_keep_channels " in
-            *" $_ename "*) continue ;;
-        esac
+        # -mmin is in both GNU and BSD find. A note dated in the future (the clock
+        # was set back) or one find cannot read matches nothing: the release stays.
+        [ -n "$(find "$_note" -prune -mmin +1440 2>/dev/null)" ] || continue
         echo "$PROG: pruning old release venvs/$_ename" >&2
         rm -rf "$_entry"
     done
@@ -1465,25 +1477,22 @@ elif [ "$INSTALLER" = "venv" ]; then
         _current_id="$(readlink "$VENV_DIR" 2>/dev/null || true)"
         _current_id="${_current_id#venvs/}"
     fi
-    if [ -x "$RELEASE_DIR/bin/python3" ] || [ -x "$RELEASE_DIR/bin/python" ]; then
+    if [ -e "$RELEASE_DIR" ]; then
         if _verify_release "$RELEASE_DIR"; then
             echo "$PROG: release $RELEASE_ID already built and verified." >&2
-        elif [ "$_current_id" = "$RELEASE_ID" ] || _release_in_use "$RELEASE_ID"; then
-            # Never rebuild a release the live link or a channel points at in
-            # place: build a sibling release instead and switch to it atomically.
-            RELEASE_ID="$RELEASE_ID-r$$"
+        else
+            # Never remove or rebuild an existing release in place, linked or not:
+            # a process may run from it. Build a sibling and switch to it.
+            _failed_id="$RELEASE_ID"
+            RELEASE_ID="$RELEASE_ID-r$(date +%Y%m%d%H%M%S)-$$"
             RELEASE_DIR="$DATA_DIR/venvs/$RELEASE_ID"
             shift
             set -- "$RELEASE_DIR/bin/pip" "$@"
-            echo "$PROG: the live release failed verification; building a replacement at $RELEASE_DIR." >&2
-        else
-            echo "$PROG: existing release $RELEASE_ID failed verification; rebuilding it." >&2
-            rm -rf "$RELEASE_DIR"
+            echo "$PROG: existing release $_failed_id failed verification; building a replacement at $RELEASE_DIR." >&2
         fi
     fi
-    if [ ! -x "$RELEASE_DIR/bin/python3" ] && [ ! -x "$RELEASE_DIR/bin/python" ]; then
+    if [ ! -e "$RELEASE_DIR" ]; then
         _built_here=1
-        rm -rf "$RELEASE_DIR"
         if ! "$_py_bin" -m venv "$RELEASE_DIR" || ! "$@" || ! _verify_release "$RELEASE_DIR"; then
             rm -rf "$RELEASE_DIR"
             echo "$PROG: install command failed (installer=$INSTALLER); live venv $VENV_DIR left untouched." >&2

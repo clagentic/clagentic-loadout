@@ -5377,7 +5377,7 @@ Installs the release built from a source checkout into the self-managed
 per-release venv layout: build into `<data dir>/venvs/<release id>`, run every
 console script with `--help`, atomically repoint `<data dir>/venv`, keep the
 previous release as the rollback target. A build or verification failure
-leaves the live release untouched and removes the failed release dir. It is
+leaves the live release untouched and removes the release dir it built. It is
 the re-install path after a failed or skipped post-merge step, and it does not
 change what `scripts/install.sh` or a deployment's `post_merge_steps` do.
 
@@ -5422,9 +5422,17 @@ clagentic-loadout update --promote <channel> --build <text> [--source <checkout>
   them in that case.) A promotion is never refused. When the promoted release's recorded commit is an ancestor of the
   replaced live commit, the result says so
   (`promoted_commit_older_than_live: true`) and the switch happens anyway.
-- **Pruning.** An install or promotion keeps the live release, the previous live
-  release (recorded in `<data dir>/previous-live`) and every channel's current
-  release, and removes the rest.
+- **Pruning.** The live release, the previous live release (recorded in
+  `<data dir>/previous-live`) and every channel's current release are kept. A
+  process may still run from any other release, so that one stays for 24 hours,
+  counted from the install or promotion that switched a link and first found it
+  unused (noted in the file `clagentic-loadout-unused-since` in the release's
+  folder). It is not removed by itself: a later install or promotion that switches
+  a link removes it. Until then the releases take disk space. A release that is
+  pointed at again loses its note, and the 24 hours start anew. A call that runs
+  longer than 24 hours after its release was replaced can still lose its files.
+  An existing release that fails verification is not rebuilt in place: a new one
+  is built beside it and switched to.
 - **Dirs.** Resolved by the installer exactly as it resolves them:
   `--data-dir`/`--bin-dir`, `CLAGENTIC_LOADOUT_HOME`/`CLAGENTIC_LOADOUT_BIN_DIR`,
   then HOME-derived defaults, with the same empty-HOME fail-fast.
@@ -5494,7 +5502,8 @@ changes nothing. It is required, and `--previous` cannot be combined with `--sou
 Which release counts as previous:
 
 - after an install or promotion: the release that was live just before it;
-- after a second install: the one live before the second; the release before that is pruned;
+- after a second install: the one live before the second; the release before that is no longer
+  previous and is pruned as described under "Pruning";
 - after a restore: the release the restore replaced, so `--replacing <restored id>` returns to it;
 - after a restore and then a new install: the restored release.
 

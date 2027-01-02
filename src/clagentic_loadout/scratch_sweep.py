@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -89,12 +90,13 @@ def _delete(chosen: list[Path], deadline: float) -> bool:
     quiet = subprocess.DEVNULL
     # run() kills the child and waits for it when the time is up.
     try:
-        subprocess.run(argv, timeout=remaining, stdin=quiet, stdout=quiet, stderr=quiet, check=False)
+        done = subprocess.run(argv, timeout=remaining, stdin=quiet, stdout=quiet, stderr=quiet, check=False)
     except subprocess.TimeoutExpired:
         return True
     except OSError:
-        pass  # no child: what is left is counted below
-    return False
+        return False  # no child: what is left is counted by the caller
+    # The child's own alarm is set to the same bound and can end it before a late parent looks.
+    return done.returncode == -signal.SIGALRM
 
 
 def sweep() -> str | None:

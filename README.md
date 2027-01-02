@@ -154,9 +154,11 @@ release's interpreter; `clagentic-loadout --check-install` runs that import chec
 and only then repoints the `<data-dir>/venv` symlink at it with a single
 atomic rename. The console-script symlinks in the bin dir target `<data-dir>/venv/bin/<name>`
 and never change, so a verb running while an install proceeds sees either the old release
-or the new one, never a half-written one. The previous release is kept for processes still
-running from it and older releases are pruned. A failed build or verification leaves the
-live venv untouched and exits 3. Re-running `install.sh` on an already-installed commit
+or the new one, never a half-written one. Processes may still run from a replaced release, so
+a release that nothing points at stays for 24 hours and is removed by a later install or
+promotion, not by itself; a call that runs longer than that after its release was replaced can
+still lose its files. A failed build or verification leaves the live venv untouched and
+exits 3. Re-running `install.sh` on an already-installed commit
 reuses its verified release and refreshes the symlinks rather than duplicating or erroring.
 
 Each venv-tier release also records the full source commit and whether the tree was dirty;

@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -117,14 +118,30 @@ def test_second_install_switches_atomically_keeps_previous_and_prunes(tmp_path: 
     assert "MIGRATION" not in second.stderr
     release_2 = layout.live_release()
     assert release_2 != release_1
-    # Current plus previous only: the migrated legacy directory is pruned.
-    assert layout.releases() == sorted([release_1, release_2])
-    layout.assert_bin_links_work()
 
-    third = layout.install(_source_copy(tmp_path, "src-3"))
-    assert third.returncode == 0, third.stderr
-    release_3 = layout.live_release()
-    assert layout.releases() == sorted([release_2, release_3])
+    # Three installs in a row do not take a replaced release away.
+    for name in ("src-3", "src-4"):
+        done = layout.install(_source_copy(tmp_path, name))
+        assert done.returncode == 0, done.stderr
+    release_4 = layout.live_release()
+    replaced = layout.data / "venvs" / release_1
+    done = subprocess.run(
+        [str(replaced / "bin" / "loadout-merge"), "--help"], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    # The migrated legacy directory stays too: a process may still run from it.
+    (legacy_dir,) = (r for r in layout.releases() if r.startswith("legacy-"))
+    assert {release_1, release_2, release_4} <= set(layout.releases())
+
+    # Noted as unused for more than 24 hours, it goes with the next install.
+    day_ago = time.time() - 25 * 3600
+    for release in (legacy_dir, release_1):
+        os.utime(layout.data / "venvs" / release / "clagentic-loadout-unused-since", (day_ago, day_ago))
+    fifth = layout.install(_source_copy(tmp_path, "src-5"))
+    assert fifth.returncode == 0, fifth.stderr
+    remaining = set(layout.releases())
+    assert not remaining & {legacy_dir, release_1}
+    assert {release_2, release_4, layout.live_release()} <= remaining
     layout.assert_bin_links_work()
 
 
@@ -320,6 +337,18 @@ def test_clean_commit_reuses_its_verified_release(tmp_path: Path) -> None:
     assert "already points at release" in second.stderr
     assert layout.live_release() == release_1
     assert layout.releases() == [release_1]
+
+    # A broken release that no link points at is not rebuilt in place either.
+    assert layout.install(_source_copy(tmp_path, "src-other")).returncode == 0
+    (layout.data / "venvs" / release_1 / "bin" / "loadout-merge").unlink()
+
+    third = layout.install(src)
+
+    assert third.returncode == 0, third.stderr
+    assert "failed verification" in third.stderr
+    assert layout.live_release().startswith(f"{release_1}-r")
+    assert not (layout.data / "venvs" / release_1 / "bin" / "loadout-merge").exists()
+    assert (layout.data / "venvs" / release_1 / "bin" / "loadout-push").is_file()
 
 
 @pytest.mark.usefixtures("offline_packages")

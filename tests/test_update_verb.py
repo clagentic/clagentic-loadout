@@ -9,6 +9,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -346,11 +347,12 @@ def test_configured_channel_and_force_flag(host: _Host, tmp_path: Path, capsys) 
 
 @pytest.mark.usefixtures("copied_releases")
 def test_prune_keeps_live_previous_live_and_channel_releases(
-    host: _Host, tmp_path: Path, capsys
+    host: _Host, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src_a = git_source(tmp_path, "src-a")
     assert host.run(capsys, source=src_a)[0] == EXIT_OK
     venvs = host.data / "venvs"
+    note = "clagentic-loadout-unused-since"
     for name in ("prev-live", "cand-rel", "old-1", "old-2"):
         (venvs / name).mkdir()
     (host.data / "previous-live").write_text("prev-live\n")
@@ -361,7 +363,31 @@ def test_prune_keeps_live_previous_live_and_channel_releases(
     rc, _result, err = host.run(capsys, "--channel", "other", source=src_b)
 
     assert rc == EXIT_OK, err
-    assert host.releases() == sorted([_head(src_a), "prev-live", "cand-rel", _head(src_b)])
+    everything = [_head(src_a), "prev-live", "cand-rel", "old-1", "old-2", _head(src_b)]
+    assert host.releases() == sorted(everything)
+    assert [n for n in everything if (venvs / n / note).exists()] == ["old-1", "old-2"]
+
+    # old-1 was noted a day ago; old-2's note is ahead of the clock; the kept
+    # release carries an old note from a time it was unused; old-3 cannot be noted.
+    now = time.time()
+    for name, age in (("old-1", 25), ("old-2", -25), ("cand-rel", 25)):
+        (venvs / name / note).touch()
+        os.utime(venvs / name / note, (now - age * 3600, now - age * 3600))
+    (venvs / "old-3").mkdir()
+    no_touch = tmp_path / "no-touch"
+    no_touch.mkdir()
+    (no_touch / "touch").write_text("#!/bin/sh\nexit 1\n")
+    (no_touch / "touch").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{no_touch}{os.pathsep}{os.environ['PATH']}")
+    _commit_marker(src_b, "c")
+
+    rc, _result, err = host.run(capsys, "--channel", "other", source=src_b)
+
+    assert rc == EXIT_OK, err
+    left = host.releases()
+    assert "old-1" not in left and {"old-2", "old-3", "cand-rel"} <= set(left)
+    assert not (venvs / "cand-rel" / note).exists()
+    assert err.count(f"could not write {venvs / 'old-3' / note}") == 1
 
 
 @pytest.mark.usefixtures("stand_in_install")
